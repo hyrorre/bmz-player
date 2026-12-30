@@ -11,8 +11,8 @@ use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
 
 use super::{
-    ProfilePaths, SLOT_GENERATION_LENGTH, ScoreDatabase, imported_course_replay_file_name,
-    replay_slot_file_name,
+    ProfilePaths, ReplaySlotRecord, SLOT_GENERATION_LENGTH, ScoreDatabase,
+    imported_course_replay_file_name, replay_slot_file_name,
 };
 use crate::ln_policy::LnScorePolicy;
 use crate::paths::is_link_or_reparse_point;
@@ -23,11 +23,12 @@ use bmz_gameplay::rule::RuleMode;
 const PREFIX: &str = ".bmz-slot-import-";
 const SUFFIX: &str = ".pending";
 const HEADER: &str = "BMZ replay slot import 1";
+const LEGACY_WRITER: &str = "legacy-writer";
 
 #[derive(Default)]
 pub(super) struct Journal {
     file: Option<tempfile::NamedTempFile>,
-    // None means that no readable original was present when the row was read.
+    // None means the initial file was absent or could not be verified against the row.
     originals: HashMap<String, Option<String>>,
 }
 
@@ -111,11 +112,25 @@ impl Journal {
     }
 
     pub(super) fn remember_original(&mut self, paths: &ProfilePaths, path: &str) {
+        self.remember_legacy(paths, path, None);
+    }
+
+    pub(super) fn remember_slot(&mut self, paths: &ProfilePaths, row: &ReplaySlotRecord) {
+        self.remember_legacy(paths, &row.replay_path, Some(row));
+    }
+
+    fn remember_legacy(
+        &mut self,
+        paths: &ProfilePaths,
+        path: &str,
+        row: Option<&ReplaySlotRecord>,
+    ) {
         if legacy_slot(path) && !self.originals.contains_key(path) {
-            let hash = legacy_hash(&paths.root_dir.join(path)).unwrap_or_else(|error| {
-                tracing::warn!(%error, path, "kept unverifiable legacy replay");
-                None
-            });
+            let hash =
+                checked_legacy_hash(&paths.root_dir.join(path), row).unwrap_or_else(|error| {
+                    tracing::warn!(%error, path, "kept unverifiable legacy replay");
+                    None
+                });
             self.originals.insert(path.to_owned(), hash);
         }
     }
@@ -130,6 +145,12 @@ impl Journal {
             getrandom::getrandom(&mut id)
                 .map_err(|error| anyhow::anyhow!("replay retirement ID: {error}"))?;
             writeln!(self.log(paths)?, "{path}\t{hash}\t{}", hash_to_hex(&id))?;
+        } else if self.originals.contains_key(path)
+            && let Some(file) = &mut self.file
+        {
+            // The fixed name is not safe to retire. An older writer can still
+            // displace our generation, so retain its journal until it finishes.
+            writeln!(file, "{LEGACY_WRITER}")?;
         }
         Ok(())
     }
@@ -183,12 +204,51 @@ fn legacy_stamp(_: &File) -> io::Result<[u64; 4]> {
 }
 
 pub(super) fn legacy_hash(path: &Path) -> Result<Option<String>> {
+    checked_legacy_hash(path, None)
+}
+
+// A legacy importer can publish a replacement *before* our first read
+// and commit its DB batch after ours. Check the old row against the same
+// open file that we fingerprint, before authorizing any cleanup.
+fn matches_slot(file: &mut File, row: &ReplaySlotRecord) -> Result<bool> {
+    let replay = crate::storage::replay::load_replay_from(file)?;
+    if replay.chart_sha256_bytes()? != row.chart_sha256
+        || replay.played_at != row.played_at
+        || replay.double_option_bucket() != row.double_option
+        || replay.rule_mode.is_some_and(|rule| rule != row.rule_mode)
+        || (!replay.ln_policy.is_empty()
+            && LnScorePolicy::from_str_opt(&replay.ln_policy) != Some(row.ln_policy))
+    {
+        return Ok(false);
+    }
+    let fingerprint = &row.source_fingerprint;
+    if let Some(device) = super::fingerprint_device(fingerprint) {
+        let threshold = fingerprint.rsplit(':').nth(1).and_then(|value| value.parse().ok());
+        // With per-key assignments the stored device is only a fallback.
+        // It cannot authenticate the devices of the actual inputs.
+        return Ok(threshold.is_some()
+            && replay.h_random_threshold_ms == threshold
+            && !fingerprint.split(':').any(|part| part == "event-devices-v1")
+            && !replay.events.is_empty()
+            && replay.events.iter().all(|event| event.device_kind == device));
+    }
+    // Old rows may only contain a digest, optionally with a revision.
+    Ok(fingerprint.split(':').count() <= 2)
+}
+
+fn checked_legacy_hash(path: &Path, row: Option<&ReplaySlotRecord>) -> Result<Option<String>> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() && !is_link_or_reparse_point(&meta) => {
             let mut file = File::open(path)?;
             let stamp = legacy_stamp(&file)?;
             if stamp[1] == 0 {
                 return Ok(None);
+            }
+            if let Some(row) = row {
+                if !matches_slot(&mut file, row)? {
+                    return Ok(None);
+                }
+                file.rewind()?;
             }
             let mut hash = Sha256::new();
             for word in stamp {
@@ -336,9 +396,12 @@ pub(super) fn collect_with(
     let mut candidates = HashSet::new();
     let mut legacy = HashMap::new();
     let mut ready = HashMap::new();
+    let mut check_writers = false;
     for line in lines {
         let line = line?;
-        if valid_path(&line) {
+        if line == LEGACY_WRITER {
+            check_writers = true;
+        } else if valid_path(&line) {
             candidates.insert(line);
         } else if let Some((name, details)) = line.split_once('\t')
             && legacy_slot(name)
@@ -363,12 +426,17 @@ pub(super) fn collect_with(
             }
         }
     }
+    // A delayed legacy commit can change references to both the fixed
+    // name and our newly published generation. Take the snapshot afterwards.
+    // Always finish restoring files moved by an interrupted cleanup.
+    let writers =
+        if check_writers || !legacy.is_empty() { check_legacy_writers(db) } else { Ok(()) };
     let mut result = Ok(());
     let mut generations = HashSet::new();
     for relative in db.unreferenced_replay_paths(candidates)? {
         let path = paths.root_dir.join(&relative);
         if let Some(job) = legacy.remove(&relative) {
-            if hash_file(&path)?.as_ref() == Some(&job.expected) {
+            if writers.is_ok() && hash_file(&path)?.as_ref() == Some(&job.expected) {
                 ready.insert(relative, job);
             }
             continue;
@@ -400,7 +468,34 @@ pub(super) fn collect_with(
     if !ready.is_empty() {
         retire_legacy(db, paths, ready)?;
     }
-    result
+    writers.and(result)
+}
+
+/// A legacy process keeps its WAL connection open while publishing a batch
+/// of fixed names, even between transactions. If it published before our
+/// first read, even the file identity and every byte can appear unchanged.
+/// Require a point with no other connection before retiring those names.
+/// Later publications are covered by the identity and reference rechecks.
+fn check_legacy_writers(db: &ScoreDatabase) -> Result<()> {
+    if db.file_path().is_none() {
+        return Ok(());
+    }
+    // BEGIN EXCLUSIVE alone permits other connections in WAL mode. Upgrade
+    // an existing read transaction instead of waiting on the busy timeout.
+    // The zero-row update acquires the lock without changing any records.
+    let tx = db.conn().unchecked_transaction()?;
+    tx.query_row("SELECT 1 FROM main.sqlite_schema LIMIT 1", [], |_| Ok(()))?;
+    let previous: String = tx.pragma_query_one(Some("main"), "locking_mode")?;
+    let mode: String =
+        tx.pragma_update_and_check(Some("main"), "locking_mode", "exclusive", |row| row.get(0))?;
+    let lock = tx.execute("UPDATE main.replay_slots SET slot = slot WHERE 0", []);
+    // Restore the connection even on SQLITE_BUSY. The rollback drops the
+    // exclusive lock before the more expensive file and DB comparisons.
+    tx.pragma_update(Some("main"), "locking_mode", &previous)?;
+    ensure!(mode == "exclusive", "cannot check for active legacy imports");
+    lock?;
+    tx.rollback()?;
+    Ok(())
 }
 
 fn retire_legacy(

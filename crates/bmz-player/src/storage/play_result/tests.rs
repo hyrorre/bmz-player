@@ -1564,7 +1564,17 @@ fn local_saves_retire_only_unreferenced_imported_generations() {
         db.upsert_replay_slot(&old).unwrap();
         db.upsert_replay_slot(&ReplaySlotRecord { slot: 2, ..old }).unwrap();
         save_manual_slot(&mut db, &paths, &result, &mut stored, 0).unwrap().unwrap();
-        assert_eq!(std::fs::read(file).unwrap(), b"shared generation");
+        assert_eq!(std::fs::read(&file).unwrap(), b"shared generation");
+        if automatic {
+            config.slot_rules[2] = ReplaySlotRule::Always;
+            store_play_result(&mut db, &paths, &config, &result, manual_replay_request(2)).unwrap();
+        } else {
+            save_manual_slot(&mut db, &paths, &result, &mut stored, 2).unwrap().unwrap();
+        }
+        let last = db.replay_slot(key, 2).unwrap().unwrap();
+        assert_eq!(last.source_kind, crate::storage::score_db::ScoreSourceKind::Local);
+        assert!(paths.root_dir.join(last.replay_path).is_file());
+        assert!(!file.exists(), "last shared slot replaced, automatic={automatic}");
     }
 }
 

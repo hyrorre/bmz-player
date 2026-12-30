@@ -886,8 +886,12 @@ pub(crate) fn decode_replay(bytes: &[u8], limit: usize) -> Result<ReplayFile> {
 }
 
 fn read_local_replay(path: &Path) -> Result<Vec<u8>> {
+    read_local_bytes(std::fs::File::open(path)?)
+}
+
+fn read_local_bytes(input: impl Read) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?.take(LOCAL_FILE_LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    input.take(LOCAL_FILE_LIMIT as u64 + 1).read_to_end(&mut bytes)?;
     anyhow::ensure!(
         bytes.len() <= LOCAL_FILE_LIMIT,
         std::io::Error::new(std::io::ErrorKind::FileTooLarge, "replay file too large")
@@ -960,7 +964,11 @@ pub(crate) fn is_replay_file_path(path: &Path) -> bool {
 }
 
 pub fn load_replay(path: &Path) -> Result<ReplayFile> {
-    decode_replay(&read_local_replay(path)?, LOCAL_TOML_LIMIT)
+    load_replay_from(std::fs::File::open(path)?)
+}
+
+pub(super) fn load_replay_from(input: impl Read) -> Result<ReplayFile> {
+    decode_replay(&read_local_bytes(input)?, LOCAL_TOML_LIMIT)
 }
 
 pub(crate) fn load_verified_history_replay(path: &Path, hash: &str) -> Result<ReplayFile> {
