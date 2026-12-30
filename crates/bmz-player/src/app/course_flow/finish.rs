@@ -1,6 +1,33 @@
 use super::course_flow_ir::EnqueueIrCourseJobRequest;
 use super::*;
 
+fn played_course_identity(
+    library: &LibraryDatabase,
+    stored: &mut crate::storage::library_db::StoredCourse,
+    course: &ActiveCourseSession,
+) -> Option<crate::ir::course_payload::IrCourseIdentity> {
+    // Complete MD5-only entries using the matching chart at launch, including
+    // unplayed stages after an early failure. Never fall back to a later scan.
+    for (index, entry) in stored.definition.entries.iter_mut().enumerate() {
+        if entry.sha256.is_none() {
+            let chart = course.ir_charts.get(index)?;
+            if !course_chart_matches_entry(entry, chart) {
+                return None;
+            }
+            entry.sha256 = Some(chart.sha256.clone()?);
+        }
+    }
+    let identity = crate::ir::course_payload::course_identity_from_stored(library, stored)?;
+    course
+        .entry_results
+        .iter()
+        .enumerate()
+        .all(|(index, entry)| {
+            identity.chart_sha256s.get(index) == Some(&entry.finished.result.chart_sha256)
+        })
+        .then_some(identity)
+}
+
 fn should_prepare_terminal_course_finish(
     current_chart_matches: bool,
     failed: bool,
@@ -166,20 +193,8 @@ impl WinitApp {
             source: course.course_source.clone(),
             definition: course.definition.clone(),
         };
-        for (entry, chart) in stored_course.definition.entries.iter_mut().zip(&course.ir_charts) {
-            if entry.sha256.is_none() {
-                entry.sha256.clone_from(&chart.sha256);
-            }
-        }
-        let course_identity = crate::ir::course_payload::course_identity_from_stored(
-            &self.boot.library_db,
-            &stored_course,
-        )
-        .filter(|identity| {
-            course.entry_results.iter().enumerate().all(|(index, entry)| {
-                identity.chart_sha256s.get(index) == Some(&entry.finished.result.chart_sha256)
-            })
-        });
+        let course_identity =
+            played_course_identity(&self.boot.library_db, &mut stored_course, &course);
         let folder_ir_disabled = course.folder_ir_disabled
             || course.entry_results.iter().any(|entry| entry.finished.summary.folder_ir_disabled)
             || self.course_folder_ir_disabled(&course.ir_charts);

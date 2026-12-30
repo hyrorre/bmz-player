@@ -69,6 +69,95 @@ fn ir_submission_requires_the_same_released_course_after_reimport() {
 }
 
 #[test]
+fn md5_course_repairs_a_reused_id_and_rejects_a_stale_launch() {
+    use crate::storage::import::import_chart_file;
+
+    let data = ProfileTestDir::new();
+    let (mut boot, path, copy) = super::boot_chart::registered_charts(&data);
+    let db = &mut boot.library_db;
+    let id = db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
+    let copy_id = db.chart_id_by_chart_file_path(&copy).unwrap().unwrap();
+    let chart = db.verified_chart_source(id).unwrap().chart;
+    let mut definition = course_definition(id, chart.sha256);
+    for entry in &mut definition.entries {
+        entry.sha256 = None;
+        entry.md5 = Some(hash_to_hex(&chart.md5));
+    }
+    let course = db.upsert_course("test", &definition, 0, 1).unwrap();
+    let mut stale = db.course_by_id(course).unwrap().unwrap().definition;
+    assert_eq!(stale.entries[0].chart_id, Some(id));
+    std::fs::write(&path, "#TITLE Changed\n#BPM 180\n#00012:01\n").unwrap();
+    let changed = import_chart_file(db, &path, None, None, 2).unwrap();
+    assert_eq!(changed.chart_id, id);
+    // A rescan can finish after the definition is read but before launch.
+    assert!(resolve_course_chart_sources(db, &mut stale, None).is_err());
+    db.repair_course_entry_chart_links_for_course(course).unwrap();
+    let mut repaired = db.course_by_id(course).unwrap().unwrap().definition;
+    assert!(repaired.entries.iter().all(|entry| entry.chart_id == Some(copy_id)));
+    let verified = resolve_course_chart_sources(db, &mut repaired, None).unwrap();
+    assert_eq!(verified[0].sha256, Some(hash_to_hex(&chart.sha256)));
+
+    // If the last matching copy also changes, keep the course unresolved.
+    std::fs::write(&copy, "#TITLE Replacement\n#BPM 160\n#00013:01\n").unwrap();
+    assert_eq!(import_chart_file(db, &copy, None, None, 3).unwrap().chart_id, copy_id);
+    let missing = db.course_by_id(course).unwrap().unwrap().definition;
+    assert!(missing.entries.iter().all(|entry| entry.chart_id.is_none()));
+}
+
+#[test]
+fn md5_course_links_left_stale_by_an_older_player_survive_only_until_rescan() {
+    use crate::storage::import::import_chart_file;
+
+    let data = ProfileTestDir::new();
+    let (mut boot, path, copy) = super::boot_chart::registered_charts(&data);
+    let db = &mut boot.library_db;
+    let id = db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
+    let copy_id = db.chart_id_by_chart_file_path(&copy).unwrap().unwrap();
+    let chart = db.verified_chart_source(id).unwrap().chart;
+    let mut definition = course_definition(id, chart.sha256);
+    for entry in &mut definition.entries {
+        entry.sha256 = None;
+        entry.md5 = Some(hash_to_hex(&chart.md5));
+    }
+    let course = db.upsert_course("test", &definition, 0, 1).unwrap();
+    std::fs::write(&path, "#TITLE Changed\n#BPM 180\n#00012:01\n").unwrap();
+    assert_eq!(import_chart_file(db, &path, None, None, 2).unwrap().chart_id, id);
+    let raw_link = |db: &LibraryDatabase| {
+        db.conn()
+            .query_row(
+                "SELECT chart_id FROM course_entries WHERE course_id = ?1 AND position = 0",
+                [course],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .unwrap()
+    };
+    for expected in [Some(copy_id), None] {
+        if expected.is_none() {
+            std::fs::write(&copy, "#TITLE Replacement\n#BPM 160\n#00013:01\n").unwrap();
+            import_chart_file(db, &copy, None, None, 3).unwrap();
+        }
+        db.conn()
+            .execute("UPDATE course_entries SET chart_id = ?1 WHERE course_id = ?2", [id, course])
+            .unwrap();
+        let (courses, titles) = db.courses_with_chart_titles().unwrap();
+        let listed = courses[0].definition.entries[0].chart_id;
+        // The editor's search results need not include this chart. Its title
+        // must be available under the ID returned by the course list itself.
+        assert_eq!(titles, db.course_chart_titles().unwrap());
+        assert_eq!(titles.len(), usize::from(expected.is_some()));
+        if let Some(resolved) = expected {
+            assert_eq!(titles[&resolved].0, "Original");
+        }
+        assert!(!titles.contains_key(&id));
+        assert_eq!(raw_link(db), Some(id), "listing must not write to the database");
+        // The content is already different. Neither the previous nor the
+        // current hash of the rescanned file matches the old course anymore.
+        import_chart_file(db, &path, None, None, 4).unwrap();
+        assert_eq!((listed, raw_link(db)), (expected, expected));
+    }
+}
+
+#[test]
 fn course_sources_resolve_changed_copies_before_metadata_and_preload() {
     let data = ProfileTestDir::new();
     let (mut boot, path, copy) = super::boot_chart::registered_charts(&data);

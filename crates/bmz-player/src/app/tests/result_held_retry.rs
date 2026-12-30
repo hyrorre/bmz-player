@@ -999,6 +999,73 @@ fn course_reimport_during_play_cannot_replace_the_shorter_course_replay() {
 
 #[test]
 #[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn md5_course_cannot_save_under_the_replacement_charts_hash() {
+    use crate::app::tests::{course_sources::course_definition, course_transitions::active_course};
+    use crate::config::profile_config::ReplaySlotRule;
+    use crate::storage::common::hash_to_hex;
+
+    with_result_app(|mut app, chart_id, path| {
+        let chart = app.boot.library_db.verified_chart_source(chart_id).unwrap().chart;
+        let mut definition = course_definition(chart_id, chart.sha256);
+        for entry in &mut definition.entries {
+            entry.sha256 = None;
+            entry.md5 = Some(hash_to_hex(&chart.md5));
+        }
+        let id = app.boot.library_db.upsert_course("test", &definition, 0, 1).unwrap();
+        let (_, identity) = app.course_identity_with_stored(id).unwrap();
+        let mut saved = None;
+        for stale in [false, true] {
+            enter_result(&mut app, chart_id);
+            app.boot.profile_config.replay.auto_save = true;
+            app.boot.profile_config.replay.slot_rules = [ReplaySlotRule::Always; 4];
+            let [first, last] = [100, 200].map(|at| {
+                finish_with_replay_config(
+                    &mut app,
+                    path,
+                    if stale { at + 300 } else { at },
+                    FinishResultMode::CourseStage,
+                    Default::default(),
+                )
+            });
+            let mut course = active_course(id, &definition, 1);
+            course.ir_charts =
+                resolve_course_chart_sources(&app.boot.library_db, &mut course.definition, None)
+                    .unwrap();
+            if stale {
+                // A reused ID resolved to this chart, but the course requested a different one.
+                course.definition.entries[1].md5 = Some("ff".repeat(16));
+            }
+            let policy = course.ln_policy;
+            let rule = course.rule_mode;
+            course.entry_results[0].finished = first;
+            app.play.active_course = Some(course);
+            app.prepare_terminal_course_finish(chart_id, &last);
+            app.advance_course_after_finish(last);
+            app.finish_course_after_intermediate_result();
+            let result = app.result.finished_course.as_ref().unwrap();
+            if stale {
+                assert!(result.course_score_id.is_none());
+                assert!(app.result.finished_course_hash.is_none());
+                assert_eq!(result.saved_replay_slots, [false; 4]);
+                assert!(!app.save_finished_course_replay_slot(0));
+            } else {
+                saved = Some(result.course_score_id.unwrap());
+                assert_eq!(result.saved_replay_slots, [true; 4]);
+            }
+            let slot = app
+                .boot
+                .score_db
+                .course_replay_slot(&identity.course_hash, policy, rule, 0)
+                .unwrap()
+                .unwrap();
+            assert_eq!(Some(slot.course_score_id), saved);
+            app.result.finished_course = None;
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
 fn course_result_reports_an_automatic_replay_failure_only_on_the_final_screen() {
     use crate::app::tests::{course_sources::course_definition, course_transitions::active_course};
     use crate::config::profile_config::ReplaySlotRule;

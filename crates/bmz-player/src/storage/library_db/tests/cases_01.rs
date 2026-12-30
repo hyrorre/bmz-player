@@ -305,6 +305,34 @@ fn course_backfill_uses_latest_duplicate_chart_id() {
 }
 
 #[test]
+fn md5_course_links_do_not_follow_a_replaced_chart_without_configured_roots() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    configure_connection(&conn).unwrap();
+    run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
+    let mut db = LibraryDatabase { conn };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("song.bms");
+    let path = path.to_str().unwrap();
+    std::fs::write(path, "song").unwrap();
+    let song = chart("song");
+    let id = db.upsert_chart_import(&record_for_chart(path, &song)).unwrap();
+    let definition = course_with_entries(vec![CourseEntry {
+        title_hint: String::new(),
+        md5: Some(hash_to_hex(&song.identity.file_md5)),
+        sha256: None,
+        chart_id: Some(id),
+    }]);
+    let course = db.upsert_course("table:test", &definition, 0, 1).unwrap();
+    assert_eq!(db.list_course_entries(course).unwrap()[0].entry.chart_id, Some(id));
+    std::fs::write(path, "different").unwrap();
+    assert_eq!(db.upsert_chart_import(&record_for_chart(path, &chart("different"))).unwrap(), id);
+    assert_eq!(db.list_course_entries(course).unwrap()[0].entry.chart_id, None);
+    std::fs::write(path, "song").unwrap();
+    db.upsert_chart_import(&record_for_chart(path, &song)).unwrap();
+    assert_eq!(db.list_course_entries(course).unwrap()[0].entry.chart_id, Some(id));
+}
+
+#[test]
 fn moved_chart_import_repairs_existing_course_path() {
     let stamp =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();

@@ -222,29 +222,32 @@ pub(super) fn list_course_entries(
     course_id: i64,
 ) -> Result<Vec<StoredCourseEntry>> {
     let mut stmt = conn.prepare(
-        "SELECT position, md5, sha256, title_hint, chart_id
+        "SELECT position, md5, sha256, title_hint, chart_id,
+                CASE WHEN chart_id IS NOT NULL AND sha256 = '' AND md5 <> ''
+                     THEN NOT EXISTS (
+                         SELECT 1 FROM charts
+                         WHERE id = course_entries.chart_id AND md5 = course_entries.md5
+                     ) ELSE 0 END AS stale_md5
          FROM course_entries
          WHERE course_id = ?1
          ORDER BY position",
     )?;
-    let rows = stmt.query_map(params![course_id], |row| {
-        let position: i64 = row.get(0)?;
-        let md5: String = row.get(1)?;
-        let sha256: String = row.get(2)?;
-        Ok(StoredCourseEntry {
-            position: position.max(0) as usize,
-            entry: CourseEntry {
-                md5: non_empty(md5),
-                sha256: non_empty(sha256),
-                title_hint: row.get(3)?,
-                chart_id: row.get(4)?,
-            },
-        })
-    })?;
-
     let mut entries = Vec::new();
-    for row in rows {
-        entries.push(row?);
+    let mut rows = stmt.query([course_id])?;
+    while let Some(row) = rows.next()? {
+        let position: i64 = row.get(0)?;
+        let mut entry = CourseEntry {
+            md5: non_empty(row.get(1)?),
+            sha256: non_empty(row.get(2)?),
+            title_hint: row.get(3)?,
+            chart_id: row.get(4)?,
+        };
+        // Old players could leave a link pointing at a replacement chart.
+        // Resolve it for display without writing from a read-only caller.
+        if row.get::<_, bool>("stale_md5")? {
+            entry.chart_id = resolve_entry_chart_id(conn, &entry)?;
+        }
+        entries.push(StoredCourseEntry { position: position.max(0) as usize, entry });
     }
     Ok(entries)
 }
@@ -256,13 +259,17 @@ pub(super) fn list_course_entries(
 /// (or MD5 fallback) replaces it.
 pub(super) fn refresh_course_entries_for_chart(
     conn: &Connection,
+    chart_id: i64,
     sha256: &str,
     md5: &str,
 ) -> Result<usize> {
+    // A link left stale by an earlier version can have neither hash of the
+    // file now at this path. The link itself is also indexed.
     let entries = course_entries_for_link_repair(
         conn,
-        "WHERE course_entries.sha256 = ?1 OR course_entries.md5 = ?2",
-        params![sha256, md5],
+        "WHERE course_entries.sha256 = ?1 OR course_entries.md5 = ?2
+            OR (course_entries.chart_id = ?3 AND course_entries.sha256 = '' AND course_entries.md5 <> '')",
+        params![sha256, md5, chart_id],
     )?;
     repair_course_entry_rows(conn, entries)
 }
@@ -329,25 +336,39 @@ fn stored_course_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCou
 fn resolve_entry_chart_id(conn: &Connection, entry: &CourseEntry) -> Result<Option<i64>> {
     // Prefer the same active/readable copy as playback, but retain metadata links
     // for partial replays whose unplayed stages no longer have usable files.
-    // Legacy metadata-only databases retain their historical linking behavior.
+    // Legacy databases also preserve matching metadata if a file is missing.
     if super::library_db::configured_song_roots(conn)?.is_some() {
-        let sha = if let Some(sha) = &entry.sha256 {
-            Some(sha.clone())
-        } else if let Some(id) = entry.chart_id {
-            conn.query_row("SELECT sha256 FROM charts WHERE id = ?1", [id], |row| row.get(0))
-                .optional()?
-        } else {
-            None
-        };
-        if let Some(sha) = sha {
-            return resolve_configured_entry_chart_id(conn, "sha256", &sha, entry.chart_id);
+        // A rescan can reuse a chart ID for different contents. Use the
+        // course's hash first, and derive one from the ID only for local links.
+        if let Some(sha) = &entry.sha256 {
+            return resolve_configured_entry_chart_id(conn, "sha256", sha, entry.chart_id);
         }
         if let Some(md5) = &entry.md5 {
             return resolve_configured_entry_chart_id(conn, "md5", md5, entry.chart_id);
         }
+        if let Some(id) = entry.chart_id
+            && let Some(sha) = conn
+                .query_row("SELECT sha256 FROM charts WHERE id = ?1", [id], |row| {
+                    row.get::<_, String>(0)
+                })
+                .optional()?
+        {
+            return resolve_configured_entry_chart_id(conn, "sha256", &sha, Some(id));
+        }
         return Ok(None);
     }
-    if let Some(chart_id) = entry.chart_id
+    // An MD5-only link may have gone stale even if its path still exists.
+    let preferred = match (entry.chart_id, &entry.sha256, &entry.md5) {
+        (Some(id), None, Some(md5)) => conn
+            .query_row(
+                "SELECT id FROM charts WHERE id = ?1 AND md5 = ?2",
+                params![id, md5],
+                |row| row.get(0),
+            )
+            .optional()?,
+        _ => entry.chart_id,
+    };
+    if let Some(chart_id) = preferred
         && chart_id_has_existing_file(conn, chart_id)?
     {
         return Ok(Some(chart_id));
@@ -358,7 +379,7 @@ fn resolve_entry_chart_id(conn: &Connection, entry: &CourseEntry) -> Result<Opti
             return Ok(Some(chart_id));
         }
         if candidates.latest.is_some() {
-            return Ok(entry.chart_id.or(candidates.latest));
+            return Ok(preferred.or(candidates.latest));
         }
     }
     if let Some(md5) = &entry.md5 {
@@ -367,10 +388,10 @@ fn resolve_entry_chart_id(conn: &Connection, entry: &CourseEntry) -> Result<Opti
             return Ok(Some(chart_id));
         }
         if candidates.latest.is_some() {
-            return Ok(entry.chart_id.or(candidates.latest));
+            return Ok(preferred.or(candidates.latest));
         }
     }
-    Ok(entry.chart_id)
+    Ok(preferred)
 }
 
 fn resolve_configured_entry_chart_id(

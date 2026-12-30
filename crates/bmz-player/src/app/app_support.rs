@@ -48,6 +48,22 @@ fn finish_course_play_metrics(
     CoursePlayMetrics { total_notes, ln_mode, ln_policy, entry_kaleid: Vec::new() }
 }
 
+/// A rescan can replace a chart between link repair and launch. A stored
+/// SHA-256 is authoritative. Older courses may declare only an MD5.
+pub(super) fn course_chart_matches_entry(
+    entry: &bmz_core::course::CourseEntry,
+    chart: &crate::ir::folder_privacy::CourseIrChart,
+) -> bool {
+    let (expected, found) = if entry.sha256.is_some() {
+        (&entry.sha256, &chart.sha256)
+    } else {
+        (&entry.md5, &chart.md5)
+    };
+    expected.as_ref().is_none_or(|expected| {
+        found.as_ref().is_some_and(|found| found.eq_ignore_ascii_case(expected))
+    })
+}
+
 /// Resolve every played course copy before any skin, replay or preload uses its folder.
 /// Availability checks during library refresh do not verify the file contents.
 /// Partial replays retain metadata for unplayed stages without requiring their files.
@@ -67,16 +83,27 @@ pub(super) fn resolve_course_chart_sources(
             let id = entry
                 .chart_id
                 .with_context(|| format!("course entry {} is not resolved", index + 1))?;
-            library_db
+            let source = library_db
                 .verified_chart_source(id)
-                .with_context(|| format!("course entry {} is unavailable", index + 1))
+                .with_context(|| format!("course entry {} is unavailable", index + 1))?;
+            let chart = crate::ir::folder_privacy::CourseIrChart {
+                source: Some(source.path),
+                sha256: Some(crate::storage::common::hash_to_hex(&source.chart.sha256)),
+                md5: Some(crate::storage::common::hash_to_hex(&source.chart.md5)),
+            };
+            anyhow::ensure!(
+                course_chart_matches_entry(entry, &chart),
+                "course entry {} no longer matches its registered chart",
+                index + 1
+            );
+            Ok((source.chart.chart_id, chart))
         })
         .collect::<Result<Vec<_>>>()?;
-    for ((entry, chart), source) in definition.entries.iter_mut().zip(&mut charts).zip(sources) {
-        entry.chart_id = Some(source.chart.chart_id);
-        chart.source = Some(source.path);
-        chart.sha256 = Some(crate::storage::common::hash_to_hex(&source.chart.sha256));
-        chart.md5 = Some(crate::storage::common::hash_to_hex(&source.chart.md5));
+    for ((entry, chart), (id, resolved)) in
+        definition.entries.iter_mut().zip(&mut charts).zip(sources)
+    {
+        entry.chart_id = Some(id);
+        *chart = resolved;
     }
     Ok(charts)
 }
