@@ -178,32 +178,48 @@ impl ScoreDatabase {
         Ok(())
     }
 
-    /// Conversion can take a long time. Check ownership again under the write
-    /// lock and retire old key-mode imports only for slots we actually replace.
+    /// Validate the entire read set before the first write. A new import can
+    /// change device selection even when the source kind remains Beatoraja.
     pub(in crate::storage) fn import_replay_slots<'a>(
         &mut self,
-        slots: impl IntoIterator<Item = (&'a ReplaySlotRecord, Vec<ReplaySlotRecord>)>,
+        slots: impl IntoIterator<Item = &'a ReplaySlotImport>,
         overwrite_protected: bool,
     ) -> Result<SlotChanges> {
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut changes = SlotChanges::default();
-        let mut obsolete_slots = Vec::new();
-        for (record, obsolete) in slots {
-            if let Some(current) = replay_slot_on(&tx, record.score_key(), record.slot)? {
-                if !overwrite_protected && current.source_kind != ScoreSourceKind::Beatoraja {
-                    changes.protected.push(current);
-                    continue;
+        let mut accepted = Vec::new();
+        'validate: for import in slots {
+            let record = &import.record;
+            let key = record.score_key();
+            let current = replay_slot_on(&tx, key, record.slot)?;
+            if current != import.previous
+                || (!overwrite_protected
+                    && current
+                        .as_ref()
+                        .is_some_and(|row| row.source_kind != ScoreSourceKind::Beatoraja))
+            {
+                changes.conflicts.push((key, record.slot));
+                continue;
+            }
+            for old in &import.obsolete {
+                if replay_slot_on(&tx, old.score_key(), old.slot)?.as_ref() != Some(old) {
+                    changes.conflicts.push((key, record.slot));
+                    continue 'validate;
                 }
+            }
+            if let Some(current) = current {
                 changes.replaced += 1;
                 changes.superseded.push(current);
             }
-            upsert_replay_slot_on(&tx, record)?;
-            obsolete_slots.extend(obsolete);
+            accepted.push(import);
+        }
+        for import in &accepted {
+            upsert_replay_slot_on(&tx, &import.record)?;
         }
         // Slots in the batch are distinct. A legacy recording can occupy
         // another input's destination. Count replacements before retiring
         // those legacy rows, regardless of the order of the inputs.
-        for old in obsolete_slots {
+        for old in accepted.into_iter().flat_map(|import| &import.obsolete) {
             if tx.execute(
                 "DELETE FROM replay_slots
                      WHERE chart_sha256=?1 AND ln_policy=?2 AND double_option=?3 AND rule_mode=?4
@@ -222,7 +238,7 @@ impl ScoreDatabase {
                 ],
             )? == 1
             {
-                changes.superseded.push(old);
+                changes.superseded.push(old.clone());
             }
         }
         tx.commit()?;
@@ -230,10 +246,16 @@ impl ScoreDatabase {
     }
 }
 
+pub(in crate::storage) struct ReplaySlotImport {
+    pub record: ReplaySlotRecord,
+    pub previous: Option<ReplaySlotRecord>,
+    pub obsolete: Vec<ReplaySlotRecord>,
+}
+
 #[derive(Default)]
 pub(in crate::storage) struct SlotChanges {
     pub replaced: usize,
-    pub protected: Vec<ReplaySlotRecord>,
+    pub conflicts: Vec<(ScoreKey, u8)>,
     pub superseded: Vec<ReplaySlotRecord>,
 }
 

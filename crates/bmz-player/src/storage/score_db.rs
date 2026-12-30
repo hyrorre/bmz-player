@@ -70,7 +70,7 @@ pub(crate) struct Lr2BattleLayout {
 }
 
 mod database_replay;
-pub(super) use database_replay::CourseStageReplay;
+pub(super) use database_replay::{CourseStageReplay, ReplaySlotImport};
 mod database_stats;
 mod reconcile;
 pub(crate) use reconcile::migrate_battle_as_bests;

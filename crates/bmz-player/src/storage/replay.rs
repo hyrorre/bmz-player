@@ -841,6 +841,12 @@ pub(crate) fn save_replay_for_import(path: &Path, replay: &ReplayFile) -> Result
     Ok(())
 }
 
+/// A newly reserved import generation has no readers until its DB commit.
+pub(super) fn write_staged_slot(file: &mut std::fs::File, replay: &ReplayFile) -> Result<()> {
+    file.write_all(&encode_local_replay(replay)?.0)?;
+    Ok(())
+}
+
 pub const PLAIN_FORMAT: &str = "bmz-replay-v1";
 pub const GZIP_FORMAT: &str = "bmz-replay-gzip-v1";
 const LOCAL_FILE_LIMIT: usize = 256 * 1024 * 1024;
