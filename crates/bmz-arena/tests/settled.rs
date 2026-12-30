@@ -18,7 +18,7 @@ fn finished(net: &Net, seat: Seat) -> Vec<Finished> {
     net.events(seat)
         .iter()
         .filter_map(|e| match e {
-            ArenaEvent::RoundFinished { attempt_id, outcome, results, participants } => {
+            ArenaEvent::RoundFinished { attempt_id, outcome, results, participants, .. } => {
                 Some((*attempt_id, outcome.clone(), results.clone(), participants.clone()))
             }
             _ => None,
@@ -182,4 +182,80 @@ fn a_left_seat_is_not_waited_for() {
     net.leave(GUEST);
     net.advance(Timeouts::default().heartbeat * 3);
     assert_eq!(net.count_sent("settled"), sent, "no note to a seat that left");
+}
+
+/// A round, and the rounds each seat had won by it.
+type Tally = (u32, Vec<(Seat, u32)>);
+
+/// What a seat was told of them with each `RoundFinished`.
+fn standings(net: &Net, seat: Seat) -> Vec<Option<Tally>> {
+    net.events(seat)
+        .iter()
+        .filter_map(|e| match e {
+            ArenaEvent::RoundFinished { standing, .. } => Some(standing.as_ref().map(|s| {
+                (s.round, s.scores.iter().map(|score| (score.seat, score.wins)).collect())
+            })),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The guest is away from before the last round of a match is decided until the next match is
+/// on: it is told the round and the tally of that attempt, not those of the room it comes back to.
+#[test]
+fn a_return_in_the_next_match_keeps_the_round_and_the_tally() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.sim(GUEST).play = Play::Finish { ex: 200 };
+    for _ in 0..2 {
+        net.start_round();
+        net.advance_secs(30);
+        assert_eq!(net.phase(), Phase::Finished);
+        for seat in [HOST, GUEST] {
+            net.set_scene(seat, Scene::Result);
+            net.set_scene(seat, Scene::Select);
+        }
+    }
+    assert_eq!(net.snapshot(HOST).room.round, 3);
+
+    net.sim(HOST).song = Duration::from_secs(10);
+    net.sim(GUEST).song = Duration::from_secs(2);
+    net.start_round();
+    net.advance_secs(5);
+    assert_eq!(net.phase(), Phase::Playing);
+    net.set_scene(GUEST, Scene::Result);
+    net.set_scene(GUEST, Scene::Select);
+    net.disconnect(GUEST);
+    net.advance_secs(8);
+    assert_eq!(net.phase(), Phase::Finished);
+    net.set_scene(HOST, Scene::Result);
+    net.set_scene(HOST, Scene::Select);
+    let room = net.snapshot(HOST).room;
+    assert_eq!((room.round, room.scores.iter().map(|s| s.wins).sum::<u32>()), (1, 0));
+    net.resume(GUEST);
+    net.advance_secs(10);
+
+    for seat in [HOST, GUEST] {
+        assert_eq!(
+            standings(&net, seat).last(),
+            Some(&Some((3, vec![(HOST, 3), (GUEST, 0)]))),
+            "seat {seat}"
+        );
+        assert_eq!(net.round_finished(seat), 3, "seat {seat}");
+    }
+}
+
+/// A member that only has the settlement from the room's state (no `Settled`) gets the round and
+/// the tally from it when the room closes.
+#[test]
+fn a_settlement_taken_from_the_state_keeps_the_round_and_the_tally() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.sim(GUEST).play = Play::Finish { ex: 200 };
+    net.drop_all("settled");
+    net.start_round();
+    net.advance_secs(30);
+    assert_eq!(net.round_finished(GUEST), 0);
+    net.leave(HOST);
+    assert_eq!(standings(&net, GUEST), vec![Some((1, vec![(HOST, 1), (GUEST, 0)]))]);
 }

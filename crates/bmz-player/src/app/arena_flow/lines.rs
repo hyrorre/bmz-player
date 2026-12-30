@@ -239,17 +239,19 @@ pub(in crate::app) fn result_lines(
             } else if !forfeits.is_empty() {
                 verdict.push_str(&text.text("arena-result-peer-forfeit"));
             }
-            let wins = |own: bool| {
-                last.scores
-                    .iter()
-                    .filter(|score| (score.seat == mine) == own)
-                    .map(|score| score.wins)
-                    .sum::<u32>()
-            };
-            let mut args = FluentArgs::new();
-            args.set("mine", i64::from(wins(true)));
-            args.set("theirs", i64::from(wins(false)));
-            verdict.push_str(&text.format("arena-result-total", &args));
+            if let Some(scores) = &last.scores {
+                let wins = |own: bool| {
+                    scores
+                        .iter()
+                        .filter(|score| (score.seat == mine) == own)
+                        .map(|score| score.wins)
+                        .sum::<u32>()
+                };
+                let mut args = FluentArgs::new();
+                args.set("mine", i64::from(wins(true)));
+                args.set("theirs", i64::from(wins(false)));
+                verdict.push_str(&text.format("arena-result-total", &args));
+            }
             Some(verdict)
         }
         Outcome::Decided { .. } => None,
@@ -257,11 +259,10 @@ pub(in crate::app) fn result_lines(
     // A forfeit is decided by itself, not by comparing the scores.
     let reference = matches!(&last.outcome, Outcome::Decided { forfeits, .. } if forfeits.is_empty())
         && conditions_differ(&last.results);
-    let mut head = format!(
-        "{}  {}",
-        text.text("arena-line-title"),
-        round_text(text, last.round, room.settings.rounds)
-    );
+    let mut head = text.text("arena-line-title");
+    if let Some(round) = last.round {
+        head = format!("{head}  {}", round_text(text, round, room.settings.rounds));
+    }
     if let Some(verdict) = verdict {
         head = format!("{head}  {verdict}");
     }

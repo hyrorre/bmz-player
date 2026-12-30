@@ -1,7 +1,7 @@
 use bmz_arena::{Action, AllowedActions, ArenaSnapshot};
 use bmz_arena_proto::{
     AbortReason, AttemptId, ErrorCode, KeyConversion, Outcome, PickMode, PlayExtras, PlayId,
-    PlayedLn, Scene, SeatPlay, SeatResult, SeatStart, StartStage, assist,
+    PlayedLn, Scene, SeatPlay, SeatResult, SeatStart, Standing, StartStage, assist,
 };
 
 use super::*;
@@ -10,6 +10,11 @@ use crate::app::arena_flow::tests::room_snapshot;
 use crate::i18n::{AppLocale, Localizer};
 
 const SHA: &str = "aa";
+
+/// Where the match stands as the room shows it.
+fn standing(snapshot: &ArenaSnapshot) -> Option<Standing> {
+    Some(Standing { round: snapshot.room.round, scores: snapshot.room.scores.clone() })
+}
 
 /// A proposal of seat 2, seen from seat 1.
 fn proposed(phase: Phase) -> ArenaSnapshot {
@@ -171,12 +176,12 @@ fn the_room_seed_is_two_seeds_of_24_bits() {
 #[test]
 fn a_round_counts_only_for_the_entry_that_played_it() {
     let last = LastRound {
-        round: 1,
+        round: Some(1),
         outcome: Outcome::Decided { winner: Some(1), forfeits: vec![] },
         results: vec![],
         participants: vec![Participant { seat: 1, membership_id: MembershipId(1) }],
         names: vec![(1, "me".into()), (2, "friend".into())],
-        scores: vec![],
+        scores: None,
     };
     assert!(last.took_part(1, MembershipId(1)));
     assert!(!last.took_part(1, MembershipId(2)));
@@ -233,12 +238,12 @@ fn the_result_says_who_won_and_who_chooses_next() {
 
     let battle = Battle {
         last_round: Some(LastRound {
-            round: 2,
+            round: Some(2),
             outcome,
             results: vec![],
             participants: vec![Participant { seat: 1, membership_id: MembershipId(1) }],
             names: vec![(1, "me".into()), (2, "friend".into())],
-            scores: snapshot.room.scores.clone(),
+            scores: Some(snapshot.room.scores.clone()),
         }),
         ..Default::default()
     };
@@ -403,12 +408,12 @@ fn a_result_under_different_conditions_is_marked_for_reference() {
     let shown = |mine: SeatPlay, theirs: SeatPlay| {
         let battle = Battle {
             last_round: Some(LastRound {
-                round: 1,
+                round: Some(1),
                 outcome: outcome.clone(),
                 results: vec![(1, result(mine)), (2, result(theirs))],
                 participants: vec![Participant { seat: 1, membership_id: MembershipId(1) }],
                 names: vec![(1, "me".into()), (2, "friend".into())],
-                scores: snapshot.room.scores.clone(),
+                scores: Some(snapshot.room.scores.clone()),
             }),
             ..Default::default()
         };
@@ -457,8 +462,7 @@ fn a_result_decided_by_a_forfeit_is_not_marked_for_reference() {
     };
     let shown = |outcome: Outcome, results: Vec<(u8, SeatResult)>| {
         let participants = vec![Participant { seat: 1, membership_id: MembershipId(1) }];
-        let round =
-            LastRound::new(Some(&snapshot), None, AttemptId(1), outcome, results, participants);
+        let round = LastRound::new(None, outcome, results, participants, standing(&snapshot));
         let battle = Battle { last_round: Some(round), ..Default::default() };
         lines(&snapshot, &battle, Scene::Result)
     };
@@ -492,11 +496,11 @@ fn a_result_keeps_the_names_of_the_round() {
     };
     let finish = |battle: &mut Battle, snapshot: &ArenaSnapshot| {
         battle.finish_round(
-            Some(snapshot),
             AttemptId(3),
             Outcome::Decided { winner: None, forfeits: vec![] },
             vec![(1, result.clone()), (2, result.clone())],
             participants.clone(),
+            standing(snapshot),
         );
         lines(snapshot, battle, Scene::Result)[1].clone()
     };
@@ -520,6 +524,35 @@ fn a_result_keeps_the_names_of_the_round() {
     // Never seen while it went on: not the name of whoever sits there now.
     let shown = finish(&mut Battle::default(), &finished);
     assert!(shown.contains("Seat 2 EX 10"), "{shown}");
+}
+
+/// A result told after the room went on to the next match keeps its own round and tally; what
+/// the host did not send is left out, not taken from the room.
+#[test]
+fn a_result_does_not_take_its_round_and_tally_from_the_room() {
+    let mut snapshot = room_snapshot(&["me", "friend"]);
+    snapshot.room.round = 1;
+    snapshot.room.scores = vec![Score { seat: 1, wins: 0 }, Score { seat: 2, wins: 0 }];
+    let me = Participant { seat: snapshot.my_seat, membership_id: snapshot.my_membership_id };
+    let head = |standing: Option<Standing>| {
+        let mut battle = Battle::default();
+        battle.finish_round(
+            AttemptId(3),
+            Outcome::Decided { winner: Some(2), forfeits: vec![] },
+            vec![],
+            vec![me],
+            standing,
+        );
+        lines(&snapshot, &battle, Scene::Result)[0].replace(['\u{2068}', '\u{2069}'], "")
+    };
+
+    let scores = vec![Score { seat: 1, wins: 0 }, Score { seat: 2, wins: 3 }];
+    let shown = head(Some(Standing { round: 3, scores }));
+    assert!(shown.contains("Round 3 of 3"), "{shown}");
+    assert!(shown.contains("(total 0-3)"), "{shown}");
+
+    let shown = head(None);
+    assert!(!shown.contains("Round") && !shown.contains("total"), "{shown}");
 }
 
 /// The other side lacks the chart: the proposer is told until the next proposal.

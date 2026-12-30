@@ -42,15 +42,10 @@ impl WinitApp {
             ArenaEvent::AbortStart { attempt_id, reason } => {
                 self.arena_abort_start(attempt_id, reason);
             }
-            ArenaEvent::RoundFinished { attempt_id, outcome, results, participants } => {
+            ArenaEvent::RoundFinished { attempt_id, outcome, results, participants, standing } => {
                 if let Some(session) = self.arena.session.as_mut() {
-                    session.battle.finish_round(
-                        session.snapshot.as_deref(),
-                        attempt_id,
-                        outcome,
-                        results,
-                        participants,
-                    );
+                    let battle = &mut session.battle;
+                    battle.finish_round(attempt_id, outcome, results, participants, standing);
                 }
             }
             // Taken care of before, or not shown.

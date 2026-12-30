@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use bmz_arena::{Action, ArenaSnapshot};
 use bmz_arena_proto::{
     AttemptId, AttemptView, ErrorCode, JudgeEvent, MembershipId, Outcome, Participant, Phase,
-    PlayEndReason, PlayId, PlayOptions, Scene, Score, Seat, SeatLink, SeatResult,
+    PlayEndReason, PlayId, PlayOptions, Scene, Score, Seat, SeatLink, SeatResult, Standing,
 };
 
 use crate::screens::play_start::PlayStartOptions;
@@ -151,15 +151,13 @@ impl LivePlay {
     }
 }
 
-/// What the room showed of an attempt while it went on: a seat can be left or taken, and the
-/// tally reset, before the result arrives or while it is still shown.
+/// What the room showed of an attempt while it went on: a seat can be left or taken before the
+/// result arrives.
 #[derive(Debug, Clone)]
 pub(in crate::app) struct SeenAttempt {
     attempt_id: AttemptId,
     /// The names of the players, by seat and entry, as first shown.
     names: Vec<(Participant, String)>,
-    /// The rounds won, as of the decision of this attempt.
-    scores: Option<Vec<Score>>,
 }
 
 /// A result can arrive after the next attempt began.
@@ -168,32 +166,25 @@ const SEEN_ATTEMPTS: usize = 4;
 /// The last round the room told about.
 #[derive(Debug, Clone)]
 pub(in crate::app) struct LastRound {
-    pub round: u32,
+    /// `None` when the host's settlement did not reach this device with it (`Standing`).
+    pub round: Option<u32>,
     pub outcome: Outcome,
     pub results: Vec<(Seat, SeatResult)>,
     pub participants: Vec<Participant>,
     /// The names of the players of the round, where they were seen.
     pub names: Vec<(Seat, String)>,
-    /// The rounds won, as of the decision of this round.
-    pub scores: Vec<Score>,
+    /// The rounds won, as of the decision of this round; `None` as for `round`.
+    pub scores: Option<Vec<Score>>,
 }
 
 impl LastRound {
     pub fn new(
-        snapshot: Option<&ArenaSnapshot>,
         seen: Option<&SeenAttempt>,
-        attempt_id: AttemptId,
         outcome: Outcome,
         results: Vec<(Seat, SeatResult)>,
         participants: Vec<Participant>,
+        standing: Option<Standing>,
     ) -> Self {
-        let room = snapshot.map(|snapshot| &snapshot.room);
-        let round = room.map_or(0, |room| {
-            room.history
-                .iter()
-                .find(|record| record.attempt_id == attempt_id)
-                .map_or(room.round, |record| record.round)
-        });
         let names = participants
             .iter()
             .filter_map(|participant| {
@@ -201,10 +192,7 @@ impl LastRound {
                 Some((participant.seat, name.clone()))
             })
             .collect();
-        let scores = seen
-            .and_then(|seen| seen.scores.clone())
-            .or_else(|| room.map(|room| room.scores.clone()))
-            .unwrap_or_default();
+        let (round, scores) = standing.map(|standing| (standing.round, standing.scores)).unzip();
         Self { round, outcome, results, participants, names, scores }
     }
 
@@ -242,7 +230,7 @@ impl Battle {
                         self.seen.remove(0);
                     }
                     let attempt_id = attempt.attempt_id;
-                    self.seen.push(SeenAttempt { attempt_id, names: Vec::new(), scores: None });
+                    self.seen.push(SeenAttempt { attempt_id, names: Vec::new() });
                     self.seen.len() - 1
                 },
             );
@@ -260,23 +248,19 @@ impl Battle {
                 seen.names.push((*participant, view.name.clone()));
             }
         }
-        if matches!(attempt.outcome, Some(Outcome::Decided { .. })) && seen.scores.is_none() {
-            seen.scores = Some(snapshot.room.scores.clone());
-        }
     }
 
     /// Takes the result of an attempt.
     pub fn finish_round(
         &mut self,
-        snapshot: Option<&ArenaSnapshot>,
         attempt_id: AttemptId,
         outcome: Outcome,
         results: Vec<(Seat, SeatResult)>,
         participants: Vec<Participant>,
+        standing: Option<Standing>,
     ) {
         let seen = self.seen.iter().find(|seen| seen.attempt_id == attempt_id);
-        self.last_round =
-            Some(LastRound::new(snapshot, seen, attempt_id, outcome, results, participants));
+        self.last_round = Some(LastRound::new(seen, outcome, results, participants, standing));
     }
 
     /// Run every frame with whether a decide key or button is held. After a proposal arrived the

@@ -9,7 +9,7 @@ use bmz_arena_proto::{
     AbortReason, AttemptBody, AttemptId, ChartInfo, ErrorCode, JudgeEvent, KeyConversion,
     MembershipId, Outcome, Participant, PickMode, PlayEndReason, PlayId, PlayOptions, PlayResult,
     PlayStart, Recipient, RoomRules, RoomSettings, RoundRecord, RuleOptions, Scene, Score, Seat,
-    SeatLink, SeatResult, SessionId, SettledRecord, StartStage,
+    SeatLink, SeatResult, SessionId, SettledRecord, Standing, StartStage,
 };
 
 use super::decide::{
@@ -158,6 +158,18 @@ pub(crate) struct Agg {
     pub decided_pick: Option<PickMode>,
 }
 
+impl Agg {
+    /// Drops the notice that the device in `seat` lacks the chart, once that device left the
+    /// seat: the next one there may have it. A `Down` keeps the notice.
+    pub(crate) fn forget_missing_chart(&mut self, seat: Seat) {
+        if self.notice.is_some_and(|notice| {
+            notice.code == ErrorCode::ChartNotFound && notice.seat == Some(seat)
+        }) {
+            self.notice = None;
+        }
+    }
+}
+
 /// What a transition asks the session to do.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Act {
@@ -264,7 +276,10 @@ impl Cx<'_> {
         if let Some(notice) = notice {
             self.agg.notice = Some(notice);
         }
-        self.agg.taken_over.clear();
+        // The reason of an abort is noted here again, also when its seat has been left since.
+        for seat in std::mem::take(&mut self.agg.taken_over) {
+            self.agg.forget_missing_chart(seat);
+        }
         if let Some((options, same)) = self.agg.pending_rules.take() {
             self.apply_rules(options, same);
         }
@@ -480,22 +495,7 @@ impl Cx<'_> {
                 );
             }
         }
-        self.agg.last_settled = Some(SettledRecord {
-            attempt_id: attempt.id,
-            outcome: outcome.clone(),
-            results: results.clone(),
-            participants: attempt.participants.clone(),
-        });
-        let record = RoundRecord {
-            attempt_id: attempt.id,
-            round: self.agg.round,
-            chart: attempt.chart.clone(),
-            outcome: outcome.clone(),
-            results: results.clone(),
-            participants: attempt.participants.clone(),
-        };
         if let Outcome::Decided { winner, .. } = &outcome {
-            self.agg.history.push(record.clone());
             match winner {
                 // The win is the record's (the history keeps it), but the tally belongs to whoever
                 // sits there: a seat that was left or taken over since the proposal is not
@@ -510,6 +510,26 @@ impl Cx<'_> {
                 }
                 None => self.agg.draws = self.agg.draws.saturating_add(1),
             }
+        }
+        let standing = Standing { round: self.agg.round, scores: self.agg.scores.clone() };
+        self.agg.last_settled = Some(SettledRecord {
+            attempt_id: attempt.id,
+            outcome: outcome.clone(),
+            results: results.clone(),
+            participants: attempt.participants.clone(),
+            standing: Some(standing.clone()),
+        });
+        let record = RoundRecord {
+            attempt_id: attempt.id,
+            round: self.agg.round,
+            chart: attempt.chart.clone(),
+            outcome: outcome.clone(),
+            results: results.clone(),
+            participants: attempt.participants.clone(),
+            scores: Some(standing.scores),
+        };
+        if matches!(outcome, Outcome::Decided { .. }) {
+            self.agg.history.push(record.clone());
             self.trim_history();
         }
         self.acts.push(Act::Settle { id: attempt.id, record });

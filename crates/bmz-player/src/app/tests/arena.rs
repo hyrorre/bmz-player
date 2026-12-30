@@ -1415,7 +1415,7 @@ fn a_result_keeps_the_names_and_the_tally_of_its_round() {
     use crate::app::arena_flow::lines::result_lines;
     use crate::i18n::AppLocale;
     use bmz_arena_proto::{
-        AttemptView, MembershipId, Outcome, Participant, Phase, PlayId, Score, SeatResult,
+        AttemptView, MembershipId, Outcome, Participant, Phase, PlayId, Score, SeatResult, Standing,
     };
 
     with_select_app(|mut app, _, _| {
@@ -1455,6 +1455,10 @@ fn a_result_keeps_the_names_and_the_tally_of_its_round() {
             outcome: outcome.clone(),
             results: vec![(1, result.clone()), (2, result)],
             participants,
+            standing: Some(Standing {
+                round: 3,
+                scores: vec![Score { seat: 1, wins: 0 }, Score { seat: 2, wins: 3 }],
+            }),
         };
         let text = |app: &WinitApp| {
             let session = app.arena.session.as_ref().unwrap();
@@ -1471,15 +1475,17 @@ fn a_result_keeps_the_names_and_the_tally_of_its_round() {
         decided.room.scores = vec![Score { seat: 1, wins: 1 }, Score { seat: 2, wins: 0 }];
         show(&mut app, &decided);
 
-        // Before the result arrives the peer's seat is another one's, and the tally is gone.
+        // Before the result arrives the peer's seat is another one's, and the next match is on.
         let mut taken = decided.clone();
         taken.room.attempt.as_mut().unwrap().players = vec![1];
         taken.room.seats[1].name = "stranger".into();
         taken.room.scores = vec![Score { seat: 1, wins: 0 }];
+        taken.room.round = 1;
         port.push(1, finished);
         show(&mut app, &taken);
         let shown = text(&app);
-        assert!(shown.contains("total 1-0"), "{shown}");
+        assert!(shown.contains("Round 3"), "{shown}");
+        assert!(shown.contains("total 0-3"), "{shown}");
         assert!(shown.contains("friend EX 307"), "{shown}");
         assert!(!shown.contains("stranger"), "{shown}");
 
