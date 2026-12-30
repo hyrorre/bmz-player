@@ -716,6 +716,16 @@ fn finish_replay_fixture(
     played_at: i64,
     finish_mode: FinishResultMode,
 ) -> FinishedPlaySession {
+    app.boot.profile_config.replay.auto_save = false;
+    finish_with_replay_config(app, path, played_at, finish_mode)
+}
+
+fn finish_with_replay_config(
+    app: &mut WinitApp,
+    path: &std::path::Path,
+    played_at: i64,
+    finish_mode: FinishResultMode,
+) -> FinishedPlaySession {
     use crate::screens::play_finish::{
         FinishSessionResultRequest, finish_session_result, fixture_finished_session,
     };
@@ -735,7 +745,6 @@ fn finish_replay_fixture(
         session.chart.identity.file_sha256,
         crate::ln_policy::LnScorePolicy::ForceLn,
     );
-    app.boot.profile_config.replay.auto_save = false;
     finish_session_result(
         &mut app.boot.score_db,
         &mut app.boot.network_db,
@@ -894,6 +903,71 @@ fn result_replay_digits_and_skin_save_with_auto_save_off() {
         assert!(!options.autoplay);
         assert_eq!(options.freq_semitones, file.recorded_freq_semitones());
         assert_eq!(options.replay_player.as_ref().unwrap().events[0].time, file.events[0].time);
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn course_result_reports_an_automatic_replay_failure_only_on_the_final_screen() {
+    use crate::app::tests::{course_sources::course_definition, course_transitions::active_course};
+    use crate::config::profile_config::ReplaySlotRule;
+
+    with_result_app(|mut app, chart_id, path| {
+        let text = Localizer::new(app.boot.profile_config.ui.locale());
+        let message = text.text("toast-result-replay-save-failed");
+        for (i, case) in ["intact", "disabled", "rule skipped", "missing file", "missing history"]
+            .into_iter()
+            .enumerate()
+        {
+            enter_result(&mut app, chart_id);
+            app.boot.profile_config.replay.auto_save = case != "disabled";
+            let rule = if case == "rule skipped" {
+                ReplaySlotRule::ScoreUpdate
+            } else {
+                ReplaySlotRule::Always
+            };
+            app.boot.profile_config.replay.slot_rules = [rule; 4];
+            let base = (i as i64 + 1) * 100;
+            let first =
+                finish_with_replay_config(&mut app, path, base, FinishResultMode::CourseStage);
+            let last =
+                finish_with_replay_config(&mut app, path, base + 1, FinishResultMode::CourseStage);
+            assert!(!first.stored.replay_save_failed && !last.stored.replay_save_failed);
+            if case == "missing file" {
+                std::fs::remove_file(
+                    app.boot.profile_paths.root_dir.join(&first.stored.replay_path),
+                )
+                .unwrap();
+            } else if case == "missing history" {
+                app.boot
+                    .score_db
+                    .conn()
+                    .execute(
+                        "UPDATE score_history SET replay_path='' WHERE id=?1",
+                        [first.stored.score_history_id],
+                    )
+                    .unwrap();
+            }
+            let definition = course_definition(chart_id, first.result.chart_sha256);
+            let course_id = app.boot.library_db.upsert_course("test", &definition, 0, 1).unwrap();
+            let mut course = active_course(course_id, &definition, 1);
+            course.entry_results[0].finished = first;
+            app.play.active_course = Some(course);
+            app.smoke.left_overlay_toast = None;
+            app.prepare_terminal_course_finish(chart_id, &last);
+            assert!(app.result.prepared_course_finish.is_some());
+            app.advance_course_after_finish(last);
+            assert!(app.is_course_intermediate_result());
+            assert!(app.smoke.left_overlay_toast.is_none(), "{case}");
+            app.finish_course_after_intermediate_result();
+            let result = app.result.finished_course.as_ref().unwrap();
+            assert!(result.course_score_id.is_some());
+            assert_eq!(result.saved_replay_slots, [case == "intact"; 4], "{case}");
+            let toast = app.smoke.left_overlay_toast.take().map(|t| t.message);
+            assert_eq!(toast, case.starts_with("missing").then(|| message.clone()), "{case}");
+            app.result.finished_course = None;
+            assert!(app.result.prepared_course_finish.is_none());
+        }
     });
 }
 

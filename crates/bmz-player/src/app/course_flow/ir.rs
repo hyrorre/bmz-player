@@ -280,9 +280,10 @@ impl WinitApp {
         course_score_id: i64,
         plays: &[crate::storage::play_result::StoredPlayResult],
         clear_rank: u8,
-    ) -> [bool; 4] {
+    ) -> ([bool; 4], bool) {
         let slot_rules = self.boot.profile_config.replay.slot_rules;
         let mut saved_slots = [false; 4];
+        let mut save_failed = false;
         for (slot_index, &rule) in slot_rules.iter().enumerate() {
             let slot = slot_index as u8;
             let record = crate::storage::score_db::CourseReplaySlotRecord {
@@ -307,6 +308,7 @@ impl WinitApp {
             ) {
                 Ok(saved) => saved_slots[slot_index] = saved,
                 Err(error) => {
+                    save_failed = true;
                     tracing::warn!(
                         %error,
                         course_hash = %score.course_hash,
@@ -316,7 +318,7 @@ impl WinitApp {
                 }
             }
         }
-        saved_slots
+        (saved_slots, save_failed)
     }
 }
 

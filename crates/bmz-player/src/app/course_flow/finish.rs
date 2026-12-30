@@ -225,6 +225,7 @@ impl WinitApp {
             .unwrap_or_else(|| "Normal".to_string());
 
         let mut course_result = course.into_result();
+        let mut replay_save_failed = false;
         course_result.folder_ir_disabled = folder_ir_disabled;
         tracing::info!(
             title = %course_result.title,
@@ -353,6 +354,7 @@ impl WinitApp {
                                     false
                                 });
                         if auto_save && !replay_complete {
+                            replay_save_failed = true;
                             tracing::warn!(
                                 course_id,
                                 course_score_id,
@@ -360,12 +362,13 @@ impl WinitApp {
                             );
                         }
                         if replay_complete {
-                            course_result.saved_replay_slots = self.update_course_replay_slots(
-                                &insert,
-                                course_score_id,
-                                &course_result.stage_replays,
-                                final_clear_type as u8,
-                            );
+                            (course_result.saved_replay_slots, replay_save_failed) = self
+                                .update_course_replay_slots(
+                                    &insert,
+                                    course_score_id,
+                                    &course_result.stage_replays,
+                                    final_clear_type as u8,
+                                );
                         }
                         course_result.replay_slots = self
                             .boot
@@ -421,6 +424,7 @@ impl WinitApp {
         PreparedCourseFinish {
             course_id,
             course_result,
+            replay_save_failed,
             course_hash: course_identity.as_ref().map(|(_, identity)| identity.course_hash.clone()),
             rian_course_hash_v1: course_identity
                 .as_ref()
@@ -433,6 +437,12 @@ impl WinitApp {
     }
 
     fn present_prepared_course_finish(&mut self, prepared: PreparedCourseFinish) {
+        // Preparation can run while the last song is still on screen. Show a
+        // single course-level error when the result is actually presented.
+        if prepared.replay_save_failed {
+            let text = crate::i18n::Localizer::new(self.boot.profile_config.ui.locale());
+            self.show_left_overlay_toast(text.text("toast-result-replay-save-failed"));
+        }
         if prepared.course_result.saved_replay_slots.iter().any(|saved| *saved) {
             self.notify_obs_save_recording(crate::obs::ObsRecordingSaveReason::OnReplay);
         }

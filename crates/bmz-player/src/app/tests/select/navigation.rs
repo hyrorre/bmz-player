@@ -49,26 +49,48 @@ fn score_deletion_app() -> (ProfileTestDir, EventLoop<AppUserEvent>, Box<WinitAp
 #[test]
 #[ignore = "creates an isolated Winit event loop; run alone (Linux requires X11)"]
 fn delete_score_dialog_requires_reconfirmation_after_a_new_play() {
+    use crate::storage::score_db::{ChartScoreDeleteScope, ScoreSourceKind};
     use crate::ui::{DeleteScoreDialogAction, DeleteScoreScopeChoice};
     let (_data, _event_loop, mut app) = score_deletion_app();
     let play =
         crate::storage::score_db::fixture_score_record(120, bmz_core::clear::ClearType::Normal);
     let first = app.boot.score_db.insert_score(&play).unwrap();
+    app.refresh_player_stats_snapshot();
+    assert_eq!(app.select.player_stats.play_count, 1);
     app.open_delete_score_dialog_for_selected();
     let dialog = app.select.delete_score_dialog.as_mut().unwrap();
     dialog.scope = DeleteScoreScopeChoice::AllBuckets;
     assert_eq!(dialog.selected_preview().normal_history_count, 1);
     let confirm = DeleteScoreDialogAction::Confirm(dialog.selected_scope());
 
-    let second = app.boot.score_db.insert_score(&play).unwrap();
+    let mut imported = play.clone();
+    imported.source_kind = ScoreSourceKind::Beatoraja;
+    imported.played_at += 1;
+    let second = app.boot.score_db.insert_score(&imported).unwrap();
     app.handle_delete_score_dialog_action(confirm);
     assert!(app.select.delete_score_dialog.is_none());
+    assert_eq!(app.select.player_stats.play_count, 2);
     app.handle_delete_score_dialog_action(confirm);
     assert_eq!(app.boot.score_db.existing_score_history_ids(&[first, second]).unwrap().len(), 2);
+    // The list reload can clear the synthetic chart, which has no library row.
+    app.select.select_items = vec![SelectItem::Chart(select_chart_row(7))];
+    app.select.selected_index = 0;
     app.open_delete_score_dialog_for_selected();
     assert_eq!(
         app.select.delete_score_dialog.as_ref().unwrap().all_preview.normal_history_count,
         2
+    );
+
+    // Another connection can also remove the last records while the new
+    // preview is open. No subsequent successful deletion will refresh totals.
+    let scope = ChartScoreDeleteScope::AllBuckets { chart_sha256: play.chart_sha256 };
+    app.boot.score_db.delete_chart_scores(scope).unwrap();
+    app.handle_delete_score_dialog_action(DeleteScoreDialogAction::Confirm(scope));
+    assert!(app.select.delete_score_dialog.is_none());
+    assert_eq!(app.select.player_stats.play_count, 1);
+    assert_eq!(
+        app.boot.score_db.preview_chart_score_deletion(scope).unwrap().normal_history_count,
+        0
     );
 }
 

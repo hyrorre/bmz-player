@@ -1301,6 +1301,7 @@ impl WinitApp {
                         if error.is::<crate::storage::score_db::ChartScoreDeletionChanged>() =>
                     {
                         self.select.delete_score_dialog = None;
+                        self.refresh_select_after_score_change();
                         self.show_left_overlay_toast(text.text("toast-delete-score-changed"));
                     }
                     Err(error) => {
