@@ -1385,19 +1385,18 @@ fn snapshot_sqlite_database(
     src: &Path,
     dst: &Path,
 ) -> Result<Vec<(PathBuf, String)>> {
-    probe_unopened_sqlite_files(src)?;
-    if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    if dst.try_exists()? {
-        std::fs::remove_file(dst)?;
-    }
+    snapshot_locked_sqlite(appdata, src, dst, lock_snapshot_source(src)?, || {})
+}
 
+fn lock_snapshot_source(src: &Path) -> Result<Connection> {
+    probe_unopened_sqlite_files(src)?;
     let conn = Connection::open_with_flags(
         src,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .with_context(|| format!("failed to open SQLite database {}", src.display()))?;
+    // 同期ソフトが複製中に復元した WAL を、最後の接続を閉じるときに消さない。
+    conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     conn.pragma_update(None, "busy_timeout", 0)?;
     conn.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
     conn.execute_batch("BEGIN EXCLUSIVE; COMMIT;").map_err(|error| {
@@ -1415,21 +1414,50 @@ fn snapshot_sqlite_database(
                 .context(format!("failed to lock SQLite database {}", src.display()))
         }
     })?;
+    // 複製に含める既存の WAL は照合値を記録する前に本体に反映する。
+    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    ensure!(busy == 0, "failed to checkpoint {}", src.display());
+    Ok(conn)
+}
+
+fn snapshot_locked_sqlite(
+    appdata: &Path,
+    src: &Path,
+    dst: &Path,
+    conn: Connection,
+    after_snapshot: impl FnOnce(),
+) -> Result<Vec<(PathBuf, String)>> {
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if dst.try_exists()? {
+        std::fs::remove_file(dst)?;
+    }
+    // SQLiteの排他ロックに従わない同期ソフトが複製中に元ファイルを更新することがある。
+    // 削除時には必ず複製前の内容と照合し、複製後の変更を移行済みとして扱わない。
+    let mut hashes = Vec::new();
+    let wal = sqlite_companion_path(src, "-wal");
+    for source in sqlite_sources(src)? {
+        let hash = if source == wal {
+            // TRUNCATE した直後の WAL は空。本体を読み取る間の変更も移行済みにしない。
+            use sha2::Digest;
+            format!("{:x}", sha2::Sha256::digest([]))
+        } else {
+            snapshot::hash_source(&mut File::open(&source)?, source == src)?
+        };
+        hashes.push((source.strip_prefix(appdata)?.to_owned(), hash));
+    }
     let dst_str = dst
         .to_str()
         .with_context(|| format!("non-UTF-8 migration destination path: {}", dst.display()))?;
+    // ロック取得から照合開始までに、同じ schema_version の別 DB が復元されることもある。
+    // ページとスキーマの両方を読み直す。RESET はスキーマ書き込みを無効にしたまま
+    // キャッシュを破棄する。
+    conn.execute_batch("PRAGMA shrink_memory; PRAGMA writable_schema=RESET;")?;
     conn.execute("VACUUM INTO ?1", [dst_str]).with_context(|| {
         format!("failed to snapshot SQLite database {} to {}", src.display(), dst.display())
     })?;
-    // 接続を閉じるときの自動チェックポイントで、照合済みの本体が変わらないようにする。
-    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
-    ensure!(busy == 0, "failed to checkpoint {}", src.display());
-    // VACUUMでページ配置が変わるため、排他ロック中の移行元の内容で照合する。
-    let mut hashes = Vec::new();
-    for source in sqlite_sources(src)? {
-        let hash = snapshot::hash_source(&mut File::open(&source)?, source == src)?;
-        hashes.push((source.strip_prefix(appdata)?.to_owned(), hash));
-    }
+    after_snapshot();
     let _ = conn.pragma_update(None, "locking_mode", "NORMAL");
     let _ = conn.execute_batch("SELECT 1;");
     drop(conn);
@@ -2731,6 +2759,110 @@ roots = ["{external_norm}/ext-skin"]
         assert!(!appdata.join(MARKER_FILE).exists());
     }
 
+    fn item_value(path: &Path) -> String {
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row("SELECT v FROM items WHERE k='a'", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn cleanup_keeps_a_same_size_restore_during_sqlite_snapshot() {
+        use std::io::Write;
+
+        let (_temp, root) = temporary_path_root("snapshot-sync");
+        let appdata = root.join("appdata");
+        let db = appdata.join("library.db");
+        let backup = root.join("backup.db");
+        let snapshot = root.join("snapshot.db");
+        create_wal_sqlite_db(&db, "items", &[("a", "1")]);
+        create_wal_sqlite_db(&backup, "items", &[("a", "2")]);
+        let restored = std::fs::read(backup).unwrap();
+        let mut state = MigrationState::new(&appdata, None, None);
+        let conn = lock_snapshot_source(&db).unwrap();
+        let hashes = snapshot_locked_sqlite(&appdata, &db, &snapshot, conn, || {
+            // A sync tool writes directly to the file, ignoring SQLite's logical locks.
+            let mut file = OpenOptions::new().write(true).open(&db).unwrap();
+            assert_eq!(file.metadata().unwrap().len(), restored.len() as u64);
+            file.write_all(&restored).unwrap();
+            file.sync_all().unwrap();
+        })
+        .unwrap();
+        state.snapshot_hashes.extend(hashes);
+        remove_unchanged_source(&state, &db).unwrap();
+
+        assert_eq!(item_value(&snapshot), "1");
+        assert_eq!(item_value(&db), "2");
+    }
+
+    #[test]
+    fn cleanup_keeps_a_committed_wal_restored_during_sqlite_snapshot() {
+        let (_temp, root) = temporary_path_root("snapshot-sync-wal");
+        let appdata = root.join("appdata");
+        let db = appdata.join("library.db");
+        let live = root.join("live.db");
+        let snapshot = root.join("snapshot.db");
+        create_wal_sqlite_db(&db, "items", &[("a", "1")]);
+        std::fs::copy(&db, &live).unwrap();
+        let writer = Connection::open(&live).unwrap();
+        writer
+            .execute_batch("PRAGMA wal_autocheckpoint=0; UPDATE items SET v='2' WHERE k='a';")
+            .unwrap();
+        let restored = std::fs::read(sqlite_companion_path(&live, "-wal")).unwrap();
+        assert!(!restored.is_empty());
+        drop(writer);
+        let wal = sqlite_companion_path(&db, "-wal");
+        let mut state = MigrationState::new(&appdata, None, None);
+        let conn = lock_snapshot_source(&db).unwrap();
+        let hashes = snapshot_locked_sqlite(&appdata, &db, &snapshot, conn, || {
+            std::fs::write(&wal, &restored).unwrap();
+        })
+        .unwrap();
+        state.snapshot_hashes.extend(hashes);
+        remove_unchanged_source(&state, &db).unwrap();
+        assert_eq!(std::fs::read(wal).unwrap(), restored);
+        assert_eq!(item_value(&snapshot), "1");
+        assert_eq!(item_value(&db), "2");
+    }
+
+    #[test]
+    fn snapshot_uses_the_restored_schema_if_a_sync_precedes_fingerprinting() {
+        use std::io::Write;
+
+        for mode in ["WAL", "DELETE"] {
+            let (_temp, root) = temporary_path_root("snapshot-sync-schema");
+            let appdata = root.join("appdata");
+            std::fs::create_dir_all(&appdata).unwrap();
+            let db = appdata.join("library.db");
+            let backup = root.join("backup.db");
+            let snapshot = root.join("snapshot.db");
+            for (path, column, value) in [(&db, "", ""), (&backup, ", note TEXT", ", 'important'")]
+            {
+                Connection::open(path)
+                    .unwrap()
+                    .execute_batch(&format!(
+                        "PRAGMA journal_mode={mode};
+                         CREATE TABLE items(k TEXT PRIMARY KEY, v TEXT{column});
+                         INSERT INTO items VALUES('a', '1'{value});"
+                    ))
+                    .unwrap();
+            }
+            let conn = lock_snapshot_source(&db).unwrap();
+            let restored = std::fs::read(&backup).unwrap();
+            assert_eq!(std::fs::metadata(&db).unwrap().len(), restored.len() as u64);
+            OpenOptions::new().write(true).open(&db).unwrap().write_all(&restored).unwrap();
+            let mut state = MigrationState::new(&appdata, None, None);
+            let hashes = snapshot_locked_sqlite(&appdata, &db, &snapshot, conn, || {}).unwrap();
+            state.snapshot_hashes.extend(hashes);
+            remove_unchanged_source(&state, &db).unwrap();
+            let note: String = Connection::open(&snapshot)
+                .unwrap()
+                .query_row("SELECT note FROM items WHERE k='a'", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(note, "important", "{mode}");
+        }
+    }
+
     #[test]
     fn cleanup_never_loses_a_legacy_write_after_verification() {
         let (_temp, root) = temporary_path_root("cleanup-write");
@@ -2754,15 +2886,9 @@ roots = ["{external_norm}/ext-skin"]
         })
         .unwrap();
         assert!(attempted);
-        let value = |path: &Path| {
-            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .unwrap()
-                .query_row("SELECT v FROM items WHERE k='a'", [], |r| r.get::<_, String>(0))
-                .unwrap()
-        };
-        assert_eq!(value(&snapshot), "1");
+        assert_eq!(item_value(&snapshot), "1");
         if committed {
-            assert_eq!(value(&db), "2");
+            assert_eq!(item_value(&db), "2");
         } else {
             assert!(!db.exists());
         }
