@@ -1225,6 +1225,7 @@ fn prepare_snapshots(
     });
     let appdata = &state.appdata;
     let staging = &layout.staging_data;
+    snapshot::discard_interrupted_copy(&layout.staging)?;
     // Movingから再開したときは複製を作り直す。Committingへの切り替えと一緒に記録する。
     let hashes = &mut state.snapshot_hashes;
     hashes.clear();
@@ -1248,8 +1249,7 @@ fn prepare_snapshots(
     reject_link(&config_toml)?;
     if config_toml.is_file() {
         let dst = staging.join("config.toml");
-        copy_small_file(&config_toml, &dst)?;
-        hashes.insert("config.toml".into(), hash_file(&dst)?);
+        hashes.insert("config.toml".into(), copy_small_file(&config_toml, &dst)?);
         rebase_config_toml(&dst, &rebaser, &mut report, true)?;
     }
 
@@ -1276,8 +1276,8 @@ fn prepare_snapshots(
             reject_link(&profile_toml)?;
             if profile_toml.is_file() {
                 let dst = staged_profile.join("profile.toml");
-                copy_small_file(&profile_toml, &dst)?;
-                hashes.insert(profile_toml.strip_prefix(appdata)?.to_owned(), hash_file(&dst)?);
+                let hash = copy_small_file(&profile_toml, &dst)?;
+                hashes.insert(profile_toml.strip_prefix(appdata)?.to_owned(), hash);
                 rebase_profile_toml(&dst, &rebaser, &mut report, true)?;
             }
             let collection_db = profile_dir.join("collection.db");
@@ -1299,20 +1299,25 @@ fn prepare_snapshots(
 
 /// パスを付け替える設定ファイルを複製する。Windowsの`copy`は読み取り専用の属性も引き継ぐため、
 /// 付け替えで書き込めるよう、複製側だけ属性を外す。元のファイルは変えない。
-fn copy_small_file(src: &Path, dst: &Path) -> Result<()> {
+fn copy_small_file(src: &Path, dst: &Path) -> Result<String> {
+    copy_small_file_with(src, dst, |src, dst| std::fs::copy(src, dst))
+}
+
+fn copy_small_file_with(
+    src: &Path,
+    dst: &Path,
+    copy: impl FnOnce(&Path, &Path) -> std::io::Result<u64>,
+) -> Result<String> {
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let expected = std::fs::metadata(src)?.len();
-    let copied = std::fs::copy(src, dst)
+    // The Windows byte count is derived from progress notifications, which
+    // some implementations omit. Verify the contents before rebasing paths.
+    let expected = hash_file(src)?;
+    copy(src, dst)
         .with_context(|| format!("failed to copy {} to {}", src.display(), dst.display()))?;
-    let meta = std::fs::metadata(dst)?;
-    ensure!(
-        copied == expected && meta.len() == expected,
-        "copied file size mismatch for {}",
-        src.display()
-    );
-    let mut permissions = meta.permissions();
+    ensure!(hash_file(dst)? == expected, "copied settings differ from {}", src.display());
+    let mut permissions = std::fs::metadata(dst)?.permissions();
     if permissions.readonly() {
         #[cfg(unix)]
         {
@@ -1328,7 +1333,7 @@ fn copy_small_file(src: &Path, dst: &Path) -> Result<()> {
         std::fs::set_permissions(dst, permissions)
             .with_context(|| format!("failed to make {} writable", dst.display()))?;
     }
-    Ok(())
+    Ok(expected)
 }
 
 /// On Windows, verify no other process (including older BMZ versions unaware of
@@ -2675,6 +2680,67 @@ roots = ["{external_norm}/ext-skin"]
         appdata: &Path,
     ) -> std::result::Result<MigrationOutcome, MigrationError> {
         migrate_appdata_with(install_root, appdata, None, None, &mut (), TransferOptions::default())
+    }
+
+    #[test]
+    fn resumed_snapshots_release_the_interrupted_database_before_copying_again() {
+        let (_temp, root) = temporary_path_root("snapshot-space");
+        let layout = Layout::new(&root.join("installed"));
+        let appdata = root.join("appdata");
+        let mut state = MigrationState::new(&appdata, None, None);
+        let scratch = layout.staging.join("sqlite-snapshot");
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::write(scratch.join("library.db"), b"old copy").unwrap();
+        std::fs::write(scratch.join("output.db"), b"interrupted vacuum").unwrap();
+        std::fs::create_dir_all(&layout.staging_data).unwrap();
+        let unrelated = layout.staging_data.join("sqlite-snapshot");
+        std::fs::write(&unrelated, b"user file").unwrap();
+        create_wal_sqlite_db(&appdata.join("library.db"), "items", &[("a", "current")]);
+        prepare_snapshots(&layout, &mut state, &mut ()).unwrap();
+        assert!(!scratch.exists());
+        assert_eq!(item_value(&layout.staging_data.join("library.db")), "current");
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"user file");
+    }
+
+    #[test]
+    fn a_failed_database_copy_never_publishes_a_partial_vacuum() {
+        let (_temp, root) = temporary_path_root("snapshot-output");
+        let appdata = root.join("appdata");
+        let src = appdata.join("library.db");
+        let dst = root.join("data/library.db");
+        create_wal_sqlite_db(&src, "items", &[("a", "original")]);
+        std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        std::fs::write(&dst, b"previous snapshot").unwrap();
+        let result = snapshot::sqlite_database(&appdata, &src, &dst, &root, || {
+            assert!(!dst.exists(), "previous copy still consumes space");
+        });
+        result.unwrap();
+        assert_eq!(item_value(&dst), "original");
+        std::fs::write(&src, b"invalid database").unwrap();
+        assert!(snapshot::sqlite_database(&appdata, &src, &dst, &root, || {}).is_err());
+        assert!(!dst.exists());
+    }
+
+    #[test]
+    fn settings_copy_accepts_missing_progress_only_for_identical_contents() {
+        let (_temp, root) = temporary_path_root("config-copy");
+        let src = root.join("config.toml");
+        let dst = root.join("data/config.toml");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&src, b"version = 1").unwrap();
+        copy_small_file_with(&src, &dst, |from, to| {
+            std::fs::copy(from, to)?;
+            Ok(0)
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"version = 1");
+        for reported in [0, 11] {
+            let copied = copy_small_file_with(&src, &dst, |_, to| {
+                std::fs::write(to, b"version = 2")?;
+                Ok(reported)
+            });
+            assert!(copied.is_err());
+        }
     }
 
     #[test]

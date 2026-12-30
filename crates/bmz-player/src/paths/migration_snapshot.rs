@@ -11,6 +11,19 @@ use super::{
     sqlite_companion_path, sqlite_sources, verify_sqlite_integrity,
 };
 
+// Only one database is copied at a time while the migration lock is held.
+// The private scratch directory is a sibling of data, never part of it.
+const SCRATCH: &str = "sqlite-snapshot";
+
+pub(super) fn discard_interrupted_copy(staging: &Path) -> Result<()> {
+    let path = staging.join(SCRATCH);
+    reject_link(&path)?;
+    if path.try_exists()? {
+        std::fs::remove_dir_all(path)?;
+    }
+    Ok(())
+}
+
 /// Preserve the exact bytes used for the snapshot. No SQLite connection
 /// touches the source, including the lock page at the 1 GiB boundary.
 fn copy_and_hash(file: &mut File, mut dest: impl Write) -> io::Result<String> {
@@ -47,7 +60,10 @@ pub(super) fn sqlite_database(
 ) -> Result<Vec<(PathBuf, String)>> {
     // Keep partial copies outside staging/data so even a crash while
     // resuming a move cannot publish them or roll them back into AppData.
-    let tmp = tempfile::Builder::new().prefix("snapshot-").tempdir_in(staging)?;
+    // A previous attempt may already have produced a full-sized destination.
+    // The original is still in AppData until all databases have succeeded.
+    super::remove_file_if_exists(dst)?;
+    let tmp = tempfile::Builder::new().prefix(SCRATCH).rand_bytes(0).tempdir_in(staging)?;
     let local = |path: &Path| -> Result<PathBuf> {
         Ok(tmp.path().join(path.file_name().context("missing SQLite file name")?))
     };
@@ -78,12 +94,10 @@ pub(super) fn sqlite_database(
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    if dst.try_exists()? {
-        std::fs::remove_file(dst)?;
-    }
-    let dst_str = dst
+    let output = tmp.path().join("output.db");
+    let dst_str = output
         .to_str()
-        .with_context(|| format!("non-UTF-8 migration destination path: {}", dst.display()))?;
+        .with_context(|| format!("non-UTF-8 migration destination path: {}", output.display()))?;
     let conn = Connection::open_with_flags(
         &copy,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -92,8 +106,9 @@ pub(super) fn sqlite_database(
         format!("failed to snapshot SQLite database {} to {}", src.display(), dst.display())
     })?;
     drop(conn);
+    verify_sqlite_integrity(&output)?;
+    std::fs::rename(&output, dst)?;
     tmp.close()?;
-    verify_sqlite_integrity(dst)?;
     Ok(hashes)
 }
 
