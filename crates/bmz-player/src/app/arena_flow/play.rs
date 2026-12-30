@@ -10,8 +10,7 @@ use bmz_arena_proto::{
 use bmz_render::snapshot::RenderSnapshot;
 
 use super::battle::{
-    LastRound, LivePlay, StartRun, arrange_seeds, play_end_reason, real_duration_us, refusal_key,
-    start_seed,
+    LivePlay, StartRun, arrange_seeds, play_end_reason, real_duration_us, refusal_key, start_seed,
 };
 use super::convert::{chart_info, judge_events, lanes, layout_notes, play_result, played_ln, tick};
 use super::*;
@@ -45,13 +44,13 @@ impl WinitApp {
             }
             ArenaEvent::RoundFinished { attempt_id, outcome, results, participants } => {
                 if let Some(session) = self.arena.session.as_mut() {
-                    session.battle.last_round = Some(LastRound::new(
+                    session.battle.finish_round(
                         session.snapshot.as_deref(),
                         attempt_id,
                         outcome,
                         results,
                         participants,
-                    ));
+                    );
                 }
             }
             // Taken care of before, or not shown.
@@ -323,11 +322,9 @@ impl WinitApp {
         self.arena_start_run().is_some_and(|start| start.ready_sent)
     }
 
-    /// The longest READY of an arena play: the lead of the release, at the end of which every
-    /// side starts. `None` outside a start procedure.
-    pub(in crate::app) fn arena_ready_limit(&mut self) -> Option<Duration> {
-        let (_, lead_ms) = self.arena_start_run()?.release?;
-        Some(Duration::from_millis(u64::from(lead_ms)))
+    /// The instant every side reaches the chart's time 0. `None` outside a released start.
+    pub(in crate::app) fn arena_chart_zero_deadline(&mut self) -> Option<Instant> {
+        self.arena_start_run()?.deadline()
     }
 
     /// The audio and the gameplay of the play have started.

@@ -1,7 +1,7 @@
 use bmz_arena::{Action, AllowedActions, ArenaSnapshot};
 use bmz_arena_proto::{
-    AttemptId, KeyConversion, Outcome, PickMode, PlayExtras, PlayId, PlayedLn, Scene, SeatPlay,
-    SeatResult, SeatStart, StartStage, assist,
+    AbortReason, AttemptId, ErrorCode, KeyConversion, Outcome, PickMode, PlayExtras, PlayId,
+    PlayedLn, Scene, SeatPlay, SeatResult, SeatStart, StartStage, assist,
 };
 
 use super::*;
@@ -176,6 +176,7 @@ fn a_round_counts_only_for_the_entry_that_played_it() {
         results: vec![],
         participants: vec![Participant { seat: 1, membership_id: MembershipId(1) }],
         names: vec![(1, "me".into()), (2, "friend".into())],
+        scores: vec![],
     };
     assert!(last.took_part(1, MembershipId(1)));
     assert!(!last.took_part(1, MembershipId(2)));
@@ -237,6 +238,7 @@ fn the_result_says_who_won_and_who_chooses_next() {
             results: vec![],
             participants: vec![Participant { seat: 1, membership_id: MembershipId(1) }],
             names: vec![(1, "me".into()), (2, "friend".into())],
+            scores: snapshot.room.scores.clone(),
         }),
         ..Default::default()
     };
@@ -406,6 +408,7 @@ fn a_result_under_different_conditions_is_marked_for_reference() {
                 results: vec![(1, result(mine)), (2, result(theirs))],
                 participants: vec![Participant { seat: 1, membership_id: MembershipId(1) }],
                 names: vec![(1, "me".into()), (2, "friend".into())],
+                scores: snapshot.room.scores.clone(),
             }),
             ..Default::default()
         };
@@ -454,7 +457,8 @@ fn a_result_decided_by_a_forfeit_is_not_marked_for_reference() {
     };
     let shown = |outcome: Outcome, results: Vec<(u8, SeatResult)>| {
         let participants = vec![Participant { seat: 1, membership_id: MembershipId(1) }];
-        let round = LastRound::new(Some(&snapshot), AttemptId(1), outcome, results, participants);
+        let round =
+            LastRound::new(Some(&snapshot), None, AttemptId(1), outcome, results, participants);
         let battle = Battle { last_round: Some(round), ..Default::default() };
         lines(&snapshot, &battle, Scene::Result)
     };
@@ -469,10 +473,13 @@ fn a_result_decided_by_a_forfeit_is_not_marked_for_reference() {
     assert_eq!(alone[2], "Options  You: FREQ +3");
 }
 
-/// The names are those of the round: the peer may leave and another one take its seat.
+/// The names are those of the round: the peer may leave, and another one take its seat, before
+/// the result arrives. A player that was not seen is told by the seat number.
 #[test]
 fn a_result_keeps_the_names_of_the_round() {
-    let mut snapshot = proposed(Phase::Finished);
+    let participants = [(1, 1), (2, 2)]
+        .map(|(seat, id)| Participant { seat, membership_id: MembershipId(id) })
+        .to_vec();
     let result = SeatResult {
         play_id: PlayId(1),
         ex: 10,
@@ -483,19 +490,60 @@ fn a_result_keeps_the_names_of_the_round() {
         forfeited: false,
         play: SeatPlay::default(),
     };
-    let round = LastRound::new(
-        Some(&snapshot),
-        AttemptId(1),
-        Outcome::Decided { winner: None, forfeits: vec![] },
-        vec![(1, result.clone()), (2, result)],
-        vec![Participant { seat: 1, membership_id: MembershipId(1) }],
-    );
-    let battle = Battle { last_round: Some(round), ..Default::default() };
-    let scores = |snapshot: &ArenaSnapshot| lines(snapshot, &battle, Scene::Result)[1].clone();
-    let before = scores(&snapshot);
-    assert!(before.contains("friend EX 10"), "{before}");
-    snapshot.room.seats[1].name = "stranger".into();
-    assert_eq!(scores(&snapshot), before);
+    let finish = |battle: &mut Battle, snapshot: &ArenaSnapshot| {
+        battle.finish_round(
+            Some(snapshot),
+            AttemptId(3),
+            Outcome::Decided { winner: None, forfeits: vec![] },
+            vec![(1, result.clone()), (2, result.clone())],
+            participants.clone(),
+        );
+        lines(snapshot, battle, Scene::Result)[1].clone()
+    };
+    let mut starting = proposed(Phase::Starting);
+    starting.room.attempt.as_mut().unwrap().participants = participants.clone();
+    let mut battle = Battle::default();
+    battle.observe_attempt(&starting);
+
+    // The peer left and another one took its seat: no longer a player of the attempt.
+    let mut finished = starting.clone();
+    finished.room.phase = Phase::Finished;
+    finished.room.attempt.as_mut().unwrap().players = vec![1];
+    finished.room.seats[1].name = "stranger".into();
+    battle.observe_attempt(&finished);
+    let shown = finish(&mut battle, &finished);
+    assert!(shown.contains("friend EX 10"), "{shown}");
+    finished.room.seats.pop();
+    battle.observe_attempt(&finished);
+    assert_eq!(finish(&mut battle, &finished), shown);
+
+    // Never seen while it went on: not the name of whoever sits there now.
+    let shown = finish(&mut Battle::default(), &finished);
+    assert!(shown.contains("Seat 2 EX 10"), "{shown}");
+}
+
+/// The other side lacks the chart: the proposer is told until the next proposal.
+#[test]
+fn a_proposal_the_other_side_cannot_play_says_why() {
+    let text = "The opponent does not have this chart";
+    let none = Battle::default();
+    let mut snapshot = room_snapshot(&["me", "friend"]);
+    snapshot.room.notice =
+        Some(AbortReason { code: ErrorCode::ChartNotFound, seat: Some(2), stage: None });
+    let shown = |snapshot: &ArenaSnapshot, battle: &Battle| {
+        lines(snapshot, battle, Scene::Select).iter().any(|line| line == text)
+    };
+    assert!(shown(&snapshot, &none));
+    assert!(!shown(&snapshot, &pending(propose())), "the next proposal is on its way");
+
+    let mut proposing = proposed(Phase::Proposed);
+    proposing.room.notice = snapshot.room.notice;
+    assert!(!shown(&proposing, &none), "the next proposal");
+
+    // The side without the chart was told when it was asked.
+    snapshot.my_seat = 2;
+    assert!(!shown(&snapshot, &none));
+    snapshot.my_seat = 1;
     snapshot.room.seats.pop();
-    assert_eq!(scores(&snapshot), before);
+    assert!(!shown(&snapshot, &none), "it left");
 }

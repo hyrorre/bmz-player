@@ -248,7 +248,8 @@ impl WinitApp {
             }
         } else if !input.repeat()
             && (matches!(control.standard(), Some(StandardKey::Escape | StandardKey::ArrowLeft))
-                || control.is_back())
+                // With E1 or E2 held a key works the options, as before the decision: not back.
+                || (control.is_back() && !self.input.start_held && !self.input.select_held))
         {
             self.arena_take_back();
         }

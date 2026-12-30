@@ -1673,6 +1673,7 @@ arena-round = 第{ $round }曲 / 全{ $total }曲
 arena-round-unlimited = 第{ $round }曲
 arena-seats-heading = 参加者
 arena-seat-you = 自分
+arena-seat-number = 席{ $seat }
 arena-seat-host = ホスト
 arena-seat-picker = 選曲者
 arena-seat-connected = 接続中

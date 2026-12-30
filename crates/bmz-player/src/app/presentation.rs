@@ -10,8 +10,10 @@ pub(super) struct PresentationRuntime {
     pub(super) playback: PresentationPlayback,
     /// READY time added after the presentation started, before the chart countdown.
     pub(super) extra_ready_hold_us: i64,
-    /// Set when an arena play cut READY short: the longest lead before the chart's time 0.
-    pub(super) chart_lead_limit_us: Option<i64>,
+    /// For an arena play: the instant the chart's time 0 is reached.
+    pub(super) chart_zero_deadline: Option<Instant>,
+    /// READY of an arena play ends before its animation or countdown would.
+    pub(super) ready_cut_short: bool,
     /// Rate to restore once the READY hold ends, and when it ends.
     pub(super) rate_restore: Option<(Instant, u16)>,
 }
@@ -20,7 +22,8 @@ impl PresentationRuntime {
     pub(super) fn enter(&mut self) {
         self.playback.reset();
         self.extra_ready_hold_us = 0;
-        self.chart_lead_limit_us = None;
+        self.chart_zero_deadline = None;
+        self.ready_cut_short = false;
         self.rate_restore = None;
     }
 }
@@ -66,7 +69,7 @@ impl WinitApp {
         if let Some((deadline, rate)) = self.play.presentation.rate_restore
             && Instant::now() >= deadline
             // A READY that was cut short does not wait for the rest of its animation.
-            && (self.play.presentation.chart_lead_limit_us.is_some()
+            && (self.play.presentation.ready_cut_short
                 || self.play.presentation.playback.ready_complete(self.play_elapsed_time().0))
             && self.play.active_play.as_ref().is_some_and(|play| play.running.gameplay.is_running())
         {

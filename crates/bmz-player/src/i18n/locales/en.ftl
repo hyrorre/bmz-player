@@ -1685,6 +1685,7 @@ arena-round = Round { $round } of { $total }
 arena-round-unlimited = Round { $round }
 arena-seats-heading = Players
 arena-seat-you = You
+arena-seat-number = Seat { $seat }
 arena-seat-host = Host
 arena-seat-picker = Picker
 arena-seat-connected = Connected

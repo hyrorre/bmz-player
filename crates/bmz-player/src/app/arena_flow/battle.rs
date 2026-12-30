@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use bmz_arena::{Action, ArenaSnapshot};
 use bmz_arena_proto::{
     AttemptId, AttemptView, ErrorCode, JudgeEvent, MembershipId, Outcome, Participant, Phase,
-    PlayEndReason, PlayId, PlayOptions, Scene, Seat, SeatLink, SeatResult,
+    PlayEndReason, PlayId, PlayOptions, Scene, Score, Seat, SeatLink, SeatResult,
 };
 
 use crate::screens::play_start::PlayStartOptions;
@@ -78,12 +78,15 @@ impl StartRun {
         self.release.get_or_insert((received, lead_ms));
     }
 
-    /// Whether READY may begin now, `ready_length` before the chart's time 0: from
-    /// `received + lead_ms - ready_length`, and at once when that has passed.
+    /// The instant of the chart's time 0 the sides agreed on: `lead_ms` after the release.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.release.map(|(received, lead_ms)| received + Duration::from_millis(u64::from(lead_ms)))
+    }
+
+    /// Whether READY may begin now, `ready_length` (real time) before the deadline, and at once
+    /// when that has passed.
     pub fn ready_may_begin(&self, now: Instant, ready_length: Duration) -> bool {
-        self.release.is_some_and(|(received, lead_ms)| {
-            now + ready_length >= received + Duration::from_millis(u64::from(lead_ms))
-        })
+        self.deadline().is_some_and(|deadline| now + ready_length >= deadline)
     }
 }
 
@@ -148,6 +151,20 @@ impl LivePlay {
     }
 }
 
+/// What the room showed of an attempt while it went on: a seat can be left or taken, and the
+/// tally reset, before the result arrives or while it is still shown.
+#[derive(Debug, Clone)]
+pub(in crate::app) struct SeenAttempt {
+    attempt_id: AttemptId,
+    /// The names of the players, by seat and entry, as first shown.
+    names: Vec<(Participant, String)>,
+    /// The rounds won, as of the decision of this attempt.
+    scores: Option<Vec<Score>>,
+}
+
+/// A result can arrive after the next attempt began.
+const SEEN_ATTEMPTS: usize = 4;
+
 /// The last round the room told about.
 #[derive(Debug, Clone)]
 pub(in crate::app) struct LastRound {
@@ -155,13 +172,16 @@ pub(in crate::app) struct LastRound {
     pub outcome: Outcome,
     pub results: Vec<(Seat, SeatResult)>,
     pub participants: Vec<Participant>,
-    /// The names of the seats when the round finished: a seat can be left or taken after it.
+    /// The names of the players of the round, where they were seen.
     pub names: Vec<(Seat, String)>,
+    /// The rounds won, as of the decision of this round.
+    pub scores: Vec<Score>,
 }
 
 impl LastRound {
     pub fn new(
         snapshot: Option<&ArenaSnapshot>,
+        seen: Option<&SeenAttempt>,
         attempt_id: AttemptId,
         outcome: Outcome,
         results: Vec<(Seat, SeatResult)>,
@@ -174,10 +194,18 @@ impl LastRound {
                 .find(|record| record.attempt_id == attempt_id)
                 .map_or(room.round, |record| record.round)
         });
-        let names = room
-            .map(|room| room.seats.iter().map(|view| (view.seat, view.name.clone())).collect())
+        let names = participants
+            .iter()
+            .filter_map(|participant| {
+                let (_, name) = seen?.names.iter().find(|(named, _)| named == participant)?;
+                Some((participant.seat, name.clone()))
+            })
+            .collect();
+        let scores = seen
+            .and_then(|seen| seen.scores.clone())
+            .or_else(|| room.map(|room| room.scores.clone()))
             .unwrap_or_default();
-        Self { round, outcome, results, participants, names }
+        Self { round, outcome, results, participants, names, scores }
     }
 
     /// Whether this entry played the round: the seat number alone may be another device's.
@@ -200,9 +228,57 @@ pub(in crate::app) struct Battle {
     seen_proposal: Option<AttemptId>,
     decide_armed: bool,
     pub last_round: Option<LastRound>,
+    seen: Vec<SeenAttempt>,
 }
 
 impl Battle {
+    /// Run with every state of the room.
+    pub fn observe_attempt(&mut self, snapshot: &ArenaSnapshot) {
+        let Some(attempt) = snapshot.room.attempt.as_ref() else { return };
+        let index =
+            self.seen.iter().position(|seen| seen.attempt_id == attempt.attempt_id).unwrap_or_else(
+                || {
+                    if self.seen.len() >= SEEN_ATTEMPTS {
+                        self.seen.remove(0);
+                    }
+                    let attempt_id = attempt.attempt_id;
+                    self.seen.push(SeenAttempt { attempt_id, names: Vec::new(), scores: None });
+                    self.seen.len() - 1
+                },
+            );
+        let seen = &mut self.seen[index];
+        for participant in &attempt.participants {
+            // A seat that was left or taken is no player any more: its name is another's.
+            if !attempt.players.contains(&participant.seat)
+                || seen.names.iter().any(|(named, _)| named == participant)
+            {
+                continue;
+            }
+            if let Some(view) =
+                snapshot.room.seats.iter().find(|view| view.seat == participant.seat)
+            {
+                seen.names.push((*participant, view.name.clone()));
+            }
+        }
+        if matches!(attempt.outcome, Some(Outcome::Decided { .. })) && seen.scores.is_none() {
+            seen.scores = Some(snapshot.room.scores.clone());
+        }
+    }
+
+    /// Takes the result of an attempt.
+    pub fn finish_round(
+        &mut self,
+        snapshot: Option<&ArenaSnapshot>,
+        attempt_id: AttemptId,
+        outcome: Outcome,
+        results: Vec<(Seat, SeatResult)>,
+        participants: Vec<Participant>,
+    ) {
+        let seen = self.seen.iter().find(|seen| seen.attempt_id == attempt_id);
+        self.last_round =
+            Some(LastRound::new(snapshot, seen, attempt_id, outcome, results, participants));
+    }
+
     /// Run every frame with whether a decide key or button is held. After a proposal arrived the
     /// acceptance waits until they were all released once.
     pub fn observe_decide_key(&mut self, proposal: Option<AttemptId>, decide_held: bool) {

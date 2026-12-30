@@ -1192,13 +1192,120 @@ fn a_long_ready_ends_at_the_time_the_room_agreed_on() {
             app.maybe_start_ready_phase();
             assert!(app.play.play_ready_sound_started_at.is_some());
             if animated {
-                assert_eq!(app.play.presentation.extra_ready_hold_us, 2_000_000);
+                assert_near(app.play.presentation.extra_ready_hold_us, 2_000_000);
             } else {
                 assert_eq!(app.play.presentation.extra_ready_hold_us, 0);
                 let running = &app.play.active_play.as_ref().unwrap().running;
                 assert!(running.gameplay.is_running());
-                assert_eq!(running.gameplay.session.audio_clock.chart_zero_time_us, -2_000_000);
+                assert_near(running.gameplay.session.audio_clock.chart_zero_time_us, -2_000_000);
             }
+        }
+    });
+}
+
+/// Within the time the test itself takes.
+fn assert_near(actual_us: i64, expected_us: i64) {
+    assert!((actual_us - expected_us).abs() < 100_000, "{actual_us} != {expected_us}");
+}
+
+/// Both sides reach the chart's time 0 `lead_ms` after the release, whatever the rate of their
+/// plays, the `playstart` of their skins and the frame the release was taken in.
+#[test]
+#[ignore = "requires a Windows audio output and its own Winit event loop"]
+fn every_side_reaches_the_chart_start_at_the_agreed_time() {
+    use bmz_core::time::TimeUs;
+    use bmz_render::skin::{SkinContext, default_skin_manifest};
+
+    with_select_app(|mut app, chart_id, _| {
+        let port = join(&mut app);
+        let audio = AudioRuntime::open(&app.boot.app_config.audio).unwrap();
+        // (rate, playstart, ms of an animated STAGEFILE, ms since the release, chart time the
+        // play starts at in us)
+        let cases = [
+            (100, 1_000, 0, 0, -1_000_000),
+            (119, 1_000, 0, 0, -1_000_000),
+            // A countdown slower than the lead is cut.
+            (84, 2_000, 0, 0, -1_680_000),
+            // The lead is shorter than `playstart`, also at a higher rate.
+            (112, 5_000, 0, 0, -2_240_000),
+            // The release was taken late: what is left of the lead.
+            (100, 1_000, 0, 1_500, -500_000),
+            (119, 1_000, 0, 1_500, -595_000),
+            // The deadline has passed: at once, without a countdown.
+            (112, 1_000, 0, 3_000, 0),
+            // An animated STAGEFILE runs the countdown at 100 % whatever the rate.
+            (119, 1_000, 1_600, 0, -1_000_000),
+            (119, 1_000, 1_600, 1_500, -500_000),
+        ];
+        for (rate, playstart, animation_ms, late_ms, lead_us) in cases {
+            let case = format!(
+                "rate {rate}, playstart {playstart}, animation {animation_ms}, late {late_ms}"
+            );
+            start_run(&mut app, chart_id).play_id = Some(PlayId(1));
+            app.play.active_play = None;
+            app.play.play_ready_sound_started_at = None;
+            app.play.presentation = Default::default();
+            let options = PlayStartOptions { playback_rate_percent: rate, ..Default::default() };
+            open_play(&mut app, &audio, chart_id, options);
+            let document = serde_json::from_value(serde_json::json!({
+                "type": 0, "w": 100, "h": 100, "playstart": playstart,
+            }))
+            .unwrap();
+            app.renderer.set_play_skin_context(
+                SkinContext::from_manifest_and_document(
+                    default_skin_manifest(),
+                    document,
+                    Vec::new(),
+                ),
+                false,
+            );
+            if animation_ms > 0 {
+                let frame = bmz_render::assets::RgbaImageAsset {
+                    width: 2,
+                    height: 1,
+                    pixels: [255; 8].into(),
+                };
+                let delay = std::time::Duration::from_millis(animation_ms / 2);
+                let frames = vec![(frame.clone(), delay), (frame, delay)];
+                let animation =
+                    Arc::new(bmz_render::assets::AnimatedImage::new(frames, None).unwrap());
+                app.play.presentation.playback =
+                    crate::play_presentation::PresentationPlayback::new(
+                        crate::play_presentation::PresentationImages::from_stagefile(Some(
+                            animation,
+                        )),
+                    );
+                app.play.presentation.playback.join_existing_scene();
+                app.play.play_scene_started_at =
+                    Instant::now() - std::time::Duration::from_secs(10);
+            }
+            app.maybe_start_ready_phase();
+            port.commands();
+            let received = Instant::now() - std::time::Duration::from_millis(late_ms);
+            let battle = &mut app.arena.session.as_mut().unwrap().battle;
+            battle.start.as_mut().unwrap().release(received, 2_000);
+            let deadline = received + std::time::Duration::from_millis(2_000);
+            let called = Instant::now();
+            let running = loop {
+                app.maybe_start_ready_phase();
+                let running = &app.play.active_play.as_ref().unwrap().running;
+                if running.gameplay.is_running() {
+                    break running;
+                }
+                assert!(called.elapsed().as_secs() < 5, "{case}: never started");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            let clock = &running.gameplay.session.audio_clock;
+            assert!(
+                (clock.chart_zero_time_us - lead_us).abs() < 100_000,
+                "{case}: starts at {}",
+                clock.chart_zero_time_us
+            );
+            let zero = clock.time_to_instant(TimeUs(0)).unwrap();
+            // A passed deadline cannot be met: the play starts at once.
+            let due = deadline.max(called);
+            let off = zero.max(due) - zero.min(due);
+            assert!(off.as_millis() < 100, "{case}: {off:?} off the agreed time");
         }
     });
 }
@@ -1297,5 +1404,188 @@ fn a_negative_freq_is_not_decided_and_a_room_does_not_lower_it() {
         assert_eq!(app.boot.profile_config.play.freq_semitones, 0);
         app.adjust_detail_setting(freq, -1);
         assert_eq!(app.boot.profile_config.play.freq_semitones, -1, "outside a room");
+    });
+}
+
+/// The result and the last result of the arena page stay as they were decided: a seat can be
+/// left or taken and the tally reset, before the result arrives or while it is shown.
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn a_result_keeps_the_names_and_the_tally_of_its_round() {
+    use crate::app::arena_flow::lines::result_lines;
+    use crate::i18n::AppLocale;
+    use bmz_arena_proto::{
+        AttemptView, MembershipId, Outcome, Participant, Phase, PlayId, Score, SeatResult,
+    };
+
+    with_select_app(|mut app, _, _| {
+        let port = join(&mut app);
+        let participants = [(1, 1), (2, 2)]
+            .map(|(seat, id)| Participant { seat, membership_id: MembershipId(id) })
+            .to_vec();
+        let result = SeatResult {
+            play_id: PlayId(1),
+            ex: 307,
+            max_ex: 400,
+            rule_mode: "beatoraja".into(),
+            ln_policy: "auto".into(),
+            clear: None,
+            forfeited: false,
+            play: Default::default(),
+        };
+        let outcome = Outcome::Decided { winner: Some(1), forfeits: vec![] };
+        let mut starting = room_snapshot(&["me", "friend"]);
+        starting.room.phase = Phase::Starting;
+        starting.room.attempt = Some(AttemptView {
+            attempt_id: AttemptId(3),
+            chart: Default::default(),
+            rules_revision: 0,
+            stage: None,
+            players: vec![1, 2],
+            outcome: None,
+            participants: participants.clone(),
+            picker: Some(1),
+        });
+        let show = |app: &mut WinitApp, snapshot: &bmz_arena::ArenaSnapshot| {
+            port.set_snapshot(snapshot.clone());
+            app.poll_arena();
+        };
+        let finished = ArenaEvent::RoundFinished {
+            attempt_id: AttemptId(3),
+            outcome: outcome.clone(),
+            results: vec![(1, result.clone()), (2, result)],
+            participants,
+        };
+        let text = |app: &WinitApp| {
+            let session = app.arena.session.as_ref().unwrap();
+            let last = session.battle.last_round.as_ref().expect("a result");
+            let snapshot = session.snapshot.as_deref().unwrap();
+            result_lines(Localizer::new(AppLocale::En), snapshot, last)[..2]
+                .join("\n")
+                .replace(['\u{2068}', '\u{2069}'], "")
+        };
+        show(&mut app, &starting);
+        let mut decided = starting.clone();
+        decided.room.phase = Phase::Finished;
+        decided.room.attempt.as_mut().unwrap().outcome = Some(outcome);
+        decided.room.scores = vec![Score { seat: 1, wins: 1 }, Score { seat: 2, wins: 0 }];
+        show(&mut app, &decided);
+
+        // Before the result arrives the peer's seat is another one's, and the tally is gone.
+        let mut taken = decided.clone();
+        taken.room.attempt.as_mut().unwrap().players = vec![1];
+        taken.room.seats[1].name = "stranger".into();
+        taken.room.scores = vec![Score { seat: 1, wins: 0 }];
+        port.push(1, finished);
+        show(&mut app, &taken);
+        let shown = text(&app);
+        assert!(shown.contains("total 1-0"), "{shown}");
+        assert!(shown.contains("friend EX 307"), "{shown}");
+        assert!(!shown.contains("stranger"), "{shown}");
+
+        // A new match and an empty seat change nothing.
+        let mut left = taken.clone();
+        left.room.phase = Phase::Idle;
+        left.room.attempt = None;
+        left.room.seats.pop();
+        show(&mut app, &left);
+        assert_eq!(text(&app), shown);
+    });
+}
+
+/// With E1 or E2 held KEY2 works the options, as before the decision: it takes nothing back.
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn a_key_pressed_with_e1_or_e2_does_not_take_the_decision_back() {
+    use crate::config::key_config::{KeyBindingSlot, KeyBindingTarget, apply_play_binding};
+    use bmz_gameplay::input::backend::monotonic_timestamp_ns;
+
+    with_select_app(|mut app, _, _| {
+        let port = join(&mut app);
+        port.set_snapshot(room_snapshot(&["me", "friend"]));
+        app.input = AppInputRuntime::with_gamepad_slots(test_slots());
+        app.ui.focused = true;
+        app.boot.profile_config.input = crate::config::play_input::default_profile_input();
+        for (action, keyboard, button) in [
+            (InputActionConfig::E1, "LShift", "Button9"),
+            (InputActionConfig::E2, "LControl", "Button10"),
+        ] {
+            for (slot, control) in
+                [(KeyBindingSlot::KeyboardPrimary, keyboard), (KeyBindingSlot::Controller, button)]
+            {
+                let target = KeyBindingTarget::Action { action, slot };
+                apply_play_binding(
+                    &mut app.boot.profile_config.input,
+                    KeyMode::K7,
+                    target,
+                    control,
+                )
+                .unwrap();
+            }
+        }
+        app.select.select_keys = SceneInputResolver::from_profile(&app.boot.profile_config.input);
+
+        let cases = [
+            (None, false),
+            (Some((KeyCode::ShiftLeft, "Button9")), true),
+            (Some((KeyCode::ControlLeft, "Button10")), true),
+        ];
+        for gamepad in [false, true] {
+            for (modifier, keeps) in cases {
+                let session = app.arena.session.as_mut().unwrap();
+                session.snapshot = port.snapshot();
+                session.battle.pending = Some(crate::app::arena_flow::battle::Pending {
+                    request_id: 100,
+                    action: Action::Propose {
+                        chart: Default::default(),
+                        options: Default::default(),
+                        ready: true,
+                    },
+                    retried: false,
+                });
+                port.commands();
+                let press = |app: &mut WinitApp, key: KeyCode, button: &str, pressed: bool| {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    let timestamp = DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns());
+                    if gamepad {
+                        app.route_gamepad_button_event(
+                            &crate::input::gamepad::GamepadButtonEvent {
+                                device_id: DeviceId(16),
+                                name: button.into(),
+                                pressed,
+                                timestamp,
+                                synthesized_analog_axis: false,
+                            },
+                        );
+                    } else {
+                        app.route_keyboard_input(&Stroke {
+                            physical_key: PhysicalKey::Code(key),
+                            state: if pressed {
+                                ElementState::Pressed
+                            } else {
+                                ElementState::Released
+                            },
+                            repeat: false,
+                            timestamp,
+                            text: None,
+                            native: false,
+                        });
+                    }
+                };
+                if let Some((key, button)) = modifier {
+                    press(&mut app, key, button, true);
+                }
+                press(&mut app, KeyCode::KeyS, "Button2", true);
+                let commands = port.commands();
+                let taken_back = commands.iter().any(|command| {
+                    matches!(command, ArenaCommand::Action { action: Action::Cancel { .. }, .. })
+                });
+                assert_eq!(taken_back, !keeps, "gamepad {gamepad}, {modifier:?}: {commands:?}");
+                press(&mut app, KeyCode::KeyS, "Button2", false);
+                if let Some((key, button)) = modifier {
+                    press(&mut app, key, button, false);
+                }
+            }
+        }
     });
 }

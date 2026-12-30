@@ -1673,6 +1673,7 @@ arena-round = { $round }번째 곡 / 총 { $total }곡
 arena-round-unlimited = { $round }번째 곡
 arena-seats-heading = 참가자
 arena-seat-you = 나
+arena-seat-number = { $seat }번 자리
 arena-seat-host = 호스트
 arena-seat-picker = 선곡자
 arena-seat-connected = 접속 중

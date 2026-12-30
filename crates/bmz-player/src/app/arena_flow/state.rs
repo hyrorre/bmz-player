@@ -236,6 +236,9 @@ impl ArenaRuntime {
         };
         if !same {
             self.snapshot = latest.as_deref().map(shown_snapshot);
+            if let Some(snapshot) = &self.snapshot {
+                self.battle.observe_attempt(snapshot);
+            }
             self.taken_snapshot = latest;
         }
     }

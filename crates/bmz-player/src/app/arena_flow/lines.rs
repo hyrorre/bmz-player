@@ -2,8 +2,8 @@
 
 use bmz_arena::ArenaSnapshot;
 use bmz_arena_proto::{
-    KeyConversion, Outcome, Phase, PickMode, PlayExtras, PlayedLn, Scene, Seat, SeatLink,
-    SeatStart, StartStage, assist, branches_differ, conditions_differ,
+    ErrorCode, KeyConversion, Outcome, Phase, PickMode, PlayExtras, PlayedLn, Scene, Seat,
+    SeatLink, SeatStart, StartStage, assist, branches_differ, conditions_differ,
 };
 
 use super::battle::{Battle, LastRound, open_attempt, refusal_key, waiting_key};
@@ -240,7 +240,7 @@ pub(in crate::app) fn result_lines(
                 verdict.push_str(&text.text("arena-result-peer-forfeit"));
             }
             let wins = |own: bool| {
-                room.scores
+                last.scores
                     .iter()
                     .filter(|score| (score.seat == mine) == own)
                     .map(|score| score.wins)
@@ -273,13 +273,18 @@ pub(in crate::app) fn result_lines(
     results.sort_by_key(|(seat, _)| (!(took_part && *seat == mine), *seat));
     let named = results
         .into_iter()
-        .filter_map(|(seat, result)| {
+        .map(|(seat, result)| {
             let name = if took_part && *seat == mine {
                 text.text("arena-seat-you")
+            } else if let Some((_, name)) = last.names.iter().find(|(named, _)| named == seat) {
+                name.clone()
             } else {
-                last.names.iter().find(|(named, _)| named == seat)?.1.clone()
+                // Not seen while the round went on: the number, never another's name.
+                let mut args = FluentArgs::new();
+                args.set("seat", i64::from(*seat));
+                text.format("arena-seat-number", &args)
             };
-            Some((name, result))
+            (name, result)
         })
         .collect::<Vec<_>>();
     let scores = named
@@ -370,7 +375,23 @@ fn select_state_lines(
         lines.push(text.text("arena-line-cancelling"));
     } else if pending {
         lines.push(text.text("arena-line-proposing"));
-    } else if room.seats.len() < usize::from(ROOM_CAPACITY) {
+        return;
+    }
+    if snapshot.cancelling || open_attempt(snapshot).is_some() || waiting_key(snapshot).is_some() {
+        return;
+    }
+    // A proposal withdrawn because the other side lacks the chart: only here does the proposer
+    // hear of it. The room drops the notice when the next proposal is accepted.
+    if room.phase == Phase::Idle
+        && room.notice.is_some_and(|notice| {
+            notice.code == ErrorCode::ChartNotFound
+                && notice.seat != Some(snapshot.my_seat)
+                && room.seats.iter().any(|view| Some(view.seat) == notice.seat)
+        })
+    {
+        lines.push(text.text("arena-error-chart-not-found"));
+    }
+    if room.seats.len() < usize::from(ROOM_CAPACITY) {
         lines.push(text.text("arena-line-waiting-peer"));
     } else if picker == snapshot.my_seat {
         lines.push(text.text("arena-line-choose"));

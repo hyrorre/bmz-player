@@ -1,3 +1,4 @@
+use super::arena_flow::battle::real_duration_us;
 use super::*;
 use crate::audio::RunningPlaySession;
 use crate::screens::play_finish::{FinishResultMode, FinishSessionResultOnceRequest};
@@ -480,8 +481,19 @@ impl WinitApp {
             };
             // An arena play begins READY only when the room releases it. Nothing of READY is
             // drawn before: the first draw starts the clock of an animated STAGEFILE.
-            let ready_length =
-                crate::play_presentation::ready_wait_us(skin_us, ready_cycle_us(self));
+            // In a room READY is measured in real time, so that both sides reach the chart's
+            // time 0 together: without an animation the countdown runs at the play's rate.
+            let rate = self
+                .play
+                .active_play
+                .as_ref()
+                .map_or(100, |active| active.running.playback_rate_percent);
+            let cycle_us = ready_cycle_us(self);
+            let ready_length = if cycle_us > 0 {
+                crate::play_presentation::ready_wait_us(skin_us, cycle_us)
+            } else {
+                real_duration_us(skin_us, rate)
+            };
             if !self.arena_ready_may_begin(Duration::from_micros(ready_length.max(0) as u64)) {
                 self.update_pending_play_snapshot_timers();
                 return;
@@ -489,22 +501,28 @@ impl WinitApp {
             self.draw_play_presentation(true);
             let now = Instant::now();
             let cycle_us = ready_cycle_us(self);
-            let wait_us = crate::play_presentation::ready_wait_us(skin_us, cycle_us);
-            // A READY of an arena play that is longer than the lead of the release is cut: its
-            // end, not its start, is what the sides share.
-            let limit_us = self
-                .arena_ready_limit()
-                .map(|limit| i64::try_from(limit.as_micros()).unwrap_or(i64::MAX))
-                .filter(|limit_us| *limit_us < wait_us);
-            let wait_us = limit_us.unwrap_or(wait_us);
-            let skin_us = skin_us.min(wait_us);
-            self.play.presentation.chart_lead_limit_us = limit_us.map(|_| skin_us);
+            let mut wait_us = crate::play_presentation::ready_wait_us(skin_us, cycle_us);
+            // The real time the countdown takes within READY.
+            let mut countdown_us = skin_us;
+            if let Some(deadline) = self.arena_chart_zero_deadline() {
+                if cycle_us <= 0 {
+                    countdown_us = real_duration_us(skin_us, rate);
+                    wait_us = countdown_us;
+                }
+                // READY ends at the deadline, however long it would be and however late this is.
+                let left_us = i64::try_from(deadline.saturating_duration_since(now).as_micros())
+                    .unwrap_or(i64::MAX);
+                self.play.presentation.ready_cut_short = left_us < wait_us;
+                wait_us = wait_us.min(left_us);
+                countdown_us = countdown_us.min(wait_us);
+                self.play.presentation.chart_zero_deadline = Some(deadline);
+            }
             // An explicit Viewer position starts immediately at that position;
             // unlike normal/Practice playback it has no built-in READY countdown.
             let direct_viewer_start =
                 self.viewer_mode && self.play.practice_chart_zero_time.is_some();
             self.play.presentation.extra_ready_hold_us =
-                if cycle_us > 0 && direct_viewer_start { wait_us } else { wait_us - skin_us };
+                if cycle_us > 0 && direct_viewer_start { wait_us } else { wait_us - countdown_us };
             self.play.play_ready_sound_started_at = Some(now);
             if cycle_us > 0
                 // Practice already compensates its start position for its fixed rate.
@@ -532,8 +550,16 @@ impl WinitApp {
             .practice_chart_zero_time
             .take()
             .unwrap_or_else(|| self.play_skin_playstart_offset());
-        if let Some(limit_us) = self.play.presentation.chart_lead_limit_us {
-            chart_zero_time = TimeUs(chart_zero_time.0.max(-limit_us));
+        // The chart time left until the deadline, at the rate the clock runs at now.
+        if let Some(deadline) = self.play.presentation.chart_zero_deadline
+            && let Some(active) = &self.play.active_play
+        {
+            let left_us =
+                i64::try_from(deadline.saturating_duration_since(Instant::now()).as_micros())
+                    .unwrap_or(i64::MAX);
+            let lead_us =
+                left_us.saturating_mul(i64::from(active.running.playback_rate_percent)) / 100;
+            chart_zero_time = TimeUs(chart_zero_time.0.max(-lead_us));
         }
         let play_elapsed_time = self.play_elapsed_time();
         let Some(active_play) = &mut self.play.active_play else {
