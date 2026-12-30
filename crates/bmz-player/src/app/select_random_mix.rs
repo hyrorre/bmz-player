@@ -280,6 +280,7 @@ mod tests {
         max_bpm: f64,
     ) -> ChartListItem {
         ChartListItem {
+            source_path: None,
             kaleid: bmz_chart::kaleid::KaleidProvenance::imported(),
             chart_id: id,
             md5: [id as u8; 16],

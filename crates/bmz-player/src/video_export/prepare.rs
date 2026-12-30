@@ -184,17 +184,13 @@ pub(crate) fn registered_slot_selection(
     let format = bmz_chart::import::chart_source_format(chart_path);
     // The path lookup also tries the canonical symlink target. Its
     // extension may differ from the requested chart's format.
-    let mut chart = None;
     let preferred = charts.iter().filter(|row| Some(row.chart_id) == exact);
     let others = charts.iter().filter(|row| Some(row.chart_id) != exact);
-    for row in preferred.chain(others) {
-        if let Some(path) = db.primary_chart_file_path(row.chart_id)?
-            && bmz_chart::import::chart_source_format(Path::new(&path)) == format
-        {
-            chart = Some(row);
-            break;
-        }
-    }
+    let chart = preferred.chain(others).find(|row| {
+        row.source_path
+            .as_deref()
+            .is_some_and(|path| bmz_chart::import::chart_source_format(Path::new(path)) == format)
+    });
     let Some(chart) = chart else { return Ok(None) };
     Ok(Some(ReplaySlotSelection::for_chart(
         chart,

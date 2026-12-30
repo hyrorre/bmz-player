@@ -83,7 +83,7 @@ impl LibraryDatabase {
     ) -> Result<Vec<ChartListItem>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {CHART_LIST_ITEM_COLUMNS}
-             FROM {source}
+             FROM {source} AS charts
              WHERE sha256 = ?1
              ORDER BY {CHART_COPY_ORDER}"
         ))?;

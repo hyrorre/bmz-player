@@ -353,11 +353,12 @@ impl VideoExportPanel {
             inspect,
             matches!(target, VideoExportTarget::Result { .. }),
         );
-        let (chart_id, sha256, title, table, profile, result) = match target {
+        let (chart_id, original_path, sha256, title, table, profile, result) = match target {
             VideoExportTarget::Select(row) => {
                 let chart = row.chart.as_ref().context("select a chart to export")?;
                 (
                     chart.chart_id,
+                    chart.source_path.as_deref().map(Path::new),
                     chart.sha256,
                     &chart.title,
                     row.table_text.table_level.as_str(),
@@ -373,6 +374,7 @@ impl VideoExportPanel {
                 };
                 (
                     chart_id.context("missing played chart")?,
+                    play.chart_path.as_deref(),
                     play.result.chart_sha256,
                     &play.summary.title,
                     table,
@@ -381,11 +383,15 @@ impl VideoExportPanel {
                 )
             }
         };
-        // SQLite can reuse a chart id after a rescan, even for the same
-        // bytes in a different file or archive entry. Freeze the link now.
+        // SQLite may have reused the ID since selection or play, even for
+        // identical bytes in a different file or archive entry.
         let chart_path = LibraryDatabase::open_read_only(&paths.library_db)?
             .primary_chart_file_path(chart_id)?
             .context("the selected chart is no longer registered")?;
+        ensure!(
+            Some(Path::new(&chart_path)) == original_path,
+            "the selected chart is no longer available at its original location"
+        );
         let request = ExportRequest {
             chart_id,
             chart_path: chart_path.into(),
@@ -805,6 +811,8 @@ mod tests {
         panel.values.insert("--seed", "42".into());
         panel.values.insert("--arrange", "mirror".into());
         let mut play = crate::app::video_export_test_play();
+        play.chart_path =
+            Some(crate::chart_source::ChartLocator::parse(&path).unwrap().to_path_buf());
         play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
         play.stored.played_at = 86400;
         fn target(play: &FinishedPlaySession, id: i64) -> VideoExportTarget<'_> {
@@ -1043,6 +1051,56 @@ mod tests {
         assert_eq!(replacement.chart_id, pms.chart_id);
         assert_eq!(replacement.chart.identity.file_sha256, sha256);
         assert!(queued.chart_source(db).is_err());
+        // The rescan can also happen before the user opens the export panel.
+        let result =
+            panel.start(VideoExportTarget::Select(row), &data.paths, &boot.profile_config, false);
+        assert!(result.is_err() && panel.pending.is_empty());
+    }
+
+    #[test]
+    fn result_video_export_rejects_an_id_reused_before_the_first_request() {
+        use crate::storage::import::import_chart_file;
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let db = &mut boot.library_db;
+        let played = data.paths.data_dir.join("old.pms");
+        let replacement = data.paths.data_dir.join("new.bms");
+        let bytes = "#TITLE Changed\n#BPM 240\n#00122:01\n";
+        std::fs::write(&played, bytes).unwrap();
+        let old = import_chart_file(db, &played, None, None, 0).unwrap();
+        let mut play = crate::app::video_export_test_play();
+        play.chart_path =
+            Some(crate::chart_source::ChartLocator::parse(&played).unwrap().to_path_buf());
+        play.result.chart_sha256 = old.chart.identity.file_sha256;
+        play.stored.pending_replay = Some(Arc::new(ReplayFile::new(
+            play.result.chart_sha256,
+            play.stored.played_at,
+            None,
+            play.arrange,
+            Some(7),
+            None,
+            vec![],
+        )));
+        db.conn()
+            .execute("DELETE FROM chart_file_links WHERE chart_id = ?1", [old.chart_id])
+            .unwrap();
+        db.conn().execute("DELETE FROM charts WHERE id = ?1", [old.chart_id]).unwrap();
+        std::fs::write(&replacement, bytes).unwrap();
+        let new = import_chart_file(db, &replacement, None, None, 1).unwrap();
+        assert_eq!(new.chart_id, old.chart_id);
+        let mut panel = VideoExportPanel {
+            active: Some(ActiveExport { sha256: [0; 32], title: "Busy".into(), inspect: false }),
+            ..Default::default()
+        };
+        let target = VideoExportTarget::Result {
+            play: &play,
+            chart_id: Some(old.chart_id),
+            table: "",
+            ready: true,
+        };
+        assert!(target.ready());
+        let result = panel.start(target, &data.paths, &boot.profile_config, false);
+        assert!(result.is_err() && panel.pending.is_empty());
     }
 
     #[test]

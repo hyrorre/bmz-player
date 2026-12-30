@@ -21,10 +21,26 @@ pub(super) fn chart_file_path_candidates(path: &Path) -> Vec<String> {
         }
     };
     push(path_key(path));
-    if let Ok(canonical) =
-        crate::chart_source::ChartLocator::parse(path).and_then(|locator| locator.canonicalize())
-    {
-        push(path_key(&canonical.to_path_buf()));
+    use crate::chart_source::ChartLocator;
+    if let Ok(locator) = ChartLocator::parse(path) {
+        // Collapse parent traversal before following a final file symlink.
+        // A scan registers the alias itself, including its chart extension.
+        let path = locator.container_path();
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+            && let Ok(parent) = parent.canonicalize()
+        {
+            let path = parent.join(name);
+            let alias = match &locator {
+                ChartLocator::File(_) => path,
+                ChartLocator::Archive { entry, .. } => {
+                    ChartLocator::Archive { container: path, entry: entry.clone() }.to_path_buf()
+                }
+            };
+            push(path_key(&alias));
+        }
+        if let Ok(canonical) = locator.canonicalize() {
+            push(path_key(&canonical.to_path_buf()));
+        }
     }
     out
 }

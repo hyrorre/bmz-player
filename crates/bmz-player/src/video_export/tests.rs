@@ -1562,6 +1562,32 @@ fn replay_slot_prefers_the_matching_path_for_identical_chart_files() {
 
 #[test]
 #[cfg(unix)]
+fn replay_slot_resolves_parent_components_without_losing_a_registered_symlink() {
+    use crate::storage::{import::import_chart_file, library_db::LibraryDatabase};
+    use bmz_gameplay::rule::RuleMode;
+
+    let (fixture, profile, row) = registered_random_slot();
+    let folder = fixture.root.join("alias");
+    fs::create_dir(&folder).unwrap();
+    fs::create_dir(fixture.root.join("other")).unwrap();
+    let link = folder.join("copy.bms");
+    std::os::unix::fs::symlink(&fixture.options.chart, &link).unwrap();
+    let mut db = LibraryDatabase::open(&fixture.paths.library_db).unwrap();
+    let other = import_chart_file(&mut db, &link, None, Some(4096), 1).unwrap();
+    assert_ne!(row.chart_id, other.chart_id);
+    drop(db);
+    for chart in [link, fixture.root.join("other/../alias/copy.bms")] {
+        let path = crate::chart_asset::export_chart_path(&chart).unwrap();
+        let selection =
+            prepare::registered_slot_selection(&fixture.paths, &path, row.sha256, &profile)
+                .unwrap()
+                .unwrap();
+        assert_eq!(selection.key.rule_mode, RuleMode::Dx, "{}", chart.display());
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn video_export_uses_the_format_and_directory_of_a_chart_symlink() {
     use crate::storage::{import::import_chart_file, library_db::LibraryDatabase};
     use bmz_core::key_mode::SourceKeyMode;

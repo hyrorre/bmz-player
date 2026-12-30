@@ -514,6 +514,7 @@ mod tests {
                 CourseEntryResult {
                     chart_id: i as i64 + 1,
                     finished: FinishedPlaySession {
+                        chart_path: None,
                         comparisons: Vec::new(),
                         display_index: 0,
                         conditional_reference_total: None,
@@ -778,6 +779,7 @@ mod tests {
                 CourseEntryResult {
                     chart_id: i as i64 + 1,
                     finished: FinishedPlaySession {
+                        chart_path: None,
                         comparisons: Vec::new(),
                         display_index: 0,
                         conditional_reference_total: None,

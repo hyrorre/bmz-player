@@ -13,6 +13,7 @@ fn result_video_export_does_not_switch_to_another_copy_of_the_chart() {
     let db = &boot.library_db;
     let id = db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
     let mut play = debug_boot_finished_play_session();
+    play.chart_path = Some(crate::chart_source::ChartLocator::parse(&path).unwrap().to_path_buf());
     play.result.chart_sha256 = db.chart_sha256_by_chart_id(id).unwrap().unwrap();
     play.stored.pending_replay = Some(Arc::new(crate::storage::replay::ReplayFile::new(
         play.result.chart_sha256,
