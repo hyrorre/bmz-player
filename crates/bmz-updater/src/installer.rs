@@ -636,46 +636,70 @@ fn release_and_cleanup_lock(
 /// retries; two processes never end up locking different files with the same name.
 #[cfg(windows)]
 pub fn remove_unused_lock_file_windows(path: &Path) {
-    use std::os::windows::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
-    };
-    use windows_sys::Win32::{
-        Foundation::GENERIC_READ,
-        Storage::FileSystem::{
-            DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
-            FILE_FLAG_OPEN_REPARSE_POINT, FileDispositionInfo, SetFileInformationByHandle,
-        },
-    };
-
-    let Ok(file) = OpenOptions::new()
-        .access_mode(GENERIC_READ | DELETE)
-        .share_mode(0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-    else {
+    let Ok(file) = open_for_verified_removal(path) else {
         // Another process opened the lock file (or it was already removed): keep locking intact.
         return;
     };
-    let Ok(meta) = file.metadata() else {
-        return;
-    };
-    if !meta.is_file()
-        || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-        || meta.len() != 0
-        || meta.permissions().readonly()
+    if let Ok(meta) = file.metadata()
+        && meta.len() == 0
+        && !meta.permissions().readonly()
     {
-        return;
+        let _ = crate::windows_path::set_delete_disposition(&file, true);
     }
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
-    unsafe {
-        let _ = SetFileInformationByHandle(
-            file.as_raw_handle(),
-            FileDispositionInfo,
-            (&raw const disposition).cast(),
-            size_of::<FILE_DISPOSITION_INFO>() as u32,
-        );
+}
+
+/// Prevent other opens, writes and renames until the verified handle is closed.
+#[cfg(windows)]
+pub fn open_for_verified_removal(path: &Path) -> std::io::Result<File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::{
+        Foundation::GENERIC_READ,
+        Storage::FileSystem::{DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT},
+    };
+
+    let file = OpenOptions::new()
+        .access_mode(GENERIC_READ | DELETE)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(std::io::Error::other("expected a regular file without a reparse point"));
     }
+    Ok(file)
+}
+
+/// Mark a verified group for deletion on close. Cancel earlier marks if any member fails.
+#[cfg(windows)]
+pub fn mark_verified_files_for_removal(files: &[(PathBuf, File)]) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        FILE_DISPOSITION_INFO_EX, FileDispositionInfoEx, SetFileInformationByHandle,
+    };
+
+    crate::windows_path::mark_files_for_removal(files, |file, delete| {
+        if !delete || !file.metadata()?.permissions().readonly() {
+            return crate::windows_path::set_delete_disposition(file, delete);
+        }
+        // A read-only config may have been copied successfully. Keep its attributes intact
+        // if the rest of the group cannot be removed.
+        let disposition = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        };
+        if unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfoEx,
+                (&raw const disposition).cast(),
+                size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    })
 }
 
 fn finish_purge(failures: Vec<String>) -> Result<()> {

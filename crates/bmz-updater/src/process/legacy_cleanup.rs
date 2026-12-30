@@ -3,21 +3,22 @@ use crate::{
     LEGACY_HELPER, LEGACY_INSTANCE_LOCK, LEGACY_MANIFEST, LEGACY_UPDATE_LOCK, LEGACY_WORK_DIR,
     manifest::checked_path,
     transaction::pending_update,
-    windows_path::{gone_or_deleting, verbatim_path},
+    windows_path::{
+        gone_or_deleting, mark_files_for_removal, set_delete_disposition, verbatim_path,
+    },
 };
 use anyhow::{Context, Result, bail};
 use std::{
     fs::{self, File},
     io,
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, GENERIC_READ},
     Storage::FileSystem::{
-        DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FileDispositionInfo,
-        MOVEFILE_WRITE_THROUGH, MoveFileExW, SetFileInformationByHandle,
+        DELETE, FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_WRITE_THROUGH, MoveFileExW,
     },
 };
 
@@ -109,7 +110,7 @@ pub(super) fn cleanup(root: &Path) -> Result<()> {
         return Ok(());
     }
 
-    mark_locks_for_removal(&removable_locks, set_delete_disposition)?;
+    mark_files_for_removal(&removable_locks, set_delete_disposition)?;
     drop(removable_locks);
     drop(retained_locks);
 
@@ -178,43 +179,6 @@ fn lock_defect(metadata: &fs::Metadata) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-fn mark_locks_for_removal(
-    locks: &[(PathBuf, File)],
-    mut set_disposition: impl FnMut(&File, bool) -> io::Result<()>,
-) -> Result<()> {
-    for (index, (path, file)) in locks.iter().enumerate() {
-        if let Err(error) = set_disposition(file, true) {
-            for (previous_path, previous) in &locks[..index] {
-                if let Err(rollback) = set_disposition(previous, false) {
-                    return Err(error).context(format!(
-                        "could not mark {} for removal, and could not cancel removal of {}: {rollback}",
-                        path.display(), previous_path.display()
-                    ));
-                }
-            }
-            return Err(error).with_context(|| format!("mark {} for removal", path.display()));
-        }
-    }
-    Ok(())
-}
-
-fn set_delete_disposition(file: &File, delete: bool) -> io::Result<()> {
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: delete };
-    // Change the disposition of the same exclusively opened file.
-    if unsafe {
-        SetFileInformationByHandle(
-            file.as_raw_handle(),
-            FileDispositionInfo,
-            (&raw const disposition).cast(),
-            size_of::<FILE_DISPOSITION_INFO>() as u32,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
 }
 
 fn completed_jobs(root: &Path, work: &Path) -> Result<(Vec<(PathBuf, PathBuf)>, bool)> {

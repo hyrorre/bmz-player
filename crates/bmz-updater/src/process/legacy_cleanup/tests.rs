@@ -518,7 +518,7 @@ fn failed_second_removal_cancels_the_first_using_its_open_handle() {
         })
         .collect();
     let mut calls = 0;
-    let result = mark_locks_for_removal(&locks, |file, delete| {
+    let result = mark_files_for_removal(&locks, |file, delete| {
         calls += 1;
         if calls == 2 {
             Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32))

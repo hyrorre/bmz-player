@@ -1,8 +1,9 @@
+use anyhow::{Context, Result};
 use std::{
     fs::File,
     io,
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
-    path::{Component, Path, Prefix},
+    path::{Component, Path, PathBuf, Prefix},
     ptr,
 };
 use windows_sys::{
@@ -23,6 +24,47 @@ use windows_sys::{
         System::IO::IO_STATUS_BLOCK,
     },
 };
+
+pub(crate) fn mark_files_for_removal(
+    files: &[(PathBuf, File)],
+    mut set_disposition: impl FnMut(&File, bool) -> io::Result<()>,
+) -> Result<()> {
+    for (index, (path, file)) in files.iter().enumerate() {
+        if let Err(error) = set_disposition(file, true) {
+            for (previous_path, previous) in &files[..index] {
+                if let Err(rollback) = set_disposition(previous, false) {
+                    return Err(error).context(format!(
+                        "could not mark {} for removal, and could not cancel removal of {}: {rollback}",
+                        path.display(), previous_path.display()
+                    ));
+                }
+            }
+            return Err(error).with_context(|| format!("mark {} for removal", path.display()));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn set_delete_disposition(file: &File, delete: bool) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+    };
+
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: delete };
+    // Change the disposition of the same exclusively opened file.
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const disposition).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
 
 pub(crate) fn gone_or_deleting(path: &Path, error: &io::Error) -> bool {
     match error.raw_os_error().map(|code| code as u32) {
