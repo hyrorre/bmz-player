@@ -63,8 +63,21 @@ impl LibraryDatabase {
         self.charts_by_sha256_from(sha256, "charts")
     }
 
+    /// Keep registered layouts and the path lookup in one SQLite snapshot.
+    /// A scan may otherwise recycle a chart id for another copy in between.
+    pub(crate) fn with_export_charts<T>(
+        &self,
+        sha256: [u8; 32],
+        select: impl FnOnce(&[ChartListItem]) -> Result<T>,
+    ) -> Result<T> {
+        let tx = self.conn.unchecked_transaction()?;
+        let result = select(&self.export_charts_by_sha256(sha256)?)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     /// CLI exports may run before the GUI has upgraded the on-disk library.
-    pub(crate) fn export_charts_by_sha256(&self, sha256: [u8; 32]) -> Result<Vec<ChartListItem>> {
+    fn export_charts_by_sha256(&self, sha256: [u8; 32]) -> Result<Vec<ChartListItem>> {
         let version: i64 = self.conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         match version {
             // v50 added the rank fields. Older libraries cannot supply the full

@@ -176,27 +176,28 @@ pub(crate) fn registered_slot_selection(
         return Ok(None);
     }
     let db = LibraryDatabase::open_read_only(&paths.library_db)?;
-    let charts = db.export_charts_by_sha256(sha256)?;
-    if charts.is_empty() {
-        return Ok(None);
-    }
-    let exact = db.matching_chart_id(chart_path, &charts)?;
-    let format = bmz_chart::import::chart_source_format(chart_path);
-    // The path lookup also tries the canonical symlink target. Its
-    // extension may differ from the requested chart's format.
-    let preferred = charts.iter().filter(|row| Some(row.chart_id) == exact);
-    let others = charts.iter().filter(|row| Some(row.chart_id) != exact);
-    let chart = preferred.chain(others).find(|row| {
-        row.source_path
-            .as_deref()
-            .is_some_and(|path| bmz_chart::import::chart_source_format(Path::new(path)) == format)
-    });
-    let Some(chart) = chart else { return Ok(None) };
-    Ok(Some(ReplaySlotSelection::for_chart(
-        chart,
-        profile,
-        crate::app::offline_play_options(profile).double_option,
-    )))
+    db.with_export_charts(sha256, |charts| {
+        if charts.is_empty() {
+            return Ok(None);
+        }
+        let exact = db.matching_chart_id(chart_path, charts)?;
+        let format = bmz_chart::import::chart_source_format(chart_path);
+        // The path lookup also tries the canonical symlink target. Its
+        // extension may differ from the requested chart's format.
+        let preferred = charts.iter().filter(|row| Some(row.chart_id) == exact);
+        let others = charts.iter().filter(|row| Some(row.chart_id) != exact);
+        let chart = preferred.chain(others).find(|row| {
+            row.source_path.as_deref().is_some_and(|path| {
+                bmz_chart::import::chart_source_format(Path::new(path)) == format
+            })
+        });
+        let Some(chart) = chart else { return Ok(None) };
+        Ok(Some(ReplaySlotSelection::for_chart(
+            chart,
+            profile,
+            crate::app::offline_play_options(profile).double_option,
+        )))
+    })
 }
 
 pub(super) fn load_inputs_with_seed(

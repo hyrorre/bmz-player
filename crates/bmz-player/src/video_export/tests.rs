@@ -1561,6 +1561,50 @@ fn replay_slot_prefers_the_matching_path_for_identical_chart_files() {
 }
 
 #[test]
+fn replay_slot_reads_the_path_and_chart_before_a_rescan_reuses_the_id() {
+    use crate::storage::{import::import_chart_file, library_db::LibraryDatabase};
+    use bmz_gameplay::rule::RuleMode;
+
+    let (fixture, profile, row) = registered_random_slot();
+    let copy = fixture.root.join("copy.bms");
+    fs::copy(&fixture.options.chart, &copy).unwrap();
+    let mut writer = LibraryDatabase::open(&fixture.paths.library_db).unwrap();
+    let other = import_chart_file(&mut writer, &copy, None, Some(4096), 1).unwrap();
+    let reader = LibraryDatabase::open_read_only(&fixture.paths.library_db).unwrap();
+    let id = reader
+        .with_export_charts(row.sha256, |charts| {
+            // A rescan assigns the ids in reverse order. Both committed versions
+            // still map the original path to 7K and the copy to 5K.
+            let (a, b) = (row.chart_id, other.chart_id);
+            writer.conn().execute_batch(&format!(
+                "BEGIN IMMEDIATE;
+             PRAGMA defer_foreign_keys=ON;
+             UPDATE charts SET id=-id WHERE id IN ({a}, {b});
+             UPDATE charts SET id=CASE id WHEN -{a} THEN {b} ELSE {a} END WHERE id IN (-{a}, -{b});
+             UPDATE chart_file_links SET chart_id=CASE chart_id WHEN {a} THEN {b} ELSE {a} END
+             WHERE chart_id IN ({a}, {b});
+             COMMIT;"
+            ))?;
+            reader.matching_chart_id(&fixture.options.chart, charts)
+        })
+        .unwrap();
+    assert_eq!(id, Some(row.chart_id));
+    assert_eq!(
+        reader.chart_id_by_chart_file_path(&fixture.options.chart).unwrap(),
+        Some(other.chart_id)
+    );
+    let selection = prepare::registered_slot_selection(
+        &fixture.paths,
+        &fixture.options.chart,
+        row.sha256,
+        &profile,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(selection.key.rule_mode, RuleMode::Beatoraja);
+}
+
+#[test]
 fn replay_slot_matches_relative_and_parent_components_in_registered_paths() {
     use crate::storage::{import::import_chart_file, library_db::LibraryDatabase};
     use bmz_gameplay::rule::RuleMode;
