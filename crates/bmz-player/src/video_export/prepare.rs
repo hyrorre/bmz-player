@@ -224,12 +224,11 @@ pub(super) fn load_inputs_with_seed(
     };
     let profile_id = profile_id.unwrap_or(&app.active_profile);
     let profile_paths: ProfilePaths = crate::paths::resolve_profile_paths(paths, profile_id)?;
-    let mut profile = profile;
-    let result_mode = profile.as_ref().and_then(|snapshot| snapshot.result_source_mode);
-    let queued_slot = profile.as_ref().and_then(|snapshot| snapshot.slot_selection);
-    let result_replay = profile.as_mut().and_then(|snapshot| snapshot.result_replay.take());
-    let (mut profile, ir_table_source_prefix) = match profile {
-        Some(profile) => (toml::from_str(&profile.profile_toml)?, profile.ir_table_source_prefix),
+    let mut queued = profile;
+    let (mut profile, ir_table_source_prefix) = match queued.as_mut() {
+        Some(snapshot) => {
+            (toml::from_str(&snapshot.profile_toml)?, snapshot.ir_table_source_prefix.take())
+        }
         None => {
             let profile = load_profile_config(&profile_paths.profile_toml)
                 .with_context(|| format!("cannot read profile {profile_id}"))?;
@@ -250,6 +249,13 @@ pub(super) fn load_inputs_with_seed(
         0,
         Some(&paths.library_db),
     )?;
+    let sha256 = imported.chart.identity.file_sha256;
+    if let Some(snapshot) = &queued {
+        snapshot.verify_chart(sha256)?;
+    }
+    let result_mode = queued.as_ref().and_then(|snapshot| snapshot.result_source_mode);
+    let queued_slot = queued.as_ref().and_then(|snapshot| snapshot.slot_selection);
+    let result_replay = queued.and_then(|snapshot| snapshot.result_replay);
     #[cfg(any(windows, test))]
     let encoding = library
         .chart_encoding(&imported.chart.identity.file_sha256)?
@@ -289,12 +295,8 @@ pub(super) fn load_inputs_with_seed(
             Err(error) => tracing::warn!(%error, "could not read export chart difficulty tables"),
         }
     }
-    let sha256 = imported.chart.identity.file_sha256;
     let slot_selection = if let Some(slot) = queued_slot {
-        ensure!(
-            options.replay_slot.is_some() && slot.key.chart_sha256 == sha256,
-            "replay slot chart changed"
-        );
+        ensure!(options.replay_slot.is_some(), "missing queued replay slot");
         Some(slot)
     } else if options.replay_slot.is_some() {
         registered_slot_selection(paths, &chart_path, sha256, &profile)?

@@ -362,7 +362,7 @@ impl VideoExportPanel {
                     chart.sha256,
                     &chart.title,
                     row.table_text.table_level.as_str(),
-                    self.export_profile(paths, profile, Some(chart))?,
+                    self.export_profile(paths, profile, chart)?,
                     None,
                 )
             }
@@ -412,7 +412,7 @@ impl VideoExportPanel {
         &self,
         paths: &AppPaths,
         current: &ProfileConfig,
-        chart: Option<&crate::storage::library_db::ChartListItem>,
+        chart: &crate::storage::library_db::ChartListItem,
     ) -> Result<QueuedExportProfile> {
         let profile = if let Some(id) = self.profile.as_deref().filter(|id| *id != current.id) {
             let root = crate::paths::resolve_profile_paths(paths, id)?;
@@ -421,9 +421,9 @@ impl VideoExportPanel {
         } else {
             current.clone()
         };
-        let slot_chart = chart
-            .filter(|_| self.values.get("--replay-slot").is_some_and(|s| !s.trim().is_empty()));
-        Self::snapshot(profile, slot_chart)
+        let slot_chart =
+            self.values.get("--replay-slot").is_some_and(|s| !s.trim().is_empty()).then_some(chart);
+        Self::snapshot(profile, chart.sha256, slot_chart)
     }
 
     pub(crate) fn result_snapshot(
@@ -432,13 +432,14 @@ impl VideoExportPanel {
     ) -> Result<QueuedExportProfile> {
         let snapshot = crate::app::result_video_export_profile(profile, play);
         let source = snapshot.active_source_mode;
-        let mut queued = Self::snapshot(snapshot, None)?;
+        let mut queued = Self::snapshot(snapshot, play.result.chart_sha256, None)?;
         queued.result_source_mode = Some(source.raw());
         Ok(queued)
     }
 
     pub(crate) fn snapshot(
         mut profile: ProfileConfig,
+        chart_sha256: [u8; 32],
         slot_chart: Option<&crate::storage::library_db::ChartListItem>,
     ) -> Result<QueuedExportProfile> {
         let slot_selection = slot_chart.map(|chart| {
@@ -455,6 +456,7 @@ impl VideoExportPanel {
             .map(|identity| identity.source_prefix().to_owned());
         profile.ir = Default::default();
         Ok(QueuedExportProfile {
+            chart_sha256,
             profile_toml: toml::to_string(&profile)?,
             ir_table_source_prefix,
             slot_selection,
@@ -777,7 +779,8 @@ mod tests {
                 PlayKeyModes::try_new(SourceKeyMode::K7, transformation).unwrap(),
             );
             let snapshot = crate::app::result_video_export_profile(&profile, &play);
-            let queued = VideoExportPanel::snapshot(snapshot, None).unwrap();
+            let queued =
+                VideoExportPanel::snapshot(snapshot, play.result.chart_sha256, None).unwrap();
             let export: ProfileConfig = toml::from_str(&queued.profile_toml).unwrap();
             assert_eq!(
                 export.play_mode_config(bmz_core::key_mode::InputKeyMode::K7).hs_fix,
@@ -992,6 +995,67 @@ mod tests {
         assert!(!options.overwrite);
         form.values.insert("--seed", "42".into());
         assert!(parse(&form).is_err());
+    }
+
+    #[test]
+    fn queued_autoplay_rejects_a_chart_replaced_after_launch() {
+        use crate::screens::select_model::{SelectItem, load_select_items_in_folder};
+        use crate::storage::import::import_chart_file;
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let folder = data.paths.data_dir.join("songs/queued");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("song.bms");
+        std::fs::write(&path, "#TITLE Selected\n#BPM 120\n#00118:01\n").unwrap();
+        let imported = import_chart_file(&mut boot.library_db, &path, None, None, 0).unwrap();
+        let sha256 = imported.chart.identity.file_sha256;
+        let items = load_select_items_in_folder(
+            &boot.library_db,
+            &boot.score_db,
+            folder.to_str().unwrap(),
+            crate::ln_policy::LnPolicySetting::AutoLn,
+        )
+        .unwrap();
+        let [SelectItem::Chart(row)] = items.as_slice() else { panic!("expected chart row") };
+        let mut panel = VideoExportPanel {
+            active: Some(ActiveExport { sha256, title: "Busy".into(), inspect: false }),
+            ..Default::default()
+        };
+        panel
+            .start(VideoExportTarget::Select(row), &data.paths, &boot.profile_config, false)
+            .unwrap();
+        let mut request = panel.pending.pop_front().unwrap();
+        request.chart_source(&boot.library_db).unwrap();
+        assert!(
+            request.profile.slot_selection.is_none() && request.profile.result_replay.is_none()
+        );
+        request.args.push(path.to_str().unwrap().into());
+        let invocation = cli::parse_cli_command(request.args).unwrap();
+        let payload =
+            serde_json::to_vec(&QueuedExport { profile: request.profile, workspace: None })
+                .unwrap();
+        let queued: QueuedExport = serde_json::from_slice(&payload).unwrap();
+
+        // The parent already picked the output name. Only the worker sees the replacement.
+        std::fs::write(&path, "#TITLE Replacement\n#BPM 180\n#00111:01\n").unwrap();
+        let inspect_error = cli::print_effective_with_profile(
+            &invocation.command,
+            &data.paths,
+            invocation.profile_id.as_deref(),
+            Some(&queued.profile),
+        )
+        .unwrap_err();
+        assert!(inspect_error.to_string().contains("chart changed"), "{inspect_error:#}");
+        let Command::Export(mut options) = invocation.command else { panic!("expected export") };
+        let error = crate::video_export::queued_difficulty_tables_for_test(
+            &mut options,
+            &data.paths,
+            invocation.profile_id.as_deref(),
+            queued.profile,
+        )
+        .err()
+        .expect("autoplay accepted a replacement chart");
+        assert!(error.to_string().contains("chart changed"), "{error:#}");
     }
 
     #[test]
@@ -1266,6 +1330,7 @@ mod tests {
                 output,
                 use_default_directory: true,
                 profile: QueuedExportProfile {
+                    chart_sha256: [index; 32],
                     result_replay: None,
                     slot_selection: None,
                     result_source_mode: None,
@@ -1411,7 +1476,7 @@ mod tests {
                 output: output.clone(),
                 use_default_directory: false,
                 args: panel.args("default", output, false, false),
-                profile: panel.export_profile(&paths, &profile, None).unwrap(),
+                profile: VideoExportPanel::snapshot(profile.clone(), sha256, None).unwrap(),
             });
         }
         assert_eq!(panel.pending.len(), 1);
@@ -1540,7 +1605,7 @@ mod tests {
                     output: output.clone(),
                     use_default_directory,
                     args: panel.args("default", output, false, false),
-                    profile: panel.export_profile(&paths, &snapshot, None).unwrap(),
+                    profile: VideoExportPanel::snapshot(snapshot, sha256, None).unwrap(),
                 });
             }
             assert_eq!(panel.pending.len(), 1);

@@ -1217,19 +1217,19 @@ fn saved_freq_replay_scales_chart_duration_and_uses_recorded_audio_mode() {
 }
 
 fn result_snapshot(fixture: &Fixture) -> queued::QueuedExportProfile {
+    let file = crate::storage::replay::load_replay(
+        &fixture.root.join("profiles/default/replay/fixture.json"),
+    )
+    .unwrap();
     let snapshot = queued::QueuedExport {
         profile: queued::QueuedExportProfile {
+            chart_sha256: file.chart_sha256_bytes().unwrap(),
             profile_toml: fs::read_to_string(fixture.root.join("profiles/default/profile.toml"))
                 .unwrap(),
             ir_table_source_prefix: None,
             slot_selection: None,
             result_source_mode: None,
-            result_replay: Some(Box::new(
-                crate::storage::replay::load_replay(
-                    &fixture.root.join("profiles/default/replay/fixture.json"),
-                )
-                .unwrap(),
-            )),
+            result_replay: Some(Box::new(file)),
         },
         workspace: None,
     };
@@ -1279,6 +1279,8 @@ fn result_worker_uses_original_score_slot_and_played_hs_fix() {
         profile.activate_input_mode(played.input());
         profile.play.hs_fix = HsFixConfig::MaxBpm;
         let mut play = crate::app::video_export_test_play();
+        let saved = result_snapshot(&fixture);
+        play.result.chart_sha256 = saved.chart_sha256;
         play.summary.skin_attempt = bmz_render::snapshot::SkinAttemptState::resolved(played);
         play.rule_mode = rule;
         play.ln_policy = LnScorePolicy::ForceCn;
@@ -1293,7 +1295,7 @@ fn result_worker_uses_original_score_slot_and_played_hs_fix() {
         if source != SourceKeyMode::K7 {
             assert_eq!(serialized.play.rule_mode, RuleMode::Beatoraja);
         }
-        queued.result_replay = result_snapshot(&fixture).result_replay;
+        queued.result_replay = saved.result_replay;
         // Exercise the snapshot fallback for old files without rule or LN overrides.
         let legacy = queued.result_replay.as_mut().unwrap();
         legacy.rule_mode = None;
@@ -1408,8 +1410,8 @@ fn export_metadata_uses_the_replayed_input_layout_and_registered_scoring() {
     profile.judge.fast_slow_display_scope = FastSlowDisplayScope::Auto;
     save_profile_config(&fixture.root.join("profiles/default/profile.toml"), &profile).unwrap();
     for queued in [false, true] {
-        let snapshot =
-            queued.then(|| VideoExportPanel::snapshot(profile.clone(), Some(&row)).unwrap());
+        let snapshot = queued
+            .then(|| VideoExportPanel::snapshot(profile.clone(), row.sha256, Some(&row)).unwrap());
         let inputs = prepare::load_inputs_with_seed(
             &fixture.options,
             &fixture.paths,
@@ -1452,8 +1454,9 @@ fn legacy_replay_uses_the_registered_judge_algorithm_in_both_export_paths() {
     save_profile_config(&fixture.root.join("profiles/default/profile.toml"), &profile).unwrap();
     for queued in [false, true] {
         for seed in [0, 4096] {
-            let snapshot =
-                queued.then(|| VideoExportPanel::snapshot(profile.clone(), Some(&row)).unwrap());
+            let snapshot = queued.then(|| {
+                VideoExportPanel::snapshot(profile.clone(), row.sha256, Some(&row)).unwrap()
+            });
             let inputs = prepare::load_inputs_with_seed(
                 &fixture.options,
                 &fixture.paths,
@@ -1827,7 +1830,7 @@ fn queued_slot_keeps_the_selected_rule_when_a_rescan_finds_a_different_layout() 
     use bmz_gameplay::rule::RuleMode;
 
     let (mut fixture, profile, row) = registered_random_slot();
-    let queued = VideoExportPanel::snapshot(profile, Some(&row)).unwrap();
+    let queued = VideoExportPanel::snapshot(profile, row.sha256, Some(&row)).unwrap();
     let key = queued.slot_selection.unwrap().key;
     let bytes = serde_json::to_vec(&queued).unwrap();
     let root = fixture.root.join("profiles/default");
@@ -1927,12 +1930,14 @@ fn check_result_worker_random_layout(marker: &str) {
     profile.activate_play_mode(InputKeyMode::K7);
     profile.play.hs_fix = HsFixConfig::MaxBpm;
     let mut play = crate::app::video_export_test_play();
+    let saved = result_snapshot(&fixture);
+    play.result.chart_sha256 = saved.chart_sha256;
     let played = PlayKeyModes::native(SourceKeyMode::K7);
     play.summary.skin_attempt = bmz_render::snapshot::SkinAttemptState::resolved(played);
     play.rule_mode = RuleMode::Dx;
     play.applied_arrange.bms_random_choices = vec![2];
     let mut snapshot = VideoExportPanel::result_snapshot(&profile, &play).unwrap();
-    snapshot.result_replay = result_snapshot(&fixture).result_replay;
+    snapshot.result_replay = saved.result_replay;
     snapshot.result_replay.as_mut().unwrap().rule_mode = None;
     let bytes = serde_json::to_vec(&snapshot).unwrap();
     let inputs = prepare::load_inputs_with_seed(
@@ -2412,6 +2417,7 @@ fn recorded_chart_modifiers_match_live_judgements_in_slots_courses_and_video() {
     }
     fixture.options.seed = None;
     let snapshot = queued::QueuedExportProfile {
+        chart_sha256: file.chart_sha256_bytes().unwrap(),
         profile_toml: toml::to_string(&profile).unwrap(),
         slot_selection: None,
         result_source_mode: None,

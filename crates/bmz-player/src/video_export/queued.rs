@@ -15,6 +15,8 @@ pub(crate) struct QueuedExport {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct QueuedExportProfile {
+    /// Chart bytes selected in the GUI, including autoplay without a replay.
+    pub(crate) chart_sha256: [u8; 32],
     pub(crate) profile_toml: String,
     pub(crate) ir_table_source_prefix: Option<String>,
     pub(crate) slot_selection: Option<ReplaySlotSelection>,
@@ -25,7 +27,15 @@ pub(crate) struct QueuedExportProfile {
 }
 
 impl QueuedExportProfile {
-    pub(super) fn frozen_modes(&self) -> Option<bmz_core::key_mode::PlayKeyModes> {
+    pub(crate) fn verify_chart(&self, actual: [u8; 32]) -> Result<()> {
+        if let Some(slot) = self.slot_selection {
+            ensure!(slot.key.chart_sha256 == actual, "replay slot chart changed");
+        }
+        ensure!(self.chart_sha256 == actual, "queued chart changed");
+        Ok(())
+    }
+
+    pub(crate) fn frozen_modes(&self) -> Option<bmz_core::key_mode::PlayKeyModes> {
         self.result_source_mode
             .or_else(|| self.slot_selection.map(|selection| selection.source_mode))
             .map(bmz_core::key_mode::PlayKeyModes::from_import)
@@ -57,9 +67,7 @@ pub fn queued_worker_entry(args: &[String]) -> Option<ExitCode> {
                 &invocation.command,
                 &paths,
                 profile_id,
-                Some(toml::from_str(&request.profile.profile_toml)?),
-                request.profile.result_replay.as_deref(),
-                request.profile.frozen_modes(),
+                Some(&request.profile),
             );
         }
         let _logging = initialize_worker_logging(&paths)?;

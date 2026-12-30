@@ -228,16 +228,14 @@ pub fn print_effective(
     paths: &crate::paths::AppPaths,
     profile_id: Option<&str>,
 ) -> Result<()> {
-    print_effective_with_profile(command, paths, profile_id, None, None, None)
+    print_effective_with_profile(command, paths, profile_id, None)
 }
 
 pub(crate) fn print_effective_with_profile(
     command: &super::Command,
     paths: &crate::paths::AppPaths,
     profile_id: Option<&str>,
-    profile: Option<ProfileConfig>,
-    result_replay: Option<&crate::storage::replay::ReplayFile>,
-    frozen_modes: Option<bmz_core::key_mode::PlayKeyModes>,
+    queued: Option<&crate::video_export::queued::QueuedExportProfile>,
 ) -> Result<()> {
     let (play, window, chart, export) = match command {
         super::Command::Run(o) => (
@@ -260,8 +258,8 @@ pub(crate) fn print_effective_with_profile(
         AppConfig::default()
     };
     let id = profile_id.unwrap_or(&app.active_profile).to_string();
-    let mut profile = match profile {
-        Some(profile) => profile,
+    let mut profile = match queued {
+        Some(snapshot) => toml::from_str(&snapshot.profile_toml)?,
         None => {
             let profile_paths = crate::paths::resolve_profile_paths(paths, &id)?;
             crate::config::load::load_profile_config(&profile_paths.profile_toml)?
@@ -288,7 +286,10 @@ pub(crate) fn print_effective_with_profile(
             0,
             Some(&paths.library_db),
         )?;
-        let modes = if let Some(modes) = frozen_modes {
+        if let Some(snapshot) = queued {
+            snapshot.verify_chart(imported.chart.identity.file_sha256)?;
+        }
+        let modes = if let Some(modes) = queued.and_then(|snapshot| snapshot.frozen_modes()) {
             modes
         } else if matches!(command, super::Command::Export(o) if o.replay_slot.is_some()) {
             crate::video_export::registered_slot_selection(
@@ -314,7 +315,7 @@ pub(crate) fn print_effective_with_profile(
         value["skip_decide"] = options.skip_decide.into();
         value["skip_result"] = options.skip_result.into();
     }
-    if let Some(file) = result_replay {
+    if let Some(file) = queued.and_then(|snapshot| snapshot.result_replay.as_deref()) {
         value["result_replay"] = json!({
             "chart_sha256": file.chart_sha256, "played_at": file.played_at,
             "arrange": file.arrange, "arrange_2p": file.arrange_2p,

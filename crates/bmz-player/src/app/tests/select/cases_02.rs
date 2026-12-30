@@ -18,7 +18,8 @@ fn video_export_snapshot_copies_select_options_without_changing_the_active_profi
         Some(InputKeyMode::K14),
         options,
     );
-    let queued = crate::ui::chart_tools::VideoExportPanel::snapshot(snapshot, None).unwrap();
+    let queued =
+        crate::ui::chart_tools::VideoExportPanel::snapshot(snapshot, [0; 32], None).unwrap();
     let mut snapshot: crate::config::profile_config::ProfileConfig =
         toml::from_str(&queued.profile_toml).unwrap();
     assert_eq!(
@@ -54,7 +55,7 @@ fn queued_replay_keeps_native_hs_fix_when_the_selected_conversion_is_disabled() 
         Some(InputKeyMode::K9),
         options,
     );
-    let queued = VideoExportPanel::snapshot(snapshot, None).unwrap();
+    let queued = VideoExportPanel::snapshot(snapshot, [0; 32], None).unwrap();
     let restored: ProfileConfig = toml::from_str(&queued.profile_toml).unwrap();
     // A native replay disables the selected 9K-rule conversion. Both the
     // original slot and the 9K edit must reach the worker independently.
