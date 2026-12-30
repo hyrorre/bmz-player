@@ -1451,10 +1451,9 @@ fn slot_rule_score_update_only_when_strictly_better() {
     ));
 }
 
-#[test]
-fn comparison_rule_replaces_imported_slot_with_unknown_metrics() {
-    let prev = ReplaySlotRecord {
-        chart_sha256: [0; 32],
+fn imported_slot(chart_sha256: [u8; 32]) -> ReplaySlotRecord {
+    ReplaySlotRecord {
+        chart_sha256,
         slot: 0,
         rule: ReplaySlotRule::ScoreUpdate,
         replay_path: String::new(),
@@ -1470,13 +1469,73 @@ fn comparison_rule_replaces_imported_slot_with_unknown_metrics() {
         source_kind: crate::storage::score_db::ScoreSourceKind::Beatoraja,
         source_path: "source.brd".to_string(),
         source_fingerprint: String::new(),
-    };
+    }
+}
 
+#[test]
+fn comparison_rule_replaces_imported_slot_with_unknown_metrics() {
+    let prev = imported_slot([0; 32]);
     assert!(evaluate_slot_update(
         ReplaySlotRule::ScoreUpdate,
         Some(&prev),
         &CandidateMetrics { ex_score: 1, bp: 1, cb: 1, max_combo: 1, clear_rank: 1 }
     ));
+}
+
+#[test]
+fn local_saves_retire_only_unreferenced_imported_generations() {
+    use crate::storage::replay::replay_slot_file_name;
+
+    for (automatic, deferred) in [(true, false), (false, false), (false, true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let (paths, mut db) = manual_replay_fixture(temp.path());
+        paths.ensure_dirs().unwrap();
+        let result = play_result(false);
+        let mut old = imported_slot(result.chart_sha256);
+        let key = old.score_key();
+        let name = replay_slot_file_name(
+            old.chart_sha256,
+            old.ln_policy,
+            old.double_option,
+            old.rule_mode,
+            old.slot,
+        );
+        old.replay_path = format!("replay/slot-import-0123456789ab-{name}");
+        let file = paths.root_dir.join(&old.replay_path);
+        std::fs::write(&file, b"previous generation").unwrap();
+        db.upsert_replay_slot(&old).unwrap();
+        let mut config =
+            ReplayConfig { auto_save: !deferred, slot_rules: [ReplaySlotRule::Disabled; 4] };
+        config.slot_rules[if automatic { 0 } else { 1 }] = ReplaySlotRule::Always;
+        let mut stored =
+            store_play_result(&mut db, &paths, &config, &result, manual_replay_request(1)).unwrap();
+        if !automatic {
+            assert!(file.exists());
+            if deferred {
+                db.conn()
+                    .execute_batch(
+                        "CREATE TRIGGER fail_slot BEFORE UPDATE ON replay_slots
+                         BEGIN SELECT RAISE(ABORT, 'test slot failure'); END;",
+                    )
+                    .unwrap();
+                assert!(save_manual_slot(&mut db, &paths, &result, &mut stored, 0).is_err());
+                assert_eq!(db.replay_slot(key, 0).unwrap().unwrap(), old);
+                assert_eq!(std::fs::read(&file).unwrap(), b"previous generation");
+                db.conn().execute_batch("DROP TRIGGER fail_slot").unwrap();
+            }
+            save_manual_slot(&mut db, &paths, &result, &mut stored, 0).unwrap().unwrap();
+        }
+        assert_eq!(db.replay_slot(key, 0).unwrap().unwrap().replay_path, stored.replay_path);
+        assert!(paths.root_dir.join(&stored.replay_path).is_file());
+        assert!(!file.exists(), "automatic={automatic}, deferred={deferred}");
+
+        // A replay still used by another slot must survive a manual replacement.
+        std::fs::write(&file, b"shared generation").unwrap();
+        db.upsert_replay_slot(&old).unwrap();
+        db.upsert_replay_slot(&ReplaySlotRecord { slot: 2, ..old }).unwrap();
+        save_manual_slot(&mut db, &paths, &result, &mut stored, 0).unwrap().unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), b"shared generation");
+    }
 }
 
 #[test]

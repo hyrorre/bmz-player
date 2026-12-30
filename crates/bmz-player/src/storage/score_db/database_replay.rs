@@ -34,22 +34,31 @@ fn link_history_replay(
 }
 
 impl ScoreDatabase {
-    pub(in crate::storage) fn save_manual_replay_slot(
+    /// Decide and replace under the same write lock. Return the displaced
+    /// generation only after the new slot and any history link are durable.
+    pub(in crate::storage) fn save_local_replay_slot(
         &mut self,
-        history_id: i64,
+        history_id: Option<i64>,
         record: &ReplaySlotRecord,
-    ) -> Result<()> {
-        let tx = self.conn.transaction()?;
-        link_history_replay(
-            &tx,
-            history_id,
-            &record.chart_sha256,
-            record.played_at,
-            &record.replay_path,
-        )?;
+        should_save: impl FnOnce(Option<&ReplaySlotRecord>) -> bool,
+    ) -> Result<(bool, Option<ReplaySlotRecord>)> {
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let previous = replay_slot_on(&tx, record.score_key(), record.slot)?;
+        if !should_save(previous.as_ref()) {
+            return Ok((false, None));
+        }
+        if let Some(id) = history_id {
+            link_history_replay(
+                &tx,
+                id,
+                &record.chart_sha256,
+                record.played_at,
+                &record.replay_path,
+            )?;
+        }
         upsert_replay_slot_on(&tx, record)?;
         tx.commit()?;
-        Ok(())
+        Ok((true, previous))
     }
 
     pub(in crate::storage) fn save_manual_course_replay_slot(
@@ -178,37 +187,43 @@ impl ScoreDatabase {
     ) -> Result<SlotChanges> {
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut changes = SlotChanges::default();
+        let mut obsolete_slots = Vec::new();
         for (record, obsolete) in slots {
             if let Some(current) = replay_slot_on(&tx, record.score_key(), record.slot)? {
                 if !overwrite_protected && current.source_kind != ScoreSourceKind::Beatoraja {
                     changes.protected.push(current);
                     continue;
                 }
+                changes.replaced += 1;
                 changes.superseded.push(current);
             }
-            for old in obsolete {
-                if tx.execute(
-                    "DELETE FROM replay_slots
+            upsert_replay_slot_on(&tx, record)?;
+            obsolete_slots.extend(obsolete);
+        }
+        // Slots in the batch are distinct. A legacy recording can occupy
+        // another input's destination. Count replacements before retiring
+        // those legacy rows, regardless of the order of the inputs.
+        for old in obsolete_slots {
+            if tx.execute(
+                "DELETE FROM replay_slots
                      WHERE chart_sha256=?1 AND ln_policy=?2 AND double_option=?3 AND rule_mode=?4
                        AND slot=?5 AND replay_path=?6 AND source_kind=?7 AND source_path=?8
                        AND source_fingerprint=?9",
-                    params![
-                        hash_to_hex(&old.chart_sha256),
-                        old.ln_policy.as_str(),
-                        old.double_option.as_str(),
-                        old.rule_mode.as_str(),
-                        old.slot,
-                        old.replay_path,
-                        ScoreSourceKind::Beatoraja.as_str(),
-                        old.source_path,
-                        old.source_fingerprint,
-                    ],
-                )? == 1
-                {
-                    changes.superseded.push(old);
-                }
+                params![
+                    hash_to_hex(&old.chart_sha256),
+                    old.ln_policy.as_str(),
+                    old.double_option.as_str(),
+                    old.rule_mode.as_str(),
+                    old.slot,
+                    old.replay_path,
+                    ScoreSourceKind::Beatoraja.as_str(),
+                    old.source_path,
+                    old.source_fingerprint,
+                ],
+            )? == 1
+            {
+                changes.superseded.push(old);
             }
-            upsert_replay_slot_on(&tx, record)?;
         }
         tx.commit()?;
         Ok(changes)
@@ -217,6 +232,7 @@ impl ScoreDatabase {
 
 #[derive(Default)]
 pub(in crate::storage) struct SlotChanges {
+    pub replaced: usize,
     pub protected: Vec<ReplaySlotRecord>,
     pub superseded: Vec<ReplaySlotRecord>,
 }

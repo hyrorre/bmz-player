@@ -317,48 +317,45 @@ pub fn store_play_result(
         // The finished play's file is immutable. A failed slot update leaves
         // the previous row and its replay intact.
         let candidate = candidate_metrics(result);
-        let key = super::score_db::ScoreKey::with_options(
-            result.chart_sha256,
-            request.ln_policy,
-            request.double_option,
-            rule_mode,
-        );
+        let mut retired = Vec::new();
         for (slot_index, &rule) in replay_config.slot_rules.iter().enumerate() {
+            if rule == ReplaySlotRule::Disabled {
+                continue;
+            }
             let slot = slot_index as u8;
-            let update = (|| -> Result<bool> {
-                let prev = score_db.replay_slot(key, slot)?;
-                if !evaluate_slot_update(rule, prev.as_ref(), &candidate) {
-                    return Ok(false);
+            let record = ReplaySlotRecord {
+                chart_sha256: result.chart_sha256,
+                ln_policy: request.ln_policy,
+                double_option: request.double_option,
+                rule_mode,
+                slot,
+                rule,
+                replay_path: replay_path.clone(),
+                played_at: request.played_at,
+                ex_score: Some(candidate.ex_score),
+                bp: Some(candidate.bp),
+                cb: Some(candidate.cb),
+                max_combo: Some(candidate.max_combo),
+                clear_rank: Some(candidate.clear_rank),
+                source_kind: super::score_db::ScoreSourceKind::Local,
+                source_path: String::new(),
+                source_fingerprint: String::new(),
+            };
+            match score_db.save_local_replay_slot(None, &record, |prev| {
+                evaluate_slot_update(rule, prev, &candidate)
+            }) {
+                Ok((true, previous)) => {
+                    slot_paths[slot_index] = Some(replay_path.clone());
+                    retired.extend(previous);
                 }
-                score_db.upsert_replay_slot(&ReplaySlotRecord {
-                    chart_sha256: result.chart_sha256,
-                    ln_policy: request.ln_policy,
-                    double_option: request.double_option,
-                    rule_mode,
-                    slot,
-                    rule,
-                    replay_path: replay_path.clone(),
-                    played_at: request.played_at,
-                    ex_score: Some(candidate.ex_score),
-                    bp: Some(candidate.bp),
-                    cb: Some(candidate.cb),
-                    max_combo: Some(candidate.max_combo),
-                    clear_rank: Some(candidate.clear_rank),
-                    source_kind: super::score_db::ScoreSourceKind::Local,
-                    source_path: String::new(),
-                    source_fingerprint: String::new(),
-                })?;
-                Ok(true)
-            })();
-            match update {
-                Ok(true) => slot_paths[slot_index] = Some(replay_path.clone()),
-                Ok(false) => {}
+                Ok((false, _)) => {}
                 Err(error) => {
                     replay_save_failed = true;
                     tracing::warn!(slot, %error, "failed to save automatic replay slot");
                 }
             }
         }
+        super::replay_import::retire_imported_slots(score_db, profile_paths, retired);
     }
 
     Ok(StoredPlayResult {
@@ -506,12 +503,10 @@ pub fn save_replay_to_slot(
         source_path: String::new(),
         source_fingerprint: String::new(),
     };
-    if stored.pending_replay.is_some() {
-        score_db.save_manual_replay_slot(stored.score_history_id, &record)?;
-    } else {
-        score_db.upsert_replay_slot(&record)?;
-    }
+    let history_id = stored.pending_replay.as_ref().map(|_| stored.score_history_id);
+    let (_, previous) = score_db.save_local_replay_slot(history_id, &record, |_| true)?;
     files.commit();
+    super::replay_import::retire_imported_slots(score_db, profile_paths, previous);
     *stored = prepared;
     stored.slot_paths[slot as usize] = Some(rel_path.clone());
     Ok(Some(rel_path))
