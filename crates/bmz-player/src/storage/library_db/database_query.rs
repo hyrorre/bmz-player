@@ -163,20 +163,39 @@ impl LibraryDatabase {
 
     /// Returns the chart id linked to a chart file path, trying common path normalizations.
     pub fn chart_id_by_chart_file_path(&self, path: &Path) -> Result<Option<i64>> {
-        for candidate in chart_file_path_candidates(path) {
-            let Some(chart_file_id) = self.chart_file_id_by_path(Path::new(&candidate))? else {
-                continue;
-            };
-            let chart_id = self
-                .conn
-                .query_row(
-                    "SELECT chart_id FROM chart_file_links WHERE chart_file_id = ?1 LIMIT 1",
-                    params![chart_file_id],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()?;
-            if chart_id.is_some() {
-                return Ok(chart_id);
+        self.matching_chart_id(path, &[])
+    }
+
+    pub(crate) fn matching_chart_id(
+        &self,
+        path: &Path,
+        copies: &[ChartListItem],
+    ) -> Result<Option<i64>> {
+        // A scan can store relative paths or "..". Match those spellings
+        // before trying the target of a symlink with its own registration.
+        let aliases = copies
+            .iter()
+            .filter_map(|row| {
+                let path = Path::new(row.source_path.as_deref()?);
+                Some((row.chart_id, chart_file_path_candidates(path, false)))
+            })
+            .collect::<Vec<_>>();
+        for candidate in chart_file_path_candidates(path, true) {
+            if let Some(chart_file_id) = self.chart_file_id_by_path(Path::new(&candidate))?
+                && let Some(id) = self
+                    .conn
+                    .query_row(
+                        "SELECT chart_id FROM chart_file_links WHERE chart_file_id = ?1 LIMIT 1",
+                        params![chart_file_id],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()?
+                && (copies.is_empty() || copies.iter().any(|row| row.chart_id == id))
+            {
+                return Ok(Some(id));
+            }
+            if let Some((id, _)) = aliases.iter().find(|(_, keys)| keys.contains(&candidate)) {
+                return Ok(Some(*id));
             }
         }
         Ok(None)

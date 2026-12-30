@@ -1561,6 +1561,37 @@ fn replay_slot_prefers_the_matching_path_for_identical_chart_files() {
 }
 
 #[test]
+fn replay_slot_matches_relative_and_parent_components_in_registered_paths() {
+    use crate::storage::{import::import_chart_file, library_db::LibraryDatabase};
+    use bmz_gameplay::rule::RuleMode;
+
+    let (fixture, profile, row) = registered_random_slot();
+    let songs = tempfile::tempdir_in(".").unwrap();
+    let relative = Path::new(".").join(songs.path().file_name().unwrap());
+    let mut db = LibraryDatabase::open(&fixture.paths.library_db).unwrap();
+    for (dir, seed) in [("a", 0), ("z", 4096)] {
+        let folder = relative.join(dir);
+        fs::create_dir(&folder).unwrap();
+        let chart = folder.join("chart.bms");
+        fs::copy(&fixture.options.chart, &chart).unwrap();
+        import_chart_file(&mut db, &chart, None, Some(seed), 1).unwrap();
+    }
+    let absolute = fixture.root.join("z");
+    fs::create_dir(&absolute).unwrap();
+    fs::copy(&fixture.options.chart, absolute.join("chart.bms")).unwrap();
+    import_chart_file(&mut db, &absolute.join("../z/chart.bms"), None, Some(4096), 2).unwrap();
+    drop(db);
+    for chart in [relative.join("z/chart.bms"), absolute.join("chart.bms")] {
+        let path = crate::chart_asset::export_chart_path(&chart).unwrap();
+        let selection =
+            prepare::registered_slot_selection(&fixture.paths, &path, row.sha256, &profile)
+                .unwrap()
+                .unwrap();
+        assert_eq!(selection.key.rule_mode, RuleMode::Dx, "{}", chart.display());
+    }
+}
+
+#[test]
 #[cfg(unix)]
 fn replay_slot_resolves_parent_components_without_losing_a_registered_symlink() {
     use crate::storage::{import::import_chart_file, library_db::LibraryDatabase};

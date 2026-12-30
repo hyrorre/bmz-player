@@ -35,7 +35,7 @@ fn without_parent_components(path: &Path) -> Option<PathBuf> {
     Some(resolved)
 }
 
-pub(super) fn chart_file_path_candidates(path: &Path) -> Vec<String> {
+pub(super) fn chart_file_path_candidates(path: &Path, follow_links: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut push = |value: String| {
         if !value.is_empty() && !out.contains(&value) {
@@ -52,8 +52,14 @@ pub(super) fn chart_file_path_candidates(path: &Path) -> Vec<String> {
             }
         };
         let path = locator.container_path();
+        if let Ok(absolute) = std::path::absolute(path) {
+            push(path_key(&with_entry(absolute)));
+        }
         if let Some(alias) = without_parent_components(path) {
             push(path_key(&with_entry(alias)));
+        }
+        if !follow_links {
+            return out;
         }
         // The final file may itself be a link with a different chart extension.
         if let (Some(parent), Some(name)) = (path.parent(), path.file_name())

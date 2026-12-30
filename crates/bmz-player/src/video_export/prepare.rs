@@ -180,7 +180,7 @@ pub(crate) fn registered_slot_selection(
     if charts.is_empty() {
         return Ok(None);
     }
-    let exact = db.chart_id_by_chart_file_path(chart_path)?;
+    let exact = db.matching_chart_id(chart_path, &charts)?;
     let format = bmz_chart::import::chart_source_format(chart_path);
     // The path lookup also tries the canonical symlink target. Its
     // extension may differ from the requested chart's format.
