@@ -200,7 +200,7 @@ async fn import_tables(app_paths: &AppPaths, options: TableImportOptions) -> Res
     let skipped = matched.len().saturating_sub(added.len());
     println!("\nAdded {} table(s) to config.", added.len());
     if skipped > 0 {
-        println!("Skipped {skipped} already configured.");
+        println!("Skipped {skipped} duplicate or already configured row(s).");
     }
 
     migrate_library_db(&app_paths.library_db)?;
