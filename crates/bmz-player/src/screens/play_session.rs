@@ -93,6 +93,21 @@ pub enum SRandomScheme {
     OpenLr2V1,
 }
 
+/// Where the lane placement of a play under the LR2 rule comes from. A runtime value only: it is
+/// not written to replays. Only [`Self::OpenLr2`] placements are sent to an IR.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Lr2PlacementOrigin {
+    /// Not the LR2 rule, or the placement cannot be shown to be OpenLR2's.
+    #[default]
+    Unproven,
+    /// A new play whose lanes are those OpenLR2 draws from the recorded `lr2_seed`.
+    OpenLr2,
+    /// A single-play chart with a 2P option other than NORMAL. OpenLR2 takes draws for it.
+    SingleSecondOption,
+    /// A single-play chart with notes on the 2P lanes, which OpenLR2 arranges and BMZ does not.
+    SingleSecondNotes,
+}
+
 /// Whether a play takes OpenLR2's own S-RANDOM placement under the LR2 rule.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Lr2PlacementMode {
@@ -242,6 +257,10 @@ pub struct PlaySessionOptions {
     pub lr2_seed: Option<u32>,
     /// Reflect the copied layout after resolving the LR2 branch and lane sequence.
     pub mirror_lr2_arrangement: bool,
+    /// The arrangement is a copied one turned over (RIVALCHART MIRROR).
+    pub mirrored_copy: bool,
+    /// The seeds were given (`--seed`), not drawn for this play.
+    pub seed_fixed: bool,
     /// Whether this play takes OpenLR2's S-RANDOM placement by itself (a fresh play) or only
     /// where the recorded scheme asks for it.
     pub lr2_placement: Lr2PlacementMode,
@@ -349,6 +368,8 @@ pub struct AppliedArrange {
     pub h_random_threshold_ms: Option<u32>,
     /// Seed of the LR2 resolver used to import the chart, including its branch semantics.
     pub lr2_seed: Option<u32>,
+    /// Whether the lanes are OpenLR2's for `lr2_seed`.
+    pub lr2_placement: Lr2PlacementOrigin,
     /// BMS `#RANDOM` decisions applied before the arrange modifier.
     pub bms_random_choices: Vec<i32>,
     /// BMS `#SWITCH` decisions applied before the arrange modifier.
@@ -630,6 +651,8 @@ impl Default for PlaySessionOptions {
             bms_random_seed: None,
             lr2_seed: None,
             mirror_lr2_arrangement: false,
+            mirrored_copy: false,
+            seed_fixed: false,
             lr2_placement: Lr2PlacementMode::Recorded,
             bms_random_choices: None,
             bms_switch_choices: None,

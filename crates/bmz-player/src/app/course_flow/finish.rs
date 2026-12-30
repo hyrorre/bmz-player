@@ -60,7 +60,8 @@ impl WinitApp {
         let should_prepare = self.play.active_course.as_ref().is_some_and(|course| {
             let current_chart_matches =
                 course.current_entry().and_then(|entry| entry.chart_id) == Some(chart_id);
-            let failed = finished.result.clear_type == bmz_core::clear::ClearType::Failed;
+            let failed =
+                finished.closed || finished.result.clear_type == bmz_core::clear::ClearType::Failed;
             let next_chart_id = course
                 .definition
                 .entries

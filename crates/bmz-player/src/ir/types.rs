@@ -520,6 +520,7 @@ fn ranking_client_name(kind: &str) -> &str {
         "lr2oraja-ed" => "LR2oraja ED",
         "bmz-oraja" => "BMZ (beatoraja)",
         "bmz-lr2" => "BMZ (LR2oraja)",
+        "bmz-lr2rule" => "BMZ (LR2)",
         other => other,
     }
 }
@@ -533,7 +534,7 @@ impl IrRankingView {
 impl IrRankingRecord {
     pub fn origin_label(&self) -> String {
         let client = match self.client_kind.as_str() {
-            "bmz-oraja" | "bmz-lr2" => "BMZ",
+            "bmz-oraja" | "bmz-lr2" | "bmz-lr2rule" => "BMZ",
             other => ranking_client_name(other),
         };
         let rule = bmz_gameplay::rule::RuleMode::from_str_opt(&self.rule_mode)
@@ -722,6 +723,12 @@ pub struct IrRankingScore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bmz_lr2rule_and_bmz_lr2_have_different_names() {
+        assert_eq!(ranking_client_name("bmz-lr2rule"), "BMZ (LR2)");
+        assert_eq!(ranking_client_name("bmz-lr2"), "BMZ (LR2oraja)");
+    }
 
     #[test]
     fn invalid_ranking_seeds_do_not_hide_the_ghost() {

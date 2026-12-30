@@ -686,7 +686,7 @@ fn apply_runtime_render_config_to_snapshot(
         config.score_key,
         config.practice_mode,
         config.score_save_disabled,
-        session.assist.score_update_enabled(),
+        session.result_assist().score_update_enabled(),
     );
     crate::screens::play_snapshot::refresh_play_skin_visuals(snapshot, session);
 }

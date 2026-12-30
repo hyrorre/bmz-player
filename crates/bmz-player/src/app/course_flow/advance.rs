@@ -151,7 +151,8 @@ impl WinitApp {
             return ResultExitAction::FinishCourse;
         };
         let failed = course.entry_results.last().is_some_and(|entry| {
-            entry.finished.result.clear_type == bmz_core::clear::ClearType::Failed
+            entry.finished.closed
+                || entry.finished.result.clear_type == bmz_core::clear::ClearType::Failed
         });
         let has_next_chart = course.next_stage_start().is_some();
         course_intermediate_exit_action_for_state(failed, has_next_chart)
@@ -220,7 +221,8 @@ impl WinitApp {
         let chart_id = self.play.last_started_chart_id.unwrap_or(0);
         // Beatoraja behavior: if any chart in the course is Failed, the course
         // ends immediately and remaining charts are skipped.
-        let failed = finished.result.clear_type == bmz_core::clear::ClearType::Failed;
+        let failed =
+            finished.closed || finished.result.clear_type == bmz_core::clear::ClearType::Failed;
         course.folder_ir_disabled |= finished.summary.folder_ir_disabled;
         course.entry_results.push(CourseEntryResult { chart_id, finished });
         course.current_index += 1;

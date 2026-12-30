@@ -637,7 +637,11 @@ mod tests {
                 RankingSession::record_login(
                     &url.parse().unwrap(),
                     123,
-                    crate::ir::bms_ir::BmsIrCapabilities { ranking_all_rules, old_ir_ghost },
+                    crate::ir::bms_ir::BmsIrCapabilities {
+                        ranking_all_rules,
+                        old_ir_ghost,
+                        ..Default::default()
+                    },
                 );
                 let session = RankingSession::current(url, "123").unwrap();
                 for ghost_available in [None, Some(false), Some(true)] {
