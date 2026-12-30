@@ -717,7 +717,7 @@ fn finish_replay_fixture(
     finish_mode: FinishResultMode,
 ) -> FinishedPlaySession {
     app.boot.profile_config.replay.auto_save = false;
-    finish_with_replay_config(app, path, played_at, finish_mode)
+    finish_with_replay_config(app, path, played_at, finish_mode, Default::default())
 }
 
 fn finish_with_replay_config(
@@ -725,6 +725,7 @@ fn finish_with_replay_config(
     path: &std::path::Path,
     played_at: i64,
     finish_mode: FinishResultMode,
+    assist: bmz_gameplay::session::AssistLevel,
 ) -> FinishedPlaySession {
     use crate::screens::play_finish::{
         FinishSessionResultRequest, finish_session_result, fixture_finished_session,
@@ -732,6 +733,7 @@ fn finish_with_replay_config(
     use bmz_core::input::{InputDeviceKind, InputEvent, InputKind, InputSource};
 
     let mut session = fixture_finished_session();
+    session.assist.level = assist;
     session.chart = Arc::new(bmz_chart::import::import_chart(path, Some(1), false).unwrap().chart);
     session.replay_recorder.record(InputEvent {
         lane: Lane::Key1,
@@ -917,8 +919,15 @@ fn course_reimport_during_play_cannot_replace_the_shorter_course_replay() {
         enter_result(&mut app, chart_id);
         app.boot.profile_config.replay.auto_save = true;
         app.boot.profile_config.replay.slot_rules = [ReplaySlotRule::Always; 4];
-        let [first, second, last] = [100, 200, 300]
-            .map(|at| finish_with_replay_config(&mut app, path, at, FinishResultMode::CourseStage));
+        let [first, second, last] = [100, 200, 300].map(|at| {
+            finish_with_replay_config(
+                &mut app,
+                path,
+                at,
+                FinishResultMode::CourseStage,
+                Default::default(),
+            )
+        });
         let sha = first.result.chart_sha256;
         let short = course_definition(chart_id, sha);
         let id = app.boot.library_db.upsert_course("test", &short, 0, 1).unwrap();
@@ -993,6 +1002,7 @@ fn course_reimport_during_play_cannot_replace_the_shorter_course_replay() {
 fn course_result_reports_an_automatic_replay_failure_only_on_the_final_screen() {
     use crate::app::tests::{course_sources::course_definition, course_transitions::active_course};
     use crate::config::profile_config::ReplaySlotRule;
+    use bmz_gameplay::session::AssistLevel;
 
     with_result_app(|mut app, chart_id, path| {
         let text = Localizer::new(app.boot.profile_config.ui.locale());
@@ -1004,6 +1014,7 @@ fn course_result_reports_an_automatic_replay_failure_only_on_the_final_screen() 
             "missing file",
             "missing history",
             "write failure",
+            "write failure before assist",
         ]
         .into_iter()
         .enumerate()
@@ -1017,17 +1028,33 @@ fn course_result_reports_an_automatic_replay_failure_only_on_the_final_screen() 
             };
             app.boot.profile_config.replay.slot_rules = [rule; 4];
             let base = (i as i64 + 1) * 100;
-            let first =
-                finish_with_replay_config(&mut app, path, base, FinishResultMode::CourseStage);
             let dir = app.boot.profile_paths.replay_dir.clone();
-            if case == "write failure" {
-                app.boot.profile_paths.replay_dir = dir.join("not-a-directory");
-                std::fs::write(&app.boot.profile_paths.replay_dir, b"blocked").unwrap();
+            let mixed = case == "write failure before assist";
+            let blocked = dir.join("not-a-directory");
+            if case.starts_with("write failure") {
+                std::fs::write(&blocked, b"blocked").unwrap();
             }
-            let last =
-                finish_with_replay_config(&mut app, path, base + 1, FinishResultMode::CourseStage);
+            if mixed {
+                app.boot.profile_paths.replay_dir = blocked.clone();
+            }
+            let first = finish_with_replay_config(
+                &mut app,
+                path,
+                base,
+                FinishResultMode::CourseStage,
+                AssistLevel::None,
+            );
+            app.boot.profile_paths.replay_dir =
+                if case == "write failure" { blocked } else { dir.clone() };
+            let last = finish_with_replay_config(
+                &mut app,
+                path,
+                base + 1,
+                FinishResultMode::CourseStage,
+                if mixed { AssistLevel::LightAssist } else { AssistLevel::None },
+            );
             app.boot.profile_paths.replay_dir = dir;
-            assert!(!first.stored.replay_save_failed);
+            assert_eq!(first.stored.replay_save_failed, mixed);
             assert_eq!(last.stored.replay_save_failed, case == "write failure");
             if case == "missing file" {
                 std::fs::remove_file(
@@ -1061,7 +1088,7 @@ fn course_result_reports_an_automatic_replay_failure_only_on_the_final_screen() 
             assert!(result.course_score_id.is_some());
             assert_eq!(result.saved_replay_slots, [case == "intact"; 4], "{case}");
             let toast = app.smoke.left_overlay_toast.take().map(|t| t.message);
-            let failed = case.starts_with("missing") || case == "write failure";
+            let failed = case.starts_with("missing") || case.starts_with("write failure");
             assert_eq!(toast, failed.then(|| message.clone()), "{case}");
             app.result.finished_course = None;
             assert!(app.result.prepared_course_finish.is_none());

@@ -241,8 +241,12 @@ impl WinitApp {
             .map(|entry| entry.finished.arrange.to_persistent_str().to_string())
             .unwrap_or_else(|| "Normal".to_string());
 
+        // A later assisted stage can make the course ineligible for slot updates
+        // even though an earlier stage already failed to save its replay.
+        let stage_save_failed =
+            course.entry_results.iter().any(|entry| entry.finished.stored.replay_save_failed);
         let mut course_result = course.into_result();
-        let mut replay_save_failed = false;
+        let mut course_save_failed = false;
         course_result.folder_ir_disabled = folder_ir_disabled;
         tracing::info!(
             title = %course_result.title,
@@ -372,7 +376,7 @@ impl WinitApp {
                                     false
                                 });
                         if auto_save && !replay_complete {
-                            replay_save_failed = true;
+                            course_save_failed = true;
                             tracing::warn!(
                                 course_id,
                                 course_score_id,
@@ -380,7 +384,7 @@ impl WinitApp {
                             );
                         }
                         if replay_complete {
-                            (course_result.saved_replay_slots, replay_save_failed) = self
+                            (course_result.saved_replay_slots, course_save_failed) = self
                                 .update_course_replay_slots(
                                     &insert,
                                     course_score_id,
@@ -442,7 +446,7 @@ impl WinitApp {
         PreparedCourseFinish {
             course_id,
             course_result,
-            replay_save_failed,
+            replay_save_failed: stage_save_failed || course_save_failed,
             course_hash: course_identity.as_ref().map(|identity| identity.course_hash.clone()),
             rian_course_hash_v1: course_identity
                 .as_ref()

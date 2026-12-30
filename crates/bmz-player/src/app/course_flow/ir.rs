@@ -30,6 +30,8 @@ pub(super) fn course_still_released(
         && current.definition.key == started.definition.key
         && current.definition.title == started.definition.title
         && current.definition.kind == started.definition.kind
+        // The course hash excludes trophies, but the payload includes earned names.
+        && current.definition.trophies == started.definition.trophies
         && crate::ir::course_payload::course_identity_from_stored(library, &current)
             .is_some_and(|found| found.course_hash == identity.course_hash)
 }

@@ -27,14 +27,19 @@ pub(super) fn course_definition(chart_id: i64, sha256: [u8; 32]) -> CourseDefini
 fn ir_submission_requires_the_same_released_course_after_reimport() {
     use crate::app::course_flow_ir::course_still_released;
     use crate::ir::course_payload::course_identity_from_stored;
-    use bmz_core::course::CourseJudgeConstraint;
+    use bmz_core::course::{CourseJudgeConstraint, CourseTrophy};
 
     let data = ProfileTestDir::new();
     let (mut boot, path, _) = super::boot_chart::registered_charts(&data);
     let db = &mut boot.library_db;
     let chart = db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
     let sha = db.chart_sha256_by_chart_id(chart).unwrap().unwrap();
-    let definition = course_definition(chart, sha);
+    let mut definition = course_definition(chart, sha);
+    definition.trophies.push(CourseTrophy {
+        name: "gold".into(),
+        max_miss_rate: 1.0,
+        min_score_rate: 90.0,
+    });
     let id = db.upsert_course("test", &definition, 0, 1).unwrap();
     let started = db.course_by_id(id).unwrap().unwrap();
     let identity = course_identity_from_stored(db, &started).unwrap();
@@ -49,7 +54,11 @@ fn ir_submission_requires_the_same_released_course_after_reimport() {
     let mut replaced = definition.clone();
     replaced.entries[1].sha256 = Some(hash_to_hex(&[42; 32]));
     replaced.entries[1].chart_id = None;
-    for edit in [shorter, changed, replaced, private] {
+    let mut renamed = definition.clone();
+    renamed.trophies[0].name = "platinum".into();
+    let mut stricter = definition.clone();
+    stricter.trophies[0].min_score_rate = 95.0;
+    for edit in [shorter, changed, replaced, renamed, stricter, private] {
         assert_eq!(db.upsert_course("test", &edit, 0, 2).unwrap(), id);
         assert!(!course_still_released(db, &started, &identity), "{edit:?}");
     }
