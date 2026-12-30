@@ -1,7 +1,8 @@
 use super::*;
 use crate::config::profile_config::{
-    LANE_COVER_HOLD_DELAY_MS_MAX, LANE_COVER_HOLD_STEP_MAX, LANE_COVER_HOLD_STEP_MIN,
-    LANE_COVER_STEP_MAX, LANE_COVER_STEP_MIN, LANE_COVER_WHEEL_STEP_MAX, LANE_COVER_WHEEL_STEP_MIN,
+    AutoAdjustTarget, LANE_COVER_HOLD_DELAY_MS_MAX, LANE_COVER_HOLD_STEP_MAX,
+    LANE_COVER_HOLD_STEP_MIN, LANE_COVER_STEP_MAX, LANE_COVER_STEP_MIN, LANE_COVER_WHEEL_STEP_MAX,
+    LANE_COVER_WHEEL_STEP_MIN,
 };
 use bmz_core::key_mode::PlayKeyModes;
 
@@ -134,7 +135,7 @@ fn mode_editor(
             });
         });
         mode_section_heading(ui, tr!(text, "profile-judge-title"));
-        judge_settings(ui, profile, text);
+        judge_settings(ui, mode, profile, text);
         mode_section_heading(ui, tr!(text, "profile-display-title"));
         ui.add_enabled_ui(unrestricted, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -161,7 +162,10 @@ fn mode_editor(
     profile.activate_chart_modes(source, input);
 }
 
-fn judge_settings(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer) {
+fn judge_settings(ui: &mut egui::Ui, mode: KeyMode, profile: &mut ProfileConfig, text: Localizer) {
+    if profile.cli_play.is_none() {
+        offset_check_button(ui, mode, SettingsPage::Play, text);
+    }
     ui.horizontal_wrapped(|ui| {
         let label = tr!(text, "profile-judge-input-offset");
         offset_ms_slider(ui, &mut profile.judge.input_offset_us, &label);
@@ -177,6 +181,22 @@ fn judge_settings(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localize
             &mut profile.judge.visual_offset_auto_adjust,
             tr!(text, "profile-judge-auto-adjust"),
         );
+    });
+    ui.horizontal_wrapped(|ui| {
+        let label = tr!(text, "profile-judge-auto-adjust-target");
+        let target = &mut profile.judge.auto_adjust_target;
+        egui::ComboBox::new("profile_auto_adjust_target", &label)
+            .selected_text(match target {
+                AutoAdjustTarget::Visual => tr!(text, "profile-judge-visual-offset"),
+                AutoAdjustTarget::Input => tr!(text, "profile-judge-input-offset"),
+            })
+            .show_ui(ui, |ui| {
+                let visual = tr!(text, "profile-judge-visual-offset");
+                ui.selectable_value(target, AutoAdjustTarget::Visual, visual);
+                let input = tr!(text, "profile-judge-input-offset");
+                ui.selectable_value(target, AutoAdjustTarget::Input, input);
+            });
+        setting_help(ui, text, &label, "profile-judge-auto-adjust-target-help");
     });
     ui.horizontal_wrapped(|ui| {
         let label = tr!(text, "profile-fast-slow-mode");
@@ -578,7 +598,7 @@ mod tests {
         click(&mut profile, "14K");
         click(&mut profile, &text.text("profile-judge-title"));
         click(&mut profile, &text.text("profile-play-rule"));
-        click(&mut profile, &tr!(text, "profile-mode-confirm", "count" => "6"));
+        click(&mut profile, &tr!(text, "profile-mode-confirm", "count" => "7"));
         assert!(!PlayModeTab::copying(&ctx));
         frame(&mut profile, vec![]);
         assert_eq!(editing(), KeyMode::K5);

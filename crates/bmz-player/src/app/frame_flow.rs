@@ -243,6 +243,7 @@ impl WinitApp {
             egui.set_profile_change_available(profile_change_available);
             egui.set_profile_switch_locked(self.arena.session.is_some());
         }
+        self.sync_offset_check();
         let Some(window) = self.window.clone() else {
             return;
         };
@@ -1432,6 +1433,7 @@ impl WinitApp {
             return;
         }
         let restored_select = self.restore_select_viewer_state();
+        self.discard_offset_check_files();
         self.save_configs_after_play(if restored_select { None } else { hispeed }, reason);
         self.jobs.config_saver.flush();
         self.integrations.exit_configs_saved = true;

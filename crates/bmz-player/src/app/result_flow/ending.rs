@@ -53,6 +53,11 @@ impl WinitApp {
     }
 
     pub(super) fn finish_play_ending(&mut self) {
+        // The sync check never reaches a result, whatever started the ending.
+        if self.offset_check_playing() {
+            self.finish_viewer_exit("audio offset check closed");
+            return;
+        }
         self.poll_pending_finished_play();
         if self
             .play

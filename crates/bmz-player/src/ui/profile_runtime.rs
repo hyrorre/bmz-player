@@ -19,6 +19,7 @@ impl EguiLayer {
         self.profile_manager.error.clear();
         self.profile_manager.message.clear();
         self.cancel_key_config_listening();
+        self.offset_check.close();
     }
 
     pub(crate) fn reset_for_profile(&mut self, profile: &ProfileConfig) {
@@ -26,6 +27,7 @@ impl EguiLayer {
         self.ir_device_key = IrDeviceKeyUiState::default();
         self.ir_manual.reset();
         self.key_config = EguiKeyConfigUiState::default();
+        self.offset_check.close();
         self.skin_ui_path_cache = SkinUiPathCache::default();
         self.profile_manager.selected_id = profile.id.clone();
         self.profile_manager.copy_source_id = profile.id.clone();

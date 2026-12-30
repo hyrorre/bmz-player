@@ -2462,6 +2462,8 @@ pub(crate) fn session() -> GameSession {
         offsets: PlayOffsets { input_offset_us: 0, visual_offset_us: 0 },
         input_offset_auto_adjust_enabled: false,
         input_offset_auto_adjust: None,
+        input_offset_auto_adjust_target: Default::default(),
+        pending_input_offset_delta_us: 0,
         audio_mix: PlayAudioMix {
             master_volume: 1.0,
             chart_normalization_gain: 1.0,

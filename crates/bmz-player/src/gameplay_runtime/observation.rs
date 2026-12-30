@@ -19,6 +19,7 @@ pub struct PlaySessionObservation {
     pub offsets: PlayOffsets,
     pub input_offset_auto_adjust_enabled: bool,
     pub input_offset_auto_adjust: Option<InputOffsetAutoAdjustState>,
+    pub input_offset_auto_adjust_target: OffsetAutoAdjustTarget,
     pub audio_mix: PlayAudioMix,
     pub hispeed: f32,
     /// skin表示とprofile保存に使うHS値。Classic + HS-FIXではBPM150基準。
@@ -69,6 +70,7 @@ impl PlaySessionObservation {
             offsets: session.offsets,
             input_offset_auto_adjust_enabled: session.input_offset_auto_adjust_enabled,
             input_offset_auto_adjust: session.input_offset_auto_adjust,
+            input_offset_auto_adjust_target: session.input_offset_auto_adjust_target,
             audio_mix: session.audio_mix,
             hispeed: session.hispeed,
             display_hispeed: crate::screens::play_snapshot::display_hispeed_for_session(session),

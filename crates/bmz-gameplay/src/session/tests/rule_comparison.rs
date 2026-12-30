@@ -37,7 +37,7 @@ fn normal_gauge(rule: RuleMode, notes: u32) -> GaugeState {
     )
 }
 
-fn manual(chart: Arc<PlayableChart>, rule: RuleMode) -> GameSession {
+pub(super) fn manual(chart: Arc<PlayableChart>, rule: RuleMode) -> GameSession {
     let mut session = session_with_autoplay_chart(chart);
     session.autoplay = None;
     session.rule_mode = rule;
@@ -50,7 +50,7 @@ fn manual(chart: Arc<PlayableChart>, rule: RuleMode) -> GameSession {
     session
 }
 
-fn compare(primary: &mut GameSession, rule: RuleMode) {
+pub(super) fn compare(primary: &mut GameSession, rule: RuleMode) {
     let mut other = manual(primary.chart.clone(), rule);
     other.replay_player = primary.replay_player.as_ref().map(|_| ReplayPlayer::default());
     primary.comparisons.push(RuleComparison::new(other));

@@ -342,6 +342,8 @@ impl WinitApp {
             viewer_mode: options.viewer_play,
             viewer_resident: options.viewer_resident,
             select_viewer: None,
+            offset_check_play: None,
+            offset_check_leftover: None,
             chart_drop_since_redraw: false,
             viewer_waiting: false,
             viewer_seeks: Default::default(),

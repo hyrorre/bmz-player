@@ -1098,6 +1098,9 @@ pub struct JudgeConfig {
     pub visual_offset_us: i64,
     #[serde(default)]
     pub visual_offset_auto_adjust: bool,
+    /// Which offset automatic timing adjustment moves.
+    #[serde(default)]
+    pub auto_adjust_target: AutoAdjustTarget,
     pub judge_algorithm: JudgeAlgorithmConfig,
     /// PGREATのFAST/SLOWを表示する最小誤差(ms)。0なら早い・遅い打鍵をすべて表示。
     #[serde(default)]
@@ -1105,6 +1108,15 @@ pub struct JudgeConfig {
     /// FAST/SLOW を表示する判定範囲。PGREAT を除外するなど。
     #[serde(default)]
     pub fast_slow_display_scope: FastSlowDisplayScope,
+}
+
+/// 自動判定調整で動かすオフセット。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub enum AutoAdjustTarget {
+    #[default]
+    Visual,
+    Input,
 }
 
 /// FAST/SLOW 表示モード。
@@ -1267,6 +1279,8 @@ pub struct ModeAdjustments {
 pub struct ModeJudgeConfig {
     pub input_offset_us: i64,
     pub visual_offset_auto_adjust: bool,
+    #[serde(default)]
+    pub auto_adjust_target: AutoAdjustTarget,
     pub fast_slow_display_scope: FastSlowDisplayScope,
     pub fast_slow_display_threshold_ms: u32,
 }
@@ -1276,6 +1290,7 @@ impl From<&JudgeConfig> for ModeJudgeConfig {
         Self {
             input_offset_us: judge.input_offset_us,
             visual_offset_auto_adjust: judge.visual_offset_auto_adjust,
+            auto_adjust_target: judge.auto_adjust_target,
             fast_slow_display_scope: judge.fast_slow_display_scope,
             fast_slow_display_threshold_ms: judge.fast_slow_display_threshold_ms,
         }

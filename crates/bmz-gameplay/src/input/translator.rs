@@ -57,6 +57,39 @@ pub trait InputTranslator: Send {
     fn reset(&mut self) {}
 }
 
+/// Drops the events of some controls before `inner` sees them.
+pub(crate) struct IgnoringTranslator {
+    pub inner: Box<dyn InputTranslator>,
+    pub ignored: Vec<PhysicalControl>,
+}
+
+impl InputTranslator for IgnoringTranslator {
+    fn translate(
+        &mut self,
+        event: DeviceInputEvent,
+        ctx: &InputTimingContext<'_>,
+    ) -> Option<InputEvent> {
+        (!self.ignored.contains(&event.control)).then(|| self.inner.translate(event, ctx)).flatten()
+    }
+
+    fn order_events(&self, events: &mut [DeviceInputEvent]) {
+        self.inner.order_events(events);
+    }
+
+    fn translate_with_origin(
+        &mut self,
+        mut events: Vec<DeviceInputEvent>,
+        ctx: &InputTimingContext<'_>,
+    ) -> Vec<(InputEvent, bool)> {
+        events.retain(|event| !self.ignored.contains(&event.control));
+        self.inner.translate_with_origin(events, ctx)
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DefaultInputTranslator {
     pub binding: LaneBinding,

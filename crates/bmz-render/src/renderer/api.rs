@@ -853,6 +853,22 @@ impl Renderer {
         ))
     }
 
+    /// The x range of the play lanes, 0..1 of the whole surface.
+    pub fn play_lane_extent(
+        &self,
+        snapshot: &crate::snapshot::RenderSnapshot,
+    ) -> Option<(f32, f32)> {
+        let (x0, x1) = crate::plan::play_lane_x_extent(snapshot, &self.play_skin_context)?;
+        let Some(surface) = self.gpu.as_ref().map(WgpuRenderer::surface_size) else {
+            return Some((x0, x1));
+        };
+        let viewport = CanvasViewport::from_policy(surface, self.play_skin_canvas_render_policy());
+        Some((
+            viewport.rect.x + x0 * viewport.rect.width,
+            viewport.rect.x + x1 * viewport.rect.width,
+        ))
+    }
+
     pub fn set_play_skin_user_selected_options(&mut self, enabled_options: Vec<i32>) -> bool {
         self.play_skin_context.set_user_selected_options(enabled_options)
     }

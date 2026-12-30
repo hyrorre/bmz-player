@@ -669,6 +669,7 @@ use play_helper_skin::*;
 use result::*;
 use select::*;
 
+pub use play::play_lane_x_extent;
 pub use result::result_skin_draw_state;
 pub use result::result_skin_draw_state_for_document;
 pub use select::{skin_difficulty_code, skin_level_number};

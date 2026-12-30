@@ -38,6 +38,10 @@ pub(in crate::ui::profile_panel) fn build_profile_volume_section(
         .scope(tr!(text, "settings-scope-profile"))
         .id_salt("profile_volume")
         .show(ui, |ui| {
+            if profile.cli_play.is_none() {
+                let mode = profile.active_source_mode.raw();
+                offset_check_button(ui, mode, SettingsPage::Audio, text);
+            }
             ui.checkbox(
                 &mut profile.audio_mix.normalize_chart_volume,
                 tr!(text, "profile-volume-normalize"),

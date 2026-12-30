@@ -1567,3 +1567,29 @@ fn hispeed_change_ratio_profile_round_trips() {
     assert_eq!(normalize_hispeed_change_ratio(100.0), HISPEED_CHANGE_RATIO_MAX);
     assert_eq!(normalize_hispeed_change_ratio(f32::INFINITY), 0.25);
 }
+
+#[test]
+fn auto_adjust_target_defaults_and_round_trips_per_mode() {
+    use bmz_core::key_mode::InputKeyMode;
+
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.normalize_play_mode_configs();
+    let encoded = toml::to_string(&profile).unwrap();
+    let without: String = encoded
+        .lines()
+        .filter(|line| !line.starts_with("auto_adjust_target ="))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_ne!(without.len(), encoded.trim_end().len());
+    let old: ProfileConfig = toml::from_str(&without).unwrap();
+    assert_eq!(old.judge.auto_adjust_target, AutoAdjustTarget::Visual);
+
+    profile.activate_play_mode(InputKeyMode::K14);
+    profile.judge.auto_adjust_target = AutoAdjustTarget::Input;
+    profile.activate_play_mode(InputKeyMode::K7);
+    assert_eq!(profile.judge.auto_adjust_target, AutoAdjustTarget::Visual);
+
+    let mut restored: ProfileConfig = toml::from_str(&toml::to_string(&profile).unwrap()).unwrap();
+    restored.activate_play_mode(InputKeyMode::K14);
+    assert_eq!(restored.judge.auto_adjust_target, AutoAdjustTarget::Input);
+}

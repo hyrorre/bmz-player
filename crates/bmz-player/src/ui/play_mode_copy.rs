@@ -36,6 +36,7 @@ const GROUPS: &[(&str, &[Item])] = &[
             item!("profile-judge-input-offset", judge.input_offset_us),
             item!("profile-judge-visual-offset", judge.visual_offset_us),
             item!("profile-judge-auto-adjust", judge.visual_offset_auto_adjust),
+            item!("profile-judge-auto-adjust-target", judge.auto_adjust_target),
             item!("profile-fast-slow-mode", judge.fast_slow_display_scope),
             item!("profile-fast-slow-threshold", judge.fast_slow_display_threshold_ms),
         ],
@@ -230,7 +231,7 @@ impl ModeCopy {
     }
 }
 
-fn select_group<T: Eq + std::hash::Hash>(
+pub(super) fn select_group<T: Eq + std::hash::Hash>(
     ui: &mut egui::Ui,
     label: impl Into<egui::WidgetText>,
     selected: &mut HashSet<T>,
@@ -318,6 +319,22 @@ mod tests {
         assert_eq!(p.judge.input_offset_us, -12_000);
         p.activate_play_mode(InputKeyMode::K7);
         assert_eq!(p.lane.sudden, 550);
+    }
+
+    #[test]
+    fn the_adjusted_value_can_be_copied() {
+        use crate::config::profile_config::AutoAdjustTarget;
+
+        let mut p = ProfileConfig::new_default("test", "Test", 1);
+        p.normalize_play_mode_configs();
+        p.judge.auto_adjust_target = AutoAdjustTarget::Input;
+        p.sync_active_play_mode();
+        let mut copy = ModeCopy::new(KeyMode::K7);
+        copy.targets = HashSet::from([KeyMode::K14]);
+        copy.fields = HashSet::from(["profile-judge-auto-adjust-target"]);
+        copy.apply(&mut p);
+        p.activate_play_mode(InputKeyMode::K14);
+        assert_eq!(p.judge.auto_adjust_target, AutoAdjustTarget::Input);
     }
 
     #[test]

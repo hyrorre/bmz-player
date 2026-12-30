@@ -112,11 +112,12 @@ impl WinitApp {
     }
 
     pub(super) fn sync_profile_visual_offset_from_active_play(&mut self) {
-        let Some((key_mode, visual_offset_us, auto_adjust_active)) =
+        let Some((key_mode, offsets, target, auto_adjust_active)) =
             self.play.active_play.as_ref().map(|active| {
                 (
                     active.running.session.key_modes().input(),
-                    active.running.session.offsets.visual_offset_us,
+                    active.running.session.offsets,
+                    active.running.session.input_offset_auto_adjust_target,
                     active.running.session.input_offset_auto_adjust.is_some(),
                 )
             })
@@ -124,9 +125,10 @@ impl WinitApp {
             return;
         };
         self.boot.profile_config.activate_input_mode(key_mode);
-        sync_active_play_visual_offset_to_profile(
+        sync_active_play_offsets_to_profile(
             &mut self.boot.profile_config,
-            visual_offset_us,
+            offsets,
+            target,
             auto_adjust_active,
         );
         self.boot.profile_config.sync_active_play_mode();

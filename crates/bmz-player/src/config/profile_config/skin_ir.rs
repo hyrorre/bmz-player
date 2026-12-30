@@ -961,6 +961,7 @@ impl ProfileConfig {
                 input_offset_us: 0,
                 visual_offset_us: 0,
                 visual_offset_auto_adjust: false,
+                auto_adjust_target: AutoAdjustTarget::Visual,
                 judge_algorithm: JudgeAlgorithmConfig::Combo,
                 fast_slow_display_threshold_ms: 0,
                 fast_slow_display_scope: FastSlowDisplayScope::Auto,

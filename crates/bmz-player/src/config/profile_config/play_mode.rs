@@ -200,6 +200,26 @@ impl ProfileConfig {
         }
     }
 
+    /// Edits each target's settings through the editable mirror, then restores
+    /// the mirror of the chart modes that were active.
+    pub(crate) fn edit_mode_settings(
+        &mut self,
+        targets: impl IntoIterator<Item = KeyMode>,
+        mut edit: impl FnMut(KeyMode, &mut Self),
+    ) {
+        if self.cli_play.is_some() {
+            return;
+        }
+        let source = self.active_source_mode;
+        let input = self.active_play_mode;
+        for mode in targets {
+            self.activate_play_mode(bmz_core::key_mode::PlayKeyModes::from_import(mode).input());
+            edit(mode, self);
+        }
+        self.sync_active_play_mode();
+        self.activate_chart_modes(source, input);
+    }
+
     /// Copy from a stable snapshot even if the live chart uses different source and input slots.
     pub(crate) fn copy_mode_settings(
         &mut self,
@@ -210,20 +230,11 @@ impl ProfileConfig {
         if self.cli_play.is_some() {
             return;
         }
-        let source = self.active_source_mode;
-        let input = self.active_play_mode;
         let mut template = self.clone();
         template.activate_play_mode(bmz_core::key_mode::PlayKeyModes::from_import(from).input());
-        for mode in targets {
-            if mode != from {
-                self.activate_play_mode(
-                    bmz_core::key_mode::PlayKeyModes::from_import(mode).input(),
-                );
-                apply(&template, self);
-            }
-        }
-        self.sync_active_play_mode();
-        self.activate_chart_modes(source, input);
+        self.edit_mode_settings(targets.into_iter().filter(|&mode| mode != from), |_, profile| {
+            apply(&template, profile)
+        });
     }
 
     /// Copies the editable legacy-compatible fields into the persistent map.
@@ -332,6 +343,7 @@ impl ProfileConfig {
         if let Some(judge) = config.judge {
             self.judge.input_offset_us = judge.input_offset_us;
             self.judge.visual_offset_auto_adjust = judge.visual_offset_auto_adjust;
+            self.judge.auto_adjust_target = judge.auto_adjust_target;
             self.judge.fast_slow_display_scope = judge.fast_slow_display_scope;
             self.judge.fast_slow_display_threshold_ms = judge.fast_slow_display_threshold_ms;
         }
@@ -425,6 +437,27 @@ impl ProfileConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_mode_settings_changes_only_targets_and_restores_the_mirror() {
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        profile.normalize_play_mode_configs();
+        profile.activate_chart_modes(SourceKeyMode::K7, InputKeyMode::K14);
+        profile.judge.input_offset_us = 1_000;
+        profile.edit_mode_settings([KeyMode::K5, KeyMode::K9], |_, profile| {
+            profile.judge.input_offset_us = -9_000;
+        });
+        assert_eq!(profile.active_source_mode, SourceKeyMode::K7);
+        assert_eq!(profile.active_play_mode, InputKeyMode::K14);
+        assert_eq!(profile.judge.input_offset_us, 1_000);
+        let offset = |mode| profile.play_mode_config(mode).judge.unwrap().input_offset_us;
+        assert_eq!(offset(InputKeyMode::K5), -9_000);
+        assert_eq!(offset(InputKeyMode::K9), -9_000);
+        assert_eq!(offset(InputKeyMode::K7), 0);
+
+        profile.cli_play = Some(Default::default());
+        profile.edit_mode_settings([KeyMode::K7], |_, _| panic!("CLI overrides are not edited"));
+    }
 
     #[test]
     fn manual_rules_migrate_missing_slots_and_keep_explicit_empty_selections() {

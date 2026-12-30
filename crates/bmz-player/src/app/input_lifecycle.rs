@@ -133,6 +133,7 @@ impl WinitApp {
         // backend 境界をまたいで押下状態を持ち越さない。設定パネルはプレイ中に
         // 編集できないため、ここでは focus loss と同じリセットで安全に揃えられる。
         self.cancel_key_config_edit();
+        self.abort_offset_check();
         if let Some(ui) = &mut self.ui.egui {
             ui.cancel_key_config_listening();
             #[cfg(windows)]

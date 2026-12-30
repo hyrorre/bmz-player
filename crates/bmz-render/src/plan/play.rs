@@ -70,6 +70,41 @@ fn play_judge_region_count(snapshot: &RenderSnapshot, skin: &SkinContext) -> usi
     }
 }
 
+/// The playfield of the built-in layout, used without a skin.
+const DEFAULT_BOARD: Rect = Rect { x: 0.18, y: 0.05, width: 0.64, height: 0.9 };
+
+/// The x range of the lanes of this play (scratch included), 0..1 of the skin
+/// canvas, or of the screen without a skin. `None` if the skin gives no lanes.
+pub fn play_lane_x_extent(snapshot: &RenderSnapshot, skin: &SkinContext) -> Option<(f32, f32)> {
+    let key_mode = snapshot.layout_key_mode();
+    if skin.document().is_none() {
+        return Some((DEFAULT_BOARD.x, DEFAULT_BOARD.x + DEFAULT_BOARD.width));
+    }
+    let state = build_play_skin_state(snapshot, skin, play_elapsed_ms(snapshot));
+    let notes = skin.prepare_note_layout(key_mode, &state);
+    let mut extent: Option<(f32, f32)> = None;
+    for &lane in key_mode.active_lanes() {
+        let height = notes.note_height(lane).unwrap_or(NOTE_HEIGHT);
+        let Some(rect) = notes.note_rect(lane, 0.0, height) else {
+            continue;
+        };
+        let item = skin.apply_play_skin_global_offset_to_item(
+            SkinRenderItem::Rect {
+                rect,
+                color: Color::rgb(0.0, 0.0, 0.0),
+                blend: BlendMode::Normal,
+            },
+            &state,
+        );
+        let SkinRenderItem::Rect { rect, .. } = item else {
+            continue;
+        };
+        let (x0, x1) = (rect.x, rect.x + rect.width);
+        extent = Some(extent.map_or((x0, x1), |(a, b)| (a.min(x0), b.max(x1))));
+    }
+    extent
+}
+
 pub(super) fn plan_play(
     snapshot: &RenderSnapshot,
     skin: &SkinContext,
@@ -85,7 +120,7 @@ pub(super) fn plan_play(
     let key_mode = snapshot.layout_key_mode();
     let active_lanes = key_mode.active_lanes();
     let active_lane_count = active_lanes.len();
-    let board = Rect { x: 0.18, y: 0.05, width: 0.64, height: 0.9 };
+    let board = DEFAULT_BOARD;
     let lane_width = board.width / active_lane_count as f32;
     let layout = PlayfieldLayout { board, lane_width, active_lanes };
 

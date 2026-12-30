@@ -133,6 +133,18 @@ pub fn advance_offline_session_frame(
     advance_session_frame_inner::<false>(session, audio)
 }
 
+/// Applies the input offset step that automatic adjustment queued.
+fn apply_pending_input_offset(session: &mut GameSession) {
+    let delta = std::mem::take(&mut session.pending_input_offset_delta_us);
+    if delta != 0 {
+        session.offsets.input_offset_us = session
+            .offsets
+            .input_offset_us
+            .saturating_add(delta)
+            .clamp(INPUT_OFFSET_AUTO_ADJUST_MIN_US, INPUT_OFFSET_AUTO_ADJUST_MAX_US);
+    }
+}
+
 fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
     session: &mut GameSession,
     audio: &mut dyn AudioScheduler,
@@ -140,6 +152,7 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
     if DEVICE_INPUT {
         super::latency::begin_advance();
     }
+    apply_pending_input_offset(session);
     let times = compute_frame_times(session);
     let scoring_was_open = session.scoring_closed_at.is_none();
     for comparison in &mut session.comparisons {

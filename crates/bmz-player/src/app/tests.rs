@@ -494,6 +494,9 @@ mod course_transitions;
 mod decide_difficulty;
 #[path = "tests/frame_stalls.rs"]
 mod frame_stalls;
+#[cfg(windows)]
+#[path = "tests/offset_check.rs"]
+mod offset_check;
 #[path = "tests/play.rs"]
 mod play;
 #[path = "tests/play_chart_length.rs"]

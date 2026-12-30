@@ -20,7 +20,9 @@ use bmz_gameplay::input::backend::{
 };
 use bmz_gameplay::input::binding::LaneBinding;
 use bmz_gameplay::rule::RuleMode;
-use bmz_gameplay::session::{FloatingPolicy, HispeedMode, PlaySkinOffset};
+use bmz_gameplay::session::{
+    FloatingPolicy, HispeedMode, OffsetAutoAdjustTarget, PlayOffsets, PlaySkinOffset,
+};
 use bmz_render::assets::load_static_rgba_image;
 use bmz_render::plan::{
     PLAY_BACKBMP_TEXTURE, Rect, SELECT_BANNER_TEXTURE, SELECT_STAGE_TEXTURE, TextureId,
@@ -230,6 +232,8 @@ mod integrations;
 mod keyboard;
 mod maintenance;
 mod meta_image_animation;
+mod offset_check;
+use offset_check::OffsetCheckPlay;
 mod oraja_helper;
 #[cfg(test)]
 pub(crate) use oraja_helper::helper_result_payload;
@@ -940,6 +944,8 @@ struct WinitApp {
     viewer_resident: bool,
     /// 選曲から入った Viewer の一時ライブラリと復帰先の状態。
     select_viewer: Option<Box<viewer::SelectViewer>>,
+    offset_check_play: Option<OffsetCheckPlay>,
+    offset_check_leftover: Option<crate::offset_check::Leftover>,
     /// Winit sends one DroppedFile event per file, including multi-file drops.
     chart_drop_since_redraw: bool,
     /// ビューワーの単曲再生が終わり、次のIPC命令を待っている状態。
