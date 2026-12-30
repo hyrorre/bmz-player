@@ -787,6 +787,83 @@ fn ranking_targets_keep_the_live_play_placeholder_in_lua_load_and_frames() {
 }
 
 #[test]
+fn converted_autoplay_inspection_matches_direct_and_queued_export_metadata() {
+    use crate::config::profile_config::{
+        HsFixConfig, KeyModeConversionConfig, SevenToNineRuleMode,
+    };
+    use bmz_core::key_mode::InputKeyMode;
+
+    let mut fixture = Fixture::new();
+    let bytes = b"#TITLE Convert\n#BPM 120\n#WAV01 click.wav\n#00119:01\n";
+    fs::write(&fixture.options.chart, bytes).unwrap();
+    let path = fixture.root.join("profiles/default/profile.toml");
+    let mut profile = crate::config::load::load_profile_config(&path).unwrap();
+    profile.play.key_mode_conversion = KeyModeConversionConfig::SevenToNine;
+    profile.play.seven_to_nine_rule_mode = SevenToNineRuleMode::Keys9;
+    profile.play.hs_fix = HsFixConfig::Off;
+    profile.lane.hispeed = 2.0;
+    profile.activate_play_mode(InputKeyMode::K9);
+    profile.play.hs_fix = HsFixConfig::MainBpm;
+    profile.lane.hispeed = 3.5;
+    profile.activate_play_mode(InputKeyMode::K14);
+    profile.play.hs_fix = HsFixConfig::MaxBpm;
+    profile.lane.hispeed = 4.0;
+    crate::config::save::save_profile_config(&path, &profile).unwrap();
+    let check = |options: &VideoExportOptions, queued: bool, fix: HsFixConfig, speed: f32| {
+        let snapshot = queued.then(|| queued::QueuedExportProfile {
+            chart_sha256: bmz_chart::hash::compute_chart_identity(bytes).file_sha256,
+            profile_toml: fs::read_to_string(&path).unwrap(),
+            ir_table_source_prefix: None,
+            slot_selection: None,
+            result_source_mode: None,
+            result_replay: None,
+        });
+        let inspected = crate::cli::effective_options(
+            &crate::cli::Command::Export(options.clone()),
+            &fixture.paths,
+            Some("default"),
+            snapshot.as_ref(),
+        )
+        .unwrap();
+        let prepared =
+            prepare::load_inputs_with_profile(options, &fixture.paths, Some("default"), snapshot)
+                .unwrap()
+                .start()
+                .unwrap();
+        let metadata = prepared.metadata_profile();
+        assert_eq!(metadata.play.hs_fix, fix);
+        assert_eq!(metadata.lane.hispeed, speed);
+        assert_eq!(inspected["play"]["hs_fix"], serde_json::json!(metadata.play.hs_fix));
+        assert_eq!(inspected["lane"]["classic_hispeed"], serde_json::json!(metadata.lane.hispeed));
+    };
+    let options = &mut fixture.options;
+    check(options, false, HsFixConfig::MainBpm, 3.5);
+    check(options, true, HsFixConfig::MainBpm, 3.5);
+    options.play_overrides.values.insert("hs-fix".into(), "MinBpm".into());
+    check(options, true, HsFixConfig::MinBpm, 3.5);
+    options.play_overrides.values.clear();
+    options.battle = true;
+    check(options, false, HsFixConfig::Off, 2.0);
+    options.battle = false;
+    options.play_overrides.values.insert("double-option".into(), "Battle".into());
+    check(options, false, HsFixConfig::MaxBpm, 4.0);
+
+    // A replay's applied layout isn't known until the replay itself is loaded.
+    options.play_overrides.values.clear();
+    options.replay_slot = Some(1);
+    options.seed = None;
+    let slot = crate::cli::effective_options(
+        &crate::cli::Command::Export(options.clone()),
+        &fixture.paths,
+        Some("default"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(slot["play"]["hs_fix"], "Off");
+    assert_eq!(slot["lane"]["classic_hispeed"], 2.0);
+}
+
+#[test]
 fn converted_export_uses_the_input_hs_fix_with_cli_precedence() {
     use crate::config::profile_config::{HsFixConfig, KeyModeConversionConfig};
     use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};

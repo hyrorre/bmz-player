@@ -449,6 +449,17 @@ fn export_library() -> Result<LibraryDatabase> {
     Ok(library)
 }
 
+pub(crate) fn autoplay_input_mode(
+    options: &VideoExportOptions,
+    profile: &ProfileConfig,
+    chart: &PlayableChart,
+) -> Result<bmz_core::key_mode::InputKeyMode> {
+    let play = play_options(options, profile, chart, None, options.seed.unwrap_or_default())?;
+    let source =
+        crate::play_key_modes::playback_source_mode(chart, play.rule_mode, play.lr2_read_version);
+    Ok(play.key_options().resolve(source).modes().input())
+}
+
 fn play_options(
     options: &VideoExportOptions,
     profile: &ProfileConfig,

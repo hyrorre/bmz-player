@@ -237,6 +237,17 @@ pub(crate) fn print_effective_with_profile(
     profile_id: Option<&str>,
     queued: Option<&crate::video_export::queued::QueuedExportProfile>,
 ) -> Result<()> {
+    let value = effective_options(command, paths, profile_id, queued)?;
+    crate::stdio::stdout_line(format_args!("{}", serde_json::to_string_pretty(&value)?));
+    Ok(())
+}
+
+pub(crate) fn effective_options(
+    command: &super::Command,
+    paths: &crate::paths::AppPaths,
+    profile_id: Option<&str>,
+    queued: Option<&crate::video_export::queued::QueuedExportProfile>,
+) -> Result<serde_json::Value> {
     let (play, window, chart, export) = match command {
         super::Command::Run(o) => (
             &o.play_overrides,
@@ -266,7 +277,7 @@ pub(crate) fn print_effective_with_profile(
         }
     };
     profile.skin.migrate_lr2_play_offsets(paths);
-    if let Some(path) = &chart {
+    let imported_chart = if let Some(path) = &chart {
         use crate::storage::{
             library_db::LibraryDatabase,
             migration::{LIBRARY_MIGRATIONS, run_migrations},
@@ -304,8 +315,20 @@ pub(crate) fn print_effective_with_profile(
             imported.chart.metadata.key_modes
         };
         profile.activate_chart_modes(modes.source(), modes.input());
-    }
+        Some(imported.chart)
+    } else {
+        None
+    };
     profile.set_cli_play(play.clone());
+    // Replay inspection deliberately precedes recorded options. For autoplay
+    // the input layout is already known, including CLI BATTLE and DOUBLE.
+    if let (super::Command::Export(options), Some(chart)) = (command, imported_chart)
+        && options.replay_slot.is_none()
+        && !queued.is_some_and(|q| q.result_replay.is_some() || q.frozen_modes().is_some())
+    {
+        let input = crate::video_export::autoplay_input_mode(options, &profile, &chart)?;
+        profile.activate_input_mode(input);
+    }
     window.apply(&mut app)?;
     let mut value = json!({"profile": id, "chart": chart, "export": export,
         "window": app.video, "play": profile.play, "lane": profile.lane,
@@ -324,8 +347,7 @@ pub(crate) fn print_effective_with_profile(
             "freq_audio_mode": file.freq_audio_mode, "judge_algorithm": file.judge_algorithm,
         });
     }
-    crate::stdio::stdout_line(format_args!("{}", serde_json::to_string_pretty(&value)?));
-    Ok(())
+    Ok(value)
 }
 
 pub(super) fn extract(

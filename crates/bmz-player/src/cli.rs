@@ -94,5 +94,7 @@ mod overrides;
 #[cfg(test)]
 #[path = "cli/tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(crate) use overrides::effective_options;
 pub(crate) use overrides::print_effective_with_profile;
 pub use overrides::{PlayOverrides, WindowOverrides, print_effective};
