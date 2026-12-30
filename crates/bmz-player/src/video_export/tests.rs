@@ -1383,6 +1383,56 @@ fn replay_slot_uses_the_registered_layout_independent_of_the_import_seed() {
 }
 
 #[test]
+fn export_metadata_uses_the_replayed_input_layout_and_registered_scoring() {
+    use crate::config::{
+        profile_config::{FastSlowDisplayScope, HsFixConfig},
+        save::save_profile_config,
+    };
+    use crate::storage::replay::{load_replay, save_replay};
+    use crate::ui::chart_tools::VideoExportPanel;
+    use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
+    use bmz_gameplay::rule::RuleMode;
+    let (fixture, mut profile, row) = registered_random_slot();
+    let path = fixture.root.join("profiles/default/replay/fixture.json");
+    let mut file = load_replay(&path).unwrap();
+    file.bms_random_choices = Some(vec![1]);
+    save_replay(&path, &file).unwrap();
+    profile.activate_play_mode(InputKeyMode::K5);
+    profile.lane.hispeed = 3.0;
+    profile.play.hs_fix = HsFixConfig::StartBpm;
+    profile.judge.fast_slow_display_scope = FastSlowDisplayScope::ThresholdMs;
+    profile.judge.fast_slow_display_threshold_ms = 3;
+    profile.activate_play_mode(InputKeyMode::K7);
+    profile.lane.hispeed = 1.0;
+    profile.play.hs_fix = HsFixConfig::MinBpm;
+    profile.judge.fast_slow_display_scope = FastSlowDisplayScope::Auto;
+    save_profile_config(&fixture.root.join("profiles/default/profile.toml"), &profile).unwrap();
+    for queued in [false, true] {
+        let snapshot =
+            queued.then(|| VideoExportPanel::snapshot(profile.clone(), Some(&row)).unwrap());
+        let inputs = prepare::load_inputs_with_seed(
+            &fixture.options,
+            &fixture.paths,
+            Some("default"),
+            snapshot,
+            0,
+        )
+        .unwrap();
+        let worker = inputs.direct_inputs().unwrap().prepare(&fixture.options).unwrap();
+        for prepared in [inputs.start().unwrap(), worker.start().unwrap()] {
+            assert_eq!(prepared.play.session.key_modes().input(), InputKeyMode::K5);
+            let metadata = prepared.metadata_profile();
+            assert_eq!(metadata.active_source_mode, SourceKeyMode::K7);
+            assert_eq!(metadata.play.rule_mode, RuleMode::Beatoraja);
+            assert_eq!(metadata.lane.hispeed, 3.0);
+            assert_eq!(metadata.play.hs_fix, HsFixConfig::StartBpm);
+            assert_eq!(metadata.judge.fast_slow_display_scope, FastSlowDisplayScope::ThresholdMs);
+            assert_eq!(metadata.judge.fast_slow_display_threshold_ms, 3);
+        }
+    }
+}
+
+#[test]
 fn legacy_replay_uses_the_registered_judge_algorithm_in_both_export_paths() {
     use crate::config::{profile_config::JudgeAlgorithmConfig, save::save_profile_config};
     use crate::storage::replay::{load_replay, save_replay};

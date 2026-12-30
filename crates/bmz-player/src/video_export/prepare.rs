@@ -44,6 +44,16 @@ pub struct Prepared {
     pub mode: crate::select_options::SessionMode,
 }
 
+impl Prepared {
+    pub(super) fn metadata_profile(&self) -> ProfileConfig {
+        // Branching or key conversion may change the input layout. Keep
+        // the registered scoring options used to select the replay.
+        let mut profile = self.profile.clone();
+        profile.activate_input_mode(self.play.session.key_modes().input());
+        profile
+    }
+}
+
 pub(super) struct ExportInputs {
     result_best: Option<ResultBest>,
     pub chart_path: PathBuf,
