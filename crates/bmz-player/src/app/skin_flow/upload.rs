@@ -554,6 +554,10 @@ impl WinitApp {
             );
             return false;
         }
+        if self.entry_mixer_is_stale(&pending) {
+            self.retry_skin_for_mixer(pending.kind);
+            return false;
+        }
         if self.skin.skin_pipeline.uploaded_screen_size_is_stale(&pending) {
             self.retry_skin_for_screen_size(pending.kind);
             return false;

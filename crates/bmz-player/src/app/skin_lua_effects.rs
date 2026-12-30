@@ -47,29 +47,33 @@ impl WinitApp {
         let scene = skin_runtime_scene(scene_kind);
         self.track_skin_lua_audio_scene(scene);
         let mut audio_started = false;
+        // An intervening event may save the whole profile or sync audio. Keep
+        // intermediate mixer values private until all clicks and edits are applied.
         let mixer_before = self.boot.profile_config.audio_mix.mixer;
-        let mut mixer_edited = false;
+        let mut mixer = mixer_before;
         for effect in effects {
             match effect {
                 SkinLuaEffect::Event { id, arg1, arg2: _ } => {
-                    self.execute_skin_lua_event(scene, id, arg1)
+                    if scene_kind == AppSceneKind::Select
+                        && let Some(button) = bmz_render::skin::mixer::panel_button_id(id)
+                    {
+                        if !self.select_skin_event_blocked() {
+                            bmz_render::skin::mixer::click(&mut mixer, button, arg1);
+                        }
+                    } else {
+                        self.execute_skin_lua_event(scene, id, arg1);
+                    }
                 }
                 SkinLuaEffect::Audio(action) => {
                     audio_started |= self.run_skin_lua_audio(scene, &action);
                 }
                 SkinLuaEffect::SetVolume { channel, value } => self.set_skin_volume(channel, value),
-                SkinLuaEffect::Mixer(edit) => {
-                    edit.apply(&mut self.boot.profile_config.audio_mix.mixer);
-                    mixer_edited = true;
-                }
+                SkinLuaEffect::Mixer(edit) => edit.apply(&mut mixer),
             }
         }
-        if self.boot.profile_config.audio_mix.mixer != mixer_before {
+        if mixer != mixer_before {
+            self.boot.profile_config.audio_mix.mixer = mixer;
             self.apply_skin_mixer_change(Some(scene_kind));
-        } else if mixer_edited && let Some(runtime) = &self.audio.audio_runtime {
-            // An intervening volume or panel event may have sent an intermediate
-            // mixer to the device even if the final settings are unchanged.
-            runtime.set_mixer(mixer_before);
         }
         if audio_started {
             self.start_audio_output_stream();
@@ -232,5 +236,20 @@ fn play_audio_lua_syncs_the_final_mixer_without_saving_transient_viewer_edits() 
     app.jobs.config_saver.flush();
     let saved = crate::config::load::load_profile_config(&path).unwrap();
     assert_eq!(saved.audio_mix.mixer, output.applied_mixer());
+    // Button 344 saves the profile immediately. Neither it nor the idle save
+    // should observe an intermediate EQ value that the last setter cancels.
+    let event = |id| SkinLuaEffect::Event { id, arg1: 1, arg2: 0 };
+    for enable in [edit(MixerEdit::Equalizer(true)), event(29), event(90029)] {
+        let previous = app.boot.profile_config.rival.chart_replication_mode;
+        app.apply_skin_lua_effect_batch(
+            AppSceneKind::Select,
+            vec![enable, event(344), edit(MixerEdit::Equalizer(false))],
+        );
+        let saved = crate::config::load::load_profile_config(&path).unwrap();
+        assert_ne!(saved.rival.chart_replication_mode, previous);
+        assert!(!saved.audio_mix.mixer.eq_enabled);
+        assert!(!output.applied_mixer().eq_enabled);
+        assert!(app.select.detail_options.mixer_changed_at.is_none());
+    }
     app.prepare_for_process_exit(false, "Lua mixer test");
 }

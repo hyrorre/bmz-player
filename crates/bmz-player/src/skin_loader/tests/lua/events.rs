@@ -2,6 +2,92 @@ use super::*;
 use bmz_render::skin::{SkinClickTarget, SkinLuaEffect};
 
 #[test]
+fn play_audio_select_panel_refs_and_observers_follow_lua_callback_order() {
+    let root = unique_test_dir("bmz-select-lua-mixer");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("skin.lua");
+    fs::write(
+        &path,
+        r#"
+        local s = require('main_state')
+        local observe = require('timer_util').timer_observe_boolean
+        local function lamp() return s.event_index(29) == 1 end
+        return {type=5, w=1280, h=720,
+            customEvents={{id=1000, condition=function() return true end, action=function()
+                s.set_equalizer_gain(0, 6)
+                s.set_equalizer_gain(2, -12)
+            end}},
+            value={{id='before',src='digits',w=100,h=10,divx=10,digit=1,
+                value=function() return s.number(51) end}},
+            text={
+                {id='band', size=24, value=function() return s.number(50) end},
+                {id='change', size=24, value=function()
+                    assert(s.equalizer_gain(1) == 6)
+                    s.set_effect_param(0, 0, 76)
+                    s.set_equalizer_enabled(true)
+                    return tostring(s.equalizer_gain(0))
+                end},
+                {id='param', size=24, value=function() return s.number(60) end},
+                {id='lamp', size=24, constantText='ON'},
+                {id='slider', size=24, constantText='GAIN'},
+                {id='observed', size=24, constantText='OBSERVED'}
+            },
+            destination={
+                {id='before',draw=function() s.set_equalizer_gain(1,6) return true end,
+                    dst={{x=0,y=160,w=10,h=10}}},
+                {id='band', dst={{x=0,y=0,w=100,h=24}}},
+                {id='change', dst={{x=0,y=30,w=100,h=24}}},
+                {id='param', dst={{x=0,y=60,w=100,h=24}}},
+                {id='lamp', draw=lamp, dst={{x=0,y=90,w=100,h=24}}},
+                {id='slider', draw=function()
+                    local f, n = s.float_number(12), s.number(52)
+                    return f == 0 and n ~= 0
+                end, dst={{x=0,y=120,w=100,h=24}}},
+                {id='observed', timer=observe(lamp), dst={{x=0,y=180,w=100,h=24}}}
+            }
+        }
+        "#,
+    )
+    .unwrap();
+    for mode in [bmz_skin::LuaSkinRuntimeMode::Auto, bmz_skin::LuaSkinRuntimeMode::Compat] {
+        let loaded = bmz_skin::load_lua_skin_with_runtime_state(
+            &path,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &LuaLoadRuntimeState { runtime_mode: mode, ..Default::default() },
+        )
+        .unwrap();
+        let mut context = SkinContext::from_manifest_and_document(
+            bmz_render::skin::default_skin_manifest(),
+            loaded.document,
+            [SkinDocumentTexture {
+                source_id: "digits".into(),
+                texture: bmz_render::skin::SkinTextureId(42),
+                source_size: SkinImageSize { width: 100.0, height: 10.0 },
+            }],
+        );
+        context.set_lua_draw_runtime(Some(Arc::new(LuaSkinDrawRuntimeAdapter::new(
+            loaded.lua_runtime.unwrap(),
+        ))));
+        context.begin_frame();
+        let items = context.select_document_items(&Default::default());
+        // SkinNumber.prepare reads the number before this destination's draw changes it.
+        assert!(
+            matches!(items.first(), Some(SkinRenderItem::Image { uv, .. }) if uv.x == 0.0),
+            "{mode:?}"
+        );
+        let texts = items
+            .into_iter()
+            .filter_map(|item| match item {
+                SkinRenderItem::Text { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["6", "6", "76", "ON", "GAIN", "OBSERVED"], "{mode:?}");
+    }
+}
+
+#[test]
 fn clicked_lua_act_runs_before_the_next_frame_draws_and_reports_effects() {
     let root = unique_test_dir("bmz-select-lua-act");
     fs::create_dir_all(&root).unwrap();

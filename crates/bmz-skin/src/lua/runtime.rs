@@ -917,8 +917,7 @@ impl LuaRuntimeStateScope {
                             lua_property_id(lua, &argument, PropertyFamily::Integer)?.map_or(
                                 0,
                                 |id| {
-                                    // 54 and 55 retain DP option and HS-FIX semantics.
-                                    if matches!(id, 50..=53 | 56 | 60..=65)
+                                    if let Some(id) = bmz_skin_document::mixer::panel_number_id(id)
                                         && let Some(mix) = pending_panel()
                                         && let Some(n) = bmz_skin_document::mixer::number(&mix, id)
                                     {
@@ -968,7 +967,8 @@ impl LuaRuntimeStateScope {
                         }
                         7 => {
                             let id = id()?;
-                            let value = if (20..=29).contains(&id)
+                            let value = if let Some(id) =
+                                bmz_skin_document::mixer::panel_button_id(id)
                                 && let Some(mix) = pending_panel()
                                 && let Some(v) = bmz_skin_document::mixer::button(&mix, id)
                             {

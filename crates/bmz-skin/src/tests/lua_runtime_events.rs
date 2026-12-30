@@ -85,6 +85,179 @@ fn play_audio_chart_records_distinguish_zero_absent_and_other_scenes() {
 }
 
 #[test]
+fn play_audio_protected_calls_cannot_be_replaced_by_their_probe_fallbacks() {
+    use bmz_skin_document::mixer::{MixerEdit, MixerSettings};
+    for mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
+        let (_root, mut loaded) = load(
+            r#"
+            local s = require('main_state')
+            local observe = require('timer_util').timer_observe_boolean
+            return {type=0,
+                value={{id='previous',value=function()
+                    local ok, v = pcall(s.clear_best)
+                    if ok then return v end
+                    return s.number(371)
+                end},{id='plain',value=function() return s.number(371) end}},
+                text={{id='setter',value=function()
+                    pcall(s.set_equalizer_gain, 2, 4)
+                    return s.text(1)
+                end}},
+                destination={{id='previous',timer=observe(function()
+                    local ok, v = pcall(s.equalizer_enabled)
+                    if ok then return v end
+                    return s.option(2)
+                end)}}
+            }
+        "#,
+            mode,
+        );
+        assert_eq!(loaded.dependencies.mixer, None);
+        let runtime = loaded.lua_runtime.as_mut().unwrap();
+        let state = TestLuaMainState {
+            records: Some(crate::SkinChartRecords { clear: 8, ..Default::default() }),
+            mixer: Some(MixerSettings { eq_enabled: true, ..Default::default() }),
+            texts: [(1, "title".to_string())].into(),
+            now_us: 200_000,
+            ..Default::default()
+        };
+        runtime.begin_frame();
+        let previous = callback(runtime, "$.value[1].value");
+        assert_eq!(runtime.evaluate_number(previous, &state), Some(8.0), "{mode:?}");
+        let setter = callback(runtime, "$.text[1].value");
+        assert_eq!(runtime.evaluate_text(setter, &state).as_deref(), Some("title"));
+        assert_eq!(runtime.take_effects(), [SkinLuaEffect::Mixer(MixerEdit::Gain(2, 4))]);
+        let timer = callback(runtime, "$.destination[1].timer");
+        assert_eq!(runtime.evaluate_timer(timer, &state), Some(state.now_us));
+        if mode == LuaSkinRuntimeMode::Auto {
+            assert!(
+                !(0..runtime.callback_count())
+                    .any(|id| runtime.callback_path(id) == Some("$.value[2].value"))
+            );
+        }
+    }
+}
+
+#[test]
+fn play_audio_timer_scripts_resolve_expressions_and_protected_factories_in_the_live_vm() {
+    for mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
+        let (_root, mut loaded) = load(
+            r#"
+            local s = require('main_state')
+            local observe = require('timer_util').timer_observe_boolean
+            local yes = observe(function() return s.number(30) == 0 end)
+            local no = observe(function() return s.number(30) > 0 end)
+            function pick()
+                local ok = pcall(s.equalizer_enabled)
+                return ok and yes or no
+            end
+            function enabled() return s.equalizer_enabled() and 0 or s.timer_off_value end
+            function best() return s.clear_best() > 0 and 123 or s.timer_off_value end
+            return {type=0, destination={
+                {id='chosen', timer='pick()'}, {id='eq', timer='enabled()'},
+                {id='best', timer='best()'}
+            }}
+        "#,
+            mode,
+        );
+        let runtime = loaded.lua_runtime.as_mut().unwrap();
+        let chosen = callback(runtime, "$.destination[1].timer");
+        let enabled = callback(runtime, "$.destination[2].timer");
+        let best = callback(runtime, "$.destination[3].timer");
+        let mut state = TestLuaMainState {
+            records: Some(crate::SkinChartRecords { clear: 7, ..Default::default() }),
+            now_us: 200_000,
+            ..Default::default()
+        };
+        runtime.begin_frame();
+        assert_eq!(runtime.evaluate_timer(chosen, &state), Some(state.now_us), "{mode:?}");
+        assert_eq!(runtime.evaluate_timer(enabled, &state), None);
+        assert_eq!(runtime.evaluate_timer(best, &state), Some(123));
+        state.mixer = Some(bmz_skin_document::mixer::MixerSettings {
+            eq_enabled: true,
+            ..Default::default()
+        });
+        runtime.begin_frame();
+        assert_eq!(runtime.evaluate_timer(enabled, &state), Some(0));
+        assert_eq!(runtime.failure_log_count(), 0);
+    }
+}
+
+#[test]
+fn play_audio_event_exec_and_runtime_float_cannot_be_folded_to_fallback_refs() {
+    use bmz_skin_document::mixer::MixerEdit;
+    for mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
+        let (_root, mut loaded) = load(
+            r#"
+            local s = require('main_state')
+            return {type=5,
+                customEvents={{id=1000,action=function() s.set_equalizer_gain(0,6) end}},
+                text={{id='fire',value=function() s.event_exec(1000) return s.number(30) end},
+                    {id='gain',value=function()
+                        local ok, value = pcall(s.float, 10)
+                        if ok then return math.floor(100 * value) end
+                        return s.number(30)
+                    end}}
+            }
+        "#,
+            mode,
+        );
+        let runtime = loaded.lua_runtime.as_mut().unwrap();
+        let fire = callback(runtime, "$.text[1].value");
+        let gain = callback(runtime, "$.text[2].value");
+        let state = TestLuaMainState { select_panel: true, ..Default::default() };
+        runtime.begin_frame();
+        assert_eq!(runtime.evaluate_text(fire, &state).as_deref(), Some("0"));
+        assert_eq!(runtime.evaluate_text(gain, &state).as_deref(), Some("75"));
+        assert_eq!(runtime.take_effects(), [SkinLuaEffect::Mixer(MixerEdit::Gain(0, 6))]);
+    }
+}
+
+#[test]
+fn play_audio_select_panel_aliases_keep_non_callback_timers_and_json_refs() {
+    let (root, loaded) = load(
+        r#"
+        local s = require('main_state')
+        local observe = require('timer_util').timer_observe_boolean
+        local timer = observe(function() return s.event_index(29) == 1 end)
+        function makeTimer()
+            return observe(function() return s.event_index(29) == 0 end)
+        end
+        return {type=5,
+            image={{id='lamp', timer=timer}, {id='off', timer='makeTimer()'}},
+            value={{id='band',value=function() return s.number(50) end}},
+            destination={{id='lamp', timer=timer}, {['if']={}, values={{id='off', timer=timer}}}}
+        }
+    "#,
+        LuaSkinRuntimeMode::Auto,
+    );
+    for image in &loaded.document.image {
+        let image_timer = image.timer.unwrap();
+        assert!(
+            loaded
+                .document
+                .dynamic_timers
+                .iter()
+                .any(|timer| timer.id == image_timer && timer.observe.contains("event_index(29)"))
+        );
+    }
+    let runtime = loaded.lua_runtime.as_ref().unwrap();
+    callback(runtime, "$.destination[1].timer");
+    callback(runtime, "$.destination[2].values[1].timer");
+    callback(runtime, "$.value[1].value");
+    let output = root.join("skin.json");
+    crate::convert_lua_skin_to_json_file(
+        &root.join("skin.luaskin"),
+        &output,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    let converted: serde_json::Value = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
+    assert_eq!(converted["value"][0]["ref"], 50);
+    assert_eq!(converted["image"][0]["timer"], converted["destination"][0]["timer"]);
+}
+
+#[test]
 fn play_audio_mixer_updates_are_ordered_bounded_and_read_back_in_frame() {
     use bmz_skin_document::mixer::{Bus, Effect, MixerSettings};
     for mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
@@ -184,7 +357,7 @@ fn play_audio_select_buttons_and_setters_share_one_ordered_mixer() {
                 assert(s.equalizer_enabled() and s.event_index(29) == 1)
                 assert(s.set_equalizer_enabled(false) and s.event_index(29) == 0)
                 assert(s.set_equalizer_gain(0,6) and s.number(50)==6 and s.float_number(10)==0.75)
-                assert(s.set_equalizer_gain(4,5) and s.number(54)==71)
+                assert(s.set_equalizer_gain(4,5) and s.number(54)==71 and s.number(93054)==5)
                 assert(s.set_effect_type(0,2) and s.event_index(20)==2)
                 assert(s.set_effect_param(0,0,0) and s.number(60)==0 and s.float_number(20)==0)
             end}}}
@@ -207,6 +380,48 @@ fn play_audio_select_buttons_and_setters_share_one_ordered_mixer() {
                 SkinLuaEffect::Event { id: 29, .. },
                 SkinLuaEffect::Mixer(MixerEdit::Equalizer(false)),
                 ..
+            ]
+        ));
+        assert_eq!(runtime.failure_log_count(), 0);
+    }
+}
+
+#[test]
+fn play_audio_explicit_edits_survive_guarded_select_buttons_and_lr2_aliases() {
+    use bmz_skin_document::mixer::MixerEdit;
+    for mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
+        let (_root, mut loaded) = load(
+            r#"
+            local s = require('main_state')
+            return {type=5, customEvents={
+                {id=1000,action=15}, {id=1001,action=29}, {id=1002,action=90023}
+            }, image={{id='btn',act=function()
+                s.event_exec(1000)
+                s.event_exec(1001)
+                assert(s.equalizer_enabled() and s.set_equalizer_enabled(true))
+                assert(s.set_equalizer_enabled(true))
+                s.event_exec(1002)
+                assert(s.effect_enabled(0) and s.event_index(23) == 1 and s.event_index(90023) == 1)
+                assert(s.set_effect_enabled(0,false) and not s.effect_enabled(0))
+            end}}}
+        "#,
+            mode,
+        );
+        let act = image_act(&loaded.document, "btn");
+        let runtime = loaded.lua_runtime.as_mut().unwrap();
+        let state = TestLuaMainState { select_panel: true, ..Default::default() };
+        runtime.begin_frame();
+        assert!(runtime.execute_act(act, 1, 0, &state), "{mode:?}");
+        // Opening a folder (15) can block subsequent button events. Even if the
+        // predicted value matches, the first absolute edit must reach the app.
+        assert!(matches!(
+            runtime.take_effects().as_slice(),
+            [
+                SkinLuaEffect::Event { id: 15, .. },
+                SkinLuaEffect::Event { id: 29, .. },
+                SkinLuaEffect::Mixer(MixerEdit::Equalizer(true)),
+                SkinLuaEffect::Event { id: 90023, .. },
+                SkinLuaEffect::Mixer(MixerEdit::Enabled(0, false)),
             ]
         ));
         assert_eq!(runtime.failure_log_count(), 0);

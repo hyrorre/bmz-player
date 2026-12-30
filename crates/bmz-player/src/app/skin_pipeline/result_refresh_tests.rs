@@ -36,7 +36,12 @@ fn play_audio_result_setters_do_not_restart_their_own_vm() {
     changed.mixer.eq_enabled = true;
     assert!(!pipeline.result_load_numbers_need_refresh(&mut previous, changed));
 
-    let generation = queue_refresh(&mut pipeline, &mut previous, state(200));
+    let mut requested = state(200);
+    // The signature includes configured offsets. Live snapshots omit them.
+    requested
+        .offset_id_values
+        .insert(1, bmz_skin::LuaSkinOffsetValue { x: 20, ..Default::default() });
+    let generation = queue_refresh(&mut pipeline, &mut previous, requested);
     for db in 1..=12 {
         let mut frame = state(200);
         frame.mixer_supported = true;

@@ -245,6 +245,7 @@ impl WinitApp {
         mut snapshot: RenderSnapshot,
         presentation: PlayEntryPresentation,
     ) {
+        self.refresh_preloaded_play_mixer();
         if !self.scene_skin_entry_waiting(SkinKind::Play) {
             self.skin.skin_pipeline.lr2_assets.previous_scene = Some(SkinKind::Play);
         }

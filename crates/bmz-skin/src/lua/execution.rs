@@ -87,12 +87,18 @@ fn eval_skin_document(
     Ok(value)
 }
 
+pub(super) enum LuaOutput {
+    Runtime,
+    Json,
+}
+
 pub(super) fn execute_lua_skin(
     path_context: &SkinPathContext,
     options: &BTreeMap<String, String>,
     files: &BTreeMap<String, String>,
     runtime_state: &LuaLoadRuntimeState,
     virtual_io_files: &BTreeMap<String, String>,
+    output: LuaOutput,
 ) -> Result<ExecutedLuaSkin> {
     let input = path_context.entry_file().to_path_buf();
 
@@ -216,6 +222,14 @@ pub(super) fn execute_lua_skin(
             main_state_probe.lock().map_err(|_| anyhow!("main_state probe lock poisoned"))?;
         let actions = probe.take_audio_actions();
         probe.capture_audio_actions = false;
+        // JSON has no Lua setters and can keep its ordinary panel refs. In
+        // Select, live Lua readers must run at the same point as in Compat.
+        probe.select_mixer_panel = matches!(output, LuaOutput::Runtime)
+            && value
+                .as_table()
+                .and_then(|t| t.raw_get::<i32>("type").ok())
+                .or_else(|| header_json.get("type").and_then(json_integer).map(|id| id as i32))
+                == Some(5);
         probe.inferring = true;
         probe
             .file_overlay

@@ -43,11 +43,14 @@ impl WinitApp {
         }
     }
 
+    pub(super) fn select_skin_event_blocked(&self) -> bool {
+        self.select_navigation_pending()
+            || self.ui.egui.as_ref().is_some_and(EguiLayer::import_deletion_blocks_input)
+    }
+
     pub(super) fn execute_select_skin_event(&mut self, event_id: i32, arg: i32) {
         // Lua custom events can request play without a fresh key or pointer event.
-        if self.select_navigation_pending()
-            || self.ui.egui.as_ref().is_some_and(EguiLayer::import_deletion_blocks_input)
-        {
+        if self.select_skin_event_blocked() {
             return;
         }
         // A Lua `act` function runs in the skin's runtime VM on its next frame.

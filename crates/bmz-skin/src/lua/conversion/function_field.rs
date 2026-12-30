@@ -86,6 +86,7 @@ pub(super) fn handle_function_field(
     let native = lua.app_data_ref::<NativeResultPanel>().is_some();
     match key {
         "value" => {
+            let can_compile = MainStateProbe::track_runtime_calls(main_state_probe);
             let shape = CallbackShape::inspect(lua, function);
             let safe = shape.as_ref().is_some_and(|shape| {
                 !shape.needs_runtime() || shape.tracker(metadata.object_id.as_deref())
@@ -111,6 +112,7 @@ pub(super) fn handle_function_field(
                                 .as_ref()
                                 .is_some_and(|s| s.direct_gauge(gauge_getter().as_ref()))))
                 && let Some(id) = infer_gauge_type_imageset_ref(function, main_state_probe)
+                && can_compile()
             {
                 insert_number(object, "ref", id);
                 return Ok(true);
@@ -122,6 +124,7 @@ pub(super) fn handle_function_field(
                 && shape.as_ref().is_some_and(CallbackShape::select_chart_ratio)
                 && let Some(expr) =
                     infer_bmz_builtin_value_expr(function, Some("tn_count"), main_state_probe)
+                && can_compile()
             {
                 insert_expr(object, "value_expr", expr);
                 return Ok(true);
@@ -141,6 +144,7 @@ pub(super) fn handle_function_field(
                     metadata.object_id.as_deref(),
                     main_state_probe,
                 )
+                && can_compile()
             {
                 insert_expr(object, "value_expr", expr);
                 return Ok(true);
@@ -163,10 +167,17 @@ pub(super) fn handle_function_field(
                         main_state_probe,
                     )
                 };
-                if native {
-                    infer(object)
+                let mut fields = JsonMap::new();
+                let matched = if native {
+                    infer(&mut fields)
                 } else {
-                    infer_panel_independent_value(lua, object, infer)?
+                    infer_panel_independent_value(lua, &mut fields, infer)?
+                };
+                if matched && can_compile() {
+                    object.extend(fields);
+                    true
+                } else {
+                    false
                 }
             };
             if !inferred && runtime_supported {
@@ -457,6 +468,7 @@ fn infer_act_field(
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
     native: bool,
 ) -> bool {
+    let can_compile = MainStateProbe::track_runtime_calls(main_state_probe);
     let event_id = is_constant_act_candidate(lua, function)
         .then(|| infer_constant_integer_at_load(function, main_state_probe))
         .flatten()
@@ -467,7 +479,7 @@ fn infer_act_field(
             infer_runtime_toggle_act(lua, function, main_state_probe)
                 .or_else(|| infer_result_panel_act_at_load(lua, function, main_state_probe))
         });
-    if let Some(event_id) = event_id {
+    if let Some(event_id) = event_id.filter(|_| can_compile()) {
         insert_number(object, "act", event_id);
         true
     } else {
@@ -481,7 +493,10 @@ pub(super) fn infer_action_field(
     object: &mut JsonMap<String, JsonValue>,
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
 ) {
-    let Some(actions) = infer_custom_audio_event_action(lua, function, main_state_probe) else {
+    let can_compile = MainStateProbe::track_runtime_calls(main_state_probe);
+    let Some(actions) =
+        infer_custom_audio_event_action(lua, function, main_state_probe).filter(|_| can_compile())
+    else {
         return;
     };
     object.insert(
@@ -499,6 +514,7 @@ fn infer_draw_field(
     object: &mut JsonMap<String, JsonValue>,
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
 ) -> Result<()> {
+    let can_compile = MainStateProbe::track_runtime_calls(main_state_probe);
     let object_id = metadata.object_id.as_deref();
     let (compat, runtime_panel_value) = {
         let probe =
@@ -580,6 +596,7 @@ fn infer_draw_field(
 
     let field_path = format!("{path}.draw");
     if let Some(draw) = draw.filter(|expr| !(runtime_panel_value && expr.contains("result_panel(")))
+        && can_compile()
     {
         insert_expr(object, "draw", draw);
         tracing::debug!(%field_path, classification = "COMPILED", "classified Lua draw condition");
@@ -615,6 +632,7 @@ fn infer_timer_field(
         return Ok(true);
     }
 
+    let can_compile = MainStateProbe::track_runtime_calls(main_state_probe);
     let custom_timer = path.contains(".customTimers[");
     let compat = main_state_probe
         .lock()
@@ -632,6 +650,7 @@ fn infer_timer_field(
                 infer_custom_timer_alias(function, main_state_probe)
                     .map(|source_timer| (source_timer, 0))
             })
+        && can_compile()
     {
         if let Ok(mut probe) = main_state_probe.lock()
             && !probe.fixed_delay_timers.iter().any(|(existing, _, _)| *existing == id)
@@ -642,6 +661,49 @@ fn infer_timer_field(
     }
 
     if custom_timer {
+        return register_runtime_timer(path, metadata, object, warnings, main_state_probe);
+    }
+    let map: Table = lua.globals().get("bmz_timer_fn_map")?;
+    if let Ok(timer_id) = map.get::<i32>(function.clone()) {
+        let mut probe =
+            main_state_probe.lock().map_err(|_| anyhow!("main_state probe lock poisoned"))?;
+        // Compiled observers run before Select clicks and events. Keep the
+        // compiled timer for fields without support for a runtime callback.
+        let panel = probe.select_mixer_panel && probe.panel_observers.contains(&timer_id);
+        if probe.unsupported_dynamic_timers.contains(&timer_id) || panel {
+            // Destination timers share the runtime VM's state, including
+            // mixer changes and menu flags from earlier callbacks.
+            if is_destination_object_path(path) {
+                probe.runtime_observed_timers.insert(timer_id);
+                drop(probe);
+                return register_runtime_timer(path, metadata, object, warnings, main_state_probe);
+            }
+            probe.inactive_observed_timer_uses.insert(timer_id);
+        }
+        drop(probe);
+        insert_number(object, "timer", timer_id);
+        return Ok(true);
+    }
+    if shape
+        .as_ref()
+        .is_some_and(|shape| !shape.needs_runtime() || shape.tracker(metadata.object_id.as_deref()))
+        && let Some(timer_id) = infer_timer_function_ref(lua, function, main_state_probe)
+        && can_compile()
+    {
+        insert_number(object, "timer", timer_id);
+        return Ok(true);
+    }
+    register_runtime_timer(path, metadata, object, warnings, main_state_probe)
+}
+
+pub(super) fn register_runtime_timer(
+    path: &str,
+    metadata: &ObjectFunctionMetadata,
+    object: &mut JsonMap<String, JsonValue>,
+    warnings: &mut Vec<String>,
+    main_state_probe: &Arc<Mutex<MainStateProbe>>,
+) -> Result<bool> {
+    if path.contains(".customTimers[") {
         if let Some(id) = metadata
             .object_id
             .as_deref()
@@ -660,40 +722,7 @@ fn infer_timer_field(
             .push(format!("skipping unsupported custom timer function id {id} at {path}.timer"));
         return Ok(true);
     }
-    let map: Table = lua.globals().get("bmz_timer_fn_map")?;
-    if let Ok(timer_id) = map.get::<i32>(function.clone()) {
-        let mut probe =
-            main_state_probe.lock().map_err(|_| anyhow!("main_state probe lock poisoned"))?;
-        if probe.unsupported_dynamic_timers.contains(&timer_id) {
-            // The observed predicate reads Lua state (e.g. a menu flag an `act`
-            // toggles), so no expression exists. A destination timer evaluates
-            // the observed timer in the runtime VM, which shares that state.
-            if is_destination_object_path(path) {
-                probe.runtime_observed_timers.insert(timer_id);
-                drop(probe);
-                let callback_id = register_runtime_callback(
-                    main_state_probe,
-                    &format!("{path}.timer"),
-                    LuaRuntimeCallbackKind::DestinationTimer,
-                )?;
-                insert_expr(object, "timer_expr", format!("bmz:lua_timer_callback:{callback_id}"));
-                return Ok(true);
-            }
-            probe.inactive_observed_timer_uses.insert(timer_id);
-        }
-        drop(probe);
-        insert_number(object, "timer", timer_id);
-        return Ok(true);
-    }
-    if shape
-        .as_ref()
-        .is_some_and(|shape| !shape.needs_runtime() || shape.tracker(metadata.object_id.as_deref()))
-        && let Some(timer_id) = infer_timer_function_ref(lua, function, main_state_probe)
-    {
-        insert_number(object, "timer", timer_id);
-        return Ok(true);
-    }
-    if path.contains(".destination[") {
+    if is_destination_object_path(path) {
         let callback_id = register_runtime_callback(
             main_state_probe,
             &format!("{path}.timer"),
@@ -705,11 +734,12 @@ fn infer_timer_field(
     Ok(false)
 }
 
-/// `$.destination[N]` itself, not a nested `dst` frame.
+/// Direct and conditional destinations, excluding nested `dst` frames.
 fn is_destination_object_path(path: &str) -> bool {
-    path.strip_prefix("$.destination[")
-        .and_then(|rest| rest.strip_suffix(']'))
-        .is_some_and(|index| index.bytes().all(|byte| byte.is_ascii_digit()))
+    is_lua_index_path(path, "$.destination[")
+        || path.split_once(".values[").is_some_and(|(group, item)| {
+            is_lua_index_path(group, "$.destination[") && is_lua_index_path(item, "")
+        })
 }
 
 fn insert_number(object: &mut JsonMap<String, JsonValue>, key: &str, value: impl Into<JsonNumber>) {

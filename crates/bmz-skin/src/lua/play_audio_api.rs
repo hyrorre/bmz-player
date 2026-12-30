@@ -66,10 +66,11 @@ pub(super) fn install(
         table.set(
             name,
             lua.create_function(move |_, args: (Value, Value, Value)| {
-                let probe = probe
+                let mut probe = probe
                     .lock()
                     .map_err(|_| mlua::Error::runtime("main_state probe lock poisoned"))?;
                 if probe.inferring {
+                    probe.runtime_calls += 1;
                     return Err(mlua::Error::runtime(
                         "chart records and mixer require runtime evaluation",
                     ));

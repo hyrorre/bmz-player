@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize};
 
 use super::*;
-use bmz_skin_document::mixer::{MixerEdit, MixerSettings};
+use bmz_skin_document::mixer::{MixerEdit, MixerSettings, panel_button_id};
 
 /// Effects kept until the app drains them after a frame.
 pub(super) const LUA_RUNTIME_EFFECT_LIMIT: usize = 256;
@@ -49,6 +49,14 @@ pub(super) struct LuaCustomEvent {
     pub(super) last_execute_us: Option<i64>,
 }
 
+#[derive(Debug, Default)]
+struct PendingMixer {
+    value: Option<MixerSettings>,
+    /// Select can reject a click after Lua has predicted its result. Keep one
+    /// bit per button until an absolute edit has superseded that prediction.
+    predicted_buttons: u32,
+}
+
 #[derive(Debug)]
 pub(super) struct LuaRuntimeEvents {
     skin_path: PathBuf,
@@ -59,7 +67,7 @@ pub(super) struct LuaRuntimeEvents {
     depth: AtomicU32,
     /// System / key / BGM volumes set this frame, until the app applies them.
     volumes: Mutex<[Option<f64>; 3]>,
-    mixer: Mutex<Option<MixerSettings>>,
+    mixer: Mutex<PendingMixer>,
     failed: Mutex<BTreeSet<String>>,
     failure_count: AtomicUsize,
 }
@@ -88,7 +96,7 @@ impl LuaRuntimeEvents {
             effects_overflowed: AtomicBool::new(false),
             depth: AtomicU32::new(0),
             volumes: Mutex::new([None; 3]),
-            mixer: Mutex::new(None),
+            mixer: Mutex::default(),
             failed: Mutex::new(BTreeSet::new()),
             failure_count: AtomicUsize::new(0),
         }
@@ -150,21 +158,28 @@ impl LuaRuntimeEvents {
     }
 
     pub(super) fn mixer(&self) -> Option<MixerSettings> {
-        *self.mixer.lock().ok()?
+        self.mixer.lock().ok()?.value
     }
 
     pub(super) fn edit_mixer(&self, mut mix: MixerSettings, edit: MixerEdit) -> bool {
+        let Ok(mut pending) = self.mixer.lock() else { return false };
+        let button = match edit {
+            MixerEdit::Type(i, _) => 1 << (20 + i),
+            MixerEdit::Enabled(i, _) => 1 << (23 + i),
+            MixerEdit::Target(i, _) => 1 << (26 + i),
+            MixerEdit::Equalizer(_) => 1 << 29,
+            MixerEdit::Gain(..) | MixerEdit::ResetGains | MixerEdit::Param(..) => 0,
+        };
         let before = mix;
         edit.apply(&mut mix);
-        if before == mix {
+        if before == mix && pending.predicted_buttons & button == 0 {
             return true;
         }
         if !self.push_effect(SkinLuaEffect::Mixer(edit)) {
             return false;
         }
-        if let Ok(mut pending) = self.mixer.lock() {
-            *pending = Some(mix);
-        }
+        pending.value = Some(mix);
+        pending.predicted_buttons &= !button;
         true
     }
 
@@ -180,7 +195,7 @@ impl LuaRuntimeEvents {
 
     pub(super) fn clear_audio_overrides(&self) {
         if let Ok(mut mixer) = self.mixer.lock() {
-            *mixer = None;
+            *mixer = PendingMixer::default();
         }
         if let Ok(mut volumes) = self.volumes.lock() {
             *volumes = [None; 3];
@@ -275,12 +290,13 @@ impl LuaRuntimeEvents {
                 // Select button events and Lua setters share one ordered mixer.
                 // The app still handles the click, including its input guards.
                 if self.push_effect(SkinLuaEffect::Event { id: event, arg1, arg2 })
-                    && (20..=29).contains(&event)
+                    && let Some(button) = panel_button_id(event)
                     && state.select_mixer_panel()
                     && let Ok(mut pending) = self.mixer.lock()
                 {
-                    let mix = pending.get_or_insert_with(|| state.mixer());
-                    bmz_skin_document::mixer::click(mix, event, arg1);
+                    let mix = pending.value.get_or_insert_with(|| state.mixer());
+                    bmz_skin_document::mixer::click(mix, button, arg1);
+                    pending.predicted_buttons |= 1 << button;
                 }
             }
             None => {}

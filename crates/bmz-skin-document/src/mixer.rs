@@ -48,6 +48,25 @@ impl MixerEdit {
     }
 }
 
+/// Resolve a Select event in the native or LR2 button namespace.
+pub fn panel_button_id(event: i32) -> Option<i32> {
+    let id = match event {
+        crate::LR2_BUTTON_BASE..=crate::LR2_BUTTON_LAST => event - crate::LR2_BUTTON_BASE,
+        _ => event,
+    };
+    (20..=29).contains(&id).then_some(id)
+}
+
+/// Native 54 and 55 are DP option and HS-FIX. Only LR2 uses them for EQ.
+pub fn panel_number_id(id: i32) -> Option<i32> {
+    let id = match id {
+        crate::LR2_NUMBER_BASE..=crate::LR2_NUMBER_LAST => id - crate::LR2_NUMBER_BASE,
+        54 | 55 => return None,
+        _ => id,
+    };
+    matches!(id, 50..=56 | 60..=65).then_some(id)
+}
+
 pub fn button(mix: &MixerSettings, id: i32) -> Option<i32> {
     match id {
         20..=22 => Some(mix.slots[(id - 20) as usize].effect as i32),
