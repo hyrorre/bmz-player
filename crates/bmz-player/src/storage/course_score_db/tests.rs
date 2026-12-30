@@ -440,6 +440,104 @@ fn assist_course_record_updates_clear_without_overwriting_numeric_best() {
 }
 
 #[test]
+fn manual_course_save_collects_only_the_last_reference_to_an_import() {
+    check_local_course_replacement(true);
+}
+
+#[test]
+fn automatic_course_save_collects_only_the_last_reference_to_an_import() {
+    check_local_course_replacement(false);
+}
+
+fn check_local_course_replacement(manual: bool) {
+    use crate::paths::{AppPaths, resolve_profile_paths};
+    use crate::storage::{play_result, replay, score_db::ScoreDatabase};
+    use std::fs;
+
+    let root = tempfile::tempdir().unwrap();
+    let app = AppPaths::from_dirs(
+        Default::default(),
+        root.path().into(),
+        Default::default(),
+        Default::default(),
+    );
+    let paths = resolve_profile_paths(&app, "default").unwrap();
+    paths.ensure_dirs().unwrap();
+    let mut db = ScoreDatabase::from_connection(open_conn());
+    let hash = "ab".repeat(32);
+    let mut old = sample_score(&hash, 0, "NoPlay", 100);
+    let name =
+        replay::imported_course_replay_file_name(&hash, LN_POLICY, RuleMode::Beatoraja, 0, 0);
+    old.replays[0].replay_path = format!("replay/course-import-123456789abc/{name}");
+    let old_path = paths.root_dir.join(&old.replays[0].replay_path);
+    fs::create_dir(old_path.parent().unwrap()).unwrap();
+    fs::write(&old_path, b"old stage").unwrap();
+    let id = db.insert_imported_course_replay(&old, 0, "source.brd", "hash", None).unwrap();
+    db.upsert_course_replay_slot(&sample_slot(&hash, 1, id, 0)).unwrap();
+
+    let local = sample_score(&hash, 500, "Normal", 200);
+    let local_file = paths.root_dir.join(&local.replays[0].replay_path);
+    fs::write(&local_file, b"local stage").unwrap();
+    let local_id = db.insert_course_score(&local).unwrap();
+    let mut plays = vec![play_result::StoredPlayResult {
+        replay_path: local.replays[0].replay_path.clone(),
+        replay_sha256: Some(bmz_updater::manifest::hash_file(&local_file).unwrap()),
+        ..Default::default()
+    }];
+    for slot in [0, 1] {
+        let record = sample_slot(&hash, slot, local_id, 500);
+        if manual {
+            play_result::save_course_replay_to_slot(&mut db, &paths, &mut plays, &record).unwrap();
+        } else {
+            use crate::config::profile_config::ReplaySlotRule;
+            assert!(
+                !play_result::save_automatic_course_replay_slot(
+                    &mut db,
+                    &paths,
+                    &record,
+                    ReplaySlotRule::BpUpdate,
+                )
+                .unwrap()
+            );
+            let unchanged = db
+                .course_replay_slot(&hash, LN_POLICY, RuleMode::Beatoraja, slot)
+                .unwrap()
+                .unwrap();
+            assert_eq!(unchanged.course_score_id, id);
+            assert!(old_path.exists());
+            assert!(
+                play_result::save_automatic_course_replay_slot(
+                    &mut db,
+                    &paths,
+                    &record,
+                    ReplaySlotRule::Always
+                )
+                .unwrap()
+            );
+        }
+        assert_eq!(old_path.exists(), slot == 0);
+        assert_eq!(old_path.parent().unwrap().exists(), slot == 0);
+        assert_eq!(db.list_course_replays(id).unwrap().len(), usize::from(slot == 0));
+        assert_eq!(db.course_score_entry_by_id(id).unwrap().is_some(), slot == 0);
+        assert_eq!(fs::read(&local_file).unwrap(), b"local stage");
+        assert_eq!(db.list_course_replays(local_id).unwrap(), local.replays);
+    }
+}
+
+#[test]
+fn reimport_does_not_delete_an_import_referenced_by_another_course_slot() {
+    use crate::storage::score_db::ScoreDatabase;
+    let mut db = ScoreDatabase::from_connection(open_conn());
+    let score = sample_score("course", 0, "NoPlay", 100);
+    let id = db.insert_imported_course_replay(&score, 0, "source", "a", None).unwrap();
+    db.upsert_course_replay_slot(&sample_slot("course", 1, id, 0)).unwrap();
+    db.insert_imported_course_replay(&score, 0, "source", "b", Some(id)).unwrap();
+    let other = db.course_replay_slot("course", LN_POLICY, RuleMode::Beatoraja, 1).unwrap();
+    assert_eq!(other.unwrap().course_score_id, id);
+    assert_eq!(db.list_course_replays(id).unwrap(), score.replays);
+}
+
+#[test]
 fn course_replay_changes_wait_for_the_key_press_writer_before_reading_slots() {
     use crate::storage::score_db::ScoreDatabase;
 
@@ -449,7 +547,8 @@ fn course_replay_changes_wait_for_the_key_press_writer_before_reading_slots() {
     let score = sample_score("course-a", 500, "Normal", 10);
     let id = db.insert_course_score(&score).unwrap();
     db.hold_key_press_writer_until_next_write();
-    db.save_manual_course_replay_slot(&sample_slot("course-a", 0, id, 500), &[]).unwrap();
+    db.save_local_course_replay_slot(&sample_slot("course-a", 0, id, 500), &[], |_| true, |_| {})
+        .unwrap();
     db.hold_key_press_writer_until_next_write();
     let imported = db.insert_imported_course_replay(&score, 1, "source", "hash", None).unwrap();
     for (slot, expected) in [(0, id), (1, imported)] {

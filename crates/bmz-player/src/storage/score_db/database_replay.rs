@@ -64,14 +64,34 @@ impl ScoreDatabase {
         Ok(true)
     }
 
-    pub(in crate::storage) fn save_manual_course_replay_slot(
+    pub(in crate::storage) fn save_local_course_replay_slot(
         &mut self,
         record: &CourseReplaySlotRecord,
         stages: &[CourseStageReplay],
-    ) -> Result<()> {
-        // With every stage already saved, the first SQL is the completeness
-        // check. Reserve the writer before reading, just as for score history.
+        should_save: impl FnOnce(Option<&CourseReplaySlotRecord>) -> bool,
+        before_commit: impl FnOnce(&[CourseReplayRecord]),
+    ) -> Result<bool> {
+        // Use one snapshot for the rule, stage links and retirement decision.
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let previous = course_score_db::course_replay_slot(
+            &tx,
+            &record.course_hash,
+            record.ln_policy,
+            record.rule_mode,
+            record.slot,
+        )?;
+        if !should_save(previous.as_ref()) {
+            return Ok(false);
+        }
+        // Incomplete attempts are omitted from rule evaluation, but can
+        // still own imported stage files.
+        let source = course_score_db::course_replay_slot_source(
+            &tx,
+            &record.course_hash,
+            record.ln_policy,
+            record.rule_mode,
+            record.slot,
+        )?;
         for stage in stages {
             link_history_replay(
                 &tx,
@@ -84,8 +104,14 @@ impl ScoreDatabase {
         }
         // Also validates that every played stage has a matching replay.
         course_score_db::upsert_course_replay_slot(&tx, record)?;
+        if let Some(old) = source.filter(|s| s.replay_only) {
+            let files = course_score_db::list_course_replays(&tx, old.course_score_id)?;
+            if course_score_db::retire_course_import(&tx, old.course_score_id)? {
+                before_commit(&files);
+            }
+        }
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     pub fn replay_slots_for_charts(&self, keys: &[ScoreKey]) -> Result<Vec<ReplaySlotSummary>> {

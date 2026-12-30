@@ -359,38 +359,42 @@ impl std::fmt::Display for CourseReplaySlotChanged {
     }
 }
 
+pub(super) enum ExpectedCourseSlot<'a> {
+    // The public database API accepts a rowid. File conversion also needs
+    // to distinguish two generations with identical source metadata.
+    Id(Option<i64>),
+    Snapshot(Option<&'a CourseReplaySlotSource>, &'a [CourseReplayRecord]),
+}
+
 pub(super) fn insert_imported_course_replay(
     conn: &mut Connection,
     record: &CourseScoreInsert,
     slot: u8,
     source_path: &str,
     source_fingerprint: &str,
-    expected_score_id: Option<i64>,
+    expected: ExpectedCourseSlot<'_>,
 ) -> Result<i64> {
     if slot > 3 {
         anyhow::bail!("course replay slot must be in 0..=3 (got {slot})");
     }
     // The import worker can check this slot while gameplay saves its key counts.
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let previous = tx
-        .query_row(
-            "SELECT slots.course_score_id, scores.replay_only
-             FROM course_replay_slots slots
-             JOIN course_scores scores ON scores.id = slots.course_score_id
-             WHERE slots.course_hash = ?1
-               AND slots.ln_policy = ?2
-               AND slots.rule_mode = ?3
-               AND slots.slot = ?4",
-            params![
-                record.course_hash,
-                record.ln_policy.as_str(),
-                record.rule_mode.as_str(),
-                slot,
-            ],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
-        )
-        .optional()?;
-    anyhow::ensure!(previous.map(|(id, _)| id) == expected_score_id, CourseReplaySlotChanged(slot));
+    let previous = course_replay_slot_source(
+        &tx,
+        &record.course_hash,
+        record.ln_policy,
+        record.rule_mode,
+        slot,
+    )?;
+    let unchanged = match expected {
+        ExpectedCourseSlot::Id(id) => previous.as_ref().map(|row| row.course_score_id) == id,
+        ExpectedCourseSlot::Snapshot(None, _) => previous.is_none(),
+        ExpectedCourseSlot::Snapshot(Some(row), stages) => {
+            previous.as_ref() == Some(row)
+                && list_course_replays(&tx, row.course_score_id)? == stages
+        }
+    };
+    anyhow::ensure!(unchanged, CourseReplaySlotChanged(slot));
     let course_score_id =
         insert_course_score_rows(&tx, record, true, "Beatoraja", source_path, source_fingerprint)?;
     if !course_replay_attempt_is_complete(&tx, course_score_id)? {
@@ -418,11 +422,22 @@ pub(super) fn insert_imported_course_replay(
             record.played_at,
         ],
     )?;
-    if let Some((previous_import_id, true)) = previous {
-        tx.execute("DELETE FROM course_scores WHERE id = ?1", params![previous_import_id])?;
+    if let Some(old) = previous.filter(|old| old.replay_only) {
+        retire_course_import(&tx, old.course_score_id)?;
     }
     tx.commit()?;
     Ok(course_score_id)
+}
+
+// Deleting the attempt cascades to its stages and slots. A second slot
+// may still need the same attempt, even after this slot was replaced.
+pub(super) fn retire_course_import(tx: &Transaction<'_>, id: i64) -> Result<bool> {
+    Ok(tx.execute(
+        "DELETE FROM course_scores WHERE id = ?1 AND replay_only = 1
+             AND replay_source_kind = 'Beatoraja'
+             AND NOT EXISTS (SELECT 1 FROM course_replay_slots WHERE course_score_id = ?1)",
+        [id],
+    )? == 1)
 }
 
 pub(super) fn course_replay_slot_source(

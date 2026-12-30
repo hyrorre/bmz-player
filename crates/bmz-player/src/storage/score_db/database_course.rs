@@ -52,7 +52,7 @@ impl ScoreDatabase {
             slot,
             source_path,
             source_fingerprint,
-            expected_score_id,
+            super::super::course_score_db::ExpectedCourseSlot::Id(expected_score_id),
         )
     }
 

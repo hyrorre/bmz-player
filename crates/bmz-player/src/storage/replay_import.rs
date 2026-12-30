@@ -23,8 +23,8 @@ use super::beatoraja_replay::{
 use super::library_db::{ChartListItem, LibraryDatabase};
 use super::replay::{ReplayFile, imported_course_replay_file_name, replay_slot_file_name};
 use super::score_db::{
-    CourseReplayRecord, CourseScoreChartRecord, CourseScoreInsert, ReplaySlotImport,
-    ReplaySlotRecord, ScoreDatabase, ScoreKey, ScoreSourceKind,
+    CourseReplayRecord, CourseReplaySlotRecord, CourseScoreChartRecord, CourseScoreInsert,
+    ReplaySlotImport, ReplaySlotRecord, ScoreDatabase, ScoreKey, ScoreSourceKind,
 };
 
 mod history;
@@ -564,9 +564,51 @@ impl LocalSlotCleanup {
         }
     }
 
+    pub(super) fn record_course(
+        &mut self,
+        paths: &ProfilePaths,
+        record: &CourseReplaySlotRecord,
+        stages: &[CourseReplayRecord],
+    ) {
+        if let Err(error) = record_course_stages(
+            &mut self.0,
+            paths,
+            &record.course_hash,
+            record.ln_policy,
+            record.rule_mode,
+            stages,
+        ) {
+            tracing::warn!(%error, "kept displaced course stages after cleanup log failure");
+        }
+    }
+
     pub(super) fn finish(mut self, db: &ScoreDatabase, paths: &ProfilePaths) {
         self.0.finish(db, paths);
     }
+}
+
+fn record_course_stages(
+    cleanup: &mut journal::Journal,
+    paths: &ProfilePaths,
+    course_hash: &str,
+    ln_policy: crate::ln_policy::LnScorePolicy,
+    rule_mode: RuleMode,
+    stages: &[CourseReplayRecord],
+) -> Result<()> {
+    for old in stages {
+        let Ok(position) = usize::try_from(old.position) else { continue };
+        let file = old.replay_path.rsplit('/').next().unwrap_or_default();
+        // The last slot referencing a shared attempt may not be its initial slot.
+        if (0..4).any(|slot| {
+            let name =
+                imported_course_replay_file_name(course_hash, ln_policy, rule_mode, slot, position);
+            file == name || file == name.replace(".bmzreplay", ".toml")
+        }) {
+            cleanup.remember_original(paths, &old.replay_path);
+            cleanup.record(paths, &old.replay_path)?;
+        }
+    }
+    Ok(())
 }
 
 fn protected_slot_message(row: &ReplaySlotRecord) -> String {
@@ -1045,6 +1087,9 @@ fn import_course_replay(
         &target.definition,
         ln_setting,
     )?;
+    // Read the source and stage paths in one SQLite snapshot. The last
+    // replay-only row can be deleted and its ID reused during conversion.
+    let read = score_db.conn().unchecked_transaction()?;
     let previous =
         score_db.course_replay_slot_source(&target.course_hash, ln_policy, rule_mode, slot)?;
     if let Some(previous) = previous.as_ref()
@@ -1060,10 +1105,12 @@ fn import_course_replay(
     let prior = previous
         .as_ref()
         .filter(|row| row.replay_only && row.source_kind == ScoreSourceKind::Beatoraja.as_str());
-    let old_replays = match prior {
+    let previous_stages = match &previous {
         Some(row) => score_db.list_course_replays(row.course_score_id)?,
         None => Vec::new(),
     };
+    read.commit()?;
+    let old_replays = if prior.is_some() { previous_stages.as_slice() } else { &[] };
     let device_key = |hash: &str| (target.course_hash.clone(), ln_policy, slot, hash.to_owned());
     if !request.replace_device_kind
         && let Some(row) = prior
@@ -1096,21 +1143,14 @@ fn import_course_replay(
 
     // A completed import or an interrupted conversion can leave stages
     // behind. Journal both generations, but collect only unreferenced files.
-    for old in &old_replays {
-        let Ok(position) = usize::try_from(old.position) else { continue };
-        let name = imported_course_replay_file_name(
-            &target.course_hash,
-            ln_policy,
-            rule_mode,
-            slot,
-            position,
-        );
-        let file = old.replay_path.rsplit('/').next().unwrap_or_default();
-        if file == name || file == name.replace(".bmzreplay", ".toml") {
-            cleanup.remember_original(profile_paths, &old.replay_path);
-            cleanup.record(profile_paths, &old.replay_path)?;
-        }
-    }
+    record_course_stages(
+        cleanup,
+        profile_paths,
+        &target.course_hash,
+        ln_policy,
+        rule_mode,
+        old_replays,
+    )?;
     let mut id = [0; SLOT_GENERATION_LENGTH / 2];
     getrandom::getrandom(&mut id).map_err(|error| anyhow::anyhow!("course replay ID: {error}"))?;
     let generation = format!("course-import-{}", super::common::hash_to_hex(&id));
@@ -1202,12 +1242,13 @@ fn import_course_replay(
         replays: replay_records,
         achieved_trophies: Vec::new(),
     };
-    score_db.insert_imported_course_replay(
+    super::course_score_db::insert_imported_course_replay(
+        score_db.conn_mut(),
         &record,
         slot,
         &source_path.to_string_lossy(),
         &source_fingerprint,
-        previous.as_ref().map(|row| row.course_score_id),
+        super::course_score_db::ExpectedCourseSlot::Snapshot(previous.as_ref(), &previous_stages),
     )?;
     Ok(ImportOneOutcome::ImportedCourse { replaced: previous.is_some() })
 }
@@ -3686,6 +3727,15 @@ mod tests {
 
     #[test]
     fn course_slot_changed_during_conversion_is_reported_as_protected() {
+        check_course_slot_change(false);
+    }
+
+    #[test]
+    fn course_slot_reusing_a_deleted_id_and_source_keeps_its_new_stages() {
+        check_course_slot_change(true);
+    }
+
+    fn check_course_slot_change(reuse_id: bool) {
         let root = tempfile::tempdir().unwrap();
         let (mut library, _) = databases();
         register_grade_course(&mut library);
@@ -3707,7 +3757,44 @@ mod tests {
         // WAL readers see the previous slot until the importer has staged
         // its replacement. The pending writer commits before the slot CAS.
         let writer = Connection::open(&paths.score_db).unwrap();
-        writer.execute_batch("BEGIN IMMEDIATE; DELETE FROM course_replay_slots").unwrap();
+        writer.execute_batch("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE").unwrap();
+        let mut replacement = Vec::new();
+        if reuse_id {
+            // After the last reference to a replay-only attempt goes away,
+            // SQLite can reuse its rowid even for a different generation
+            // of the very same BRD.
+            let stages = scores.list_course_replays(1).unwrap();
+            assert!(!stages.is_empty());
+            writer
+                .execute_batch(
+                    "CREATE TEMP TABLE saved AS SELECT * FROM course_scores;
+                 CREATE TEMP TABLE charts AS SELECT * FROM course_score_charts;
+                 CREATE TEMP TABLE slots AS SELECT * FROM course_replay_slots;
+                 DELETE FROM course_scores;
+                 UPDATE saved SET id=NULL;
+                 INSERT INTO course_scores SELECT * FROM saved;
+                 INSERT INTO course_score_charts SELECT * FROM charts;
+                 INSERT INTO course_replay_slots SELECT * FROM slots;",
+                )
+                .unwrap();
+            let dir = "replay/course-import-123456789abc";
+            fs::create_dir(paths.root_dir.join(dir)).unwrap();
+            for mut stage in stages {
+                let file = stage.replay_path.rsplit('/').next().unwrap();
+                let new = format!("{dir}/{file}");
+                fs::copy(paths.root_dir.join(&stage.replay_path), paths.root_dir.join(&new))
+                    .unwrap();
+                writer.execute(
+                    "INSERT INTO course_replays (course_score_id, position, chart_sha256, replay_path)
+                     VALUES (1, ?1, ?2, ?3)",
+                    rusqlite::params![stage.position, crate::storage::common::hash_to_hex(&stage.chart_sha256), &new],
+                ).unwrap();
+                stage.replay_path = new;
+                replacement.push(stage);
+            }
+        } else {
+            writer.execute("DELETE FROM course_replay_slots", []).unwrap();
+        }
         let profile = paths.root_dir.clone();
         let competing = std::thread::spawn(move || {
             let deadline = Instant::now() + std::time::Duration::from_secs(5);
@@ -3726,6 +3813,12 @@ mod tests {
         assert_eq!(report.unsupported, 0);
         assert_eq!(report.imported, 0);
         assert_eq!(report.issues[0].kind, ReplayImportIssueKind::ProtectedSlot);
+        if reuse_id {
+            assert_eq!(scores.list_course_replays(1).unwrap(), replacement);
+            assert!(
+                replacement.iter().all(|stage| paths.root_dir.join(&stage.replay_path).is_file())
+            );
+        }
         assert_eq!(fs::read_dir(&paths.replay_dir).unwrap().count(), 1);
     }
 

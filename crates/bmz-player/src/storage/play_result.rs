@@ -460,10 +460,50 @@ pub(crate) fn save_course_replay_to_slot(
             });
         }
     }
-    db.save_manual_course_replay_slot(record, &links)?;
+    commit_course_slot(db, paths, record, &links, ReplaySlotRule::Always)?;
     files.commit();
     *stages = prepared;
     Ok(())
+}
+
+pub(crate) fn save_automatic_course_replay_slot(
+    db: &mut ScoreDatabase,
+    paths: &ProfilePaths,
+    record: &CourseReplaySlotRecord,
+    rule: ReplaySlotRule,
+) -> Result<bool> {
+    if rule == ReplaySlotRule::Disabled {
+        return Ok(false);
+    }
+    commit_course_slot(db, paths, record, &[], rule)
+}
+
+fn commit_course_slot(
+    db: &mut ScoreDatabase,
+    paths: &ProfilePaths,
+    record: &CourseReplaySlotRecord,
+    stages: &[CourseStageReplay],
+    rule: ReplaySlotRule,
+) -> Result<bool> {
+    let candidate = CandidateMetrics {
+        ex_score: record.ex_score,
+        bp: record.bp,
+        cb: record.bp,
+        max_combo: record.max_combo,
+        clear_rank: record.clear_rank,
+    };
+    let mut cleanup = super::replay_import::LocalSlotCleanup::default();
+    let saved = db.save_local_course_replay_slot(
+        record,
+        stages,
+        |previous| {
+            let metrics = previous.map(|p| (p.ex_score, p.bp, p.max_combo, p.clear_rank));
+            slot_rule_passes(rule, metrics, &candidate)
+        },
+        |files| cleanup.record_course(paths, record, files),
+    )?;
+    cleanup.finish(db, paths);
+    Ok(saved)
 }
 
 pub fn save_replay_to_slot(

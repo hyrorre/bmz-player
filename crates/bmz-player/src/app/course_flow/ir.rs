@@ -287,38 +287,9 @@ impl WinitApp {
         clear_rank: u8,
     ) -> [bool; 4] {
         let slot_rules = self.boot.profile_config.replay.slot_rules;
-        let candidate = crate::storage::play_result::CandidateMetrics {
-            ex_score,
-            bp,
-            cb: bp,
-            max_combo,
-            clear_rank,
-        };
         let mut saved_slots = [false; 4];
         for (slot_index, &rule) in slot_rules.iter().enumerate() {
             let slot = slot_index as u8;
-            let prev = match self.boot.score_db.course_replay_slot(
-                course_hash,
-                ln_policy,
-                rule_mode,
-                slot,
-            ) {
-                Ok(record) => record,
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        course_hash,
-                        rule_mode = rule_mode.as_str(),
-                        slot,
-                        "failed to read course_replay_slot; skipping rule eval"
-                    );
-                    continue;
-                }
-            };
-            let prev_metrics = prev.as_ref().map(|p| (p.ex_score, p.bp, p.max_combo, p.clear_rank));
-            if !crate::storage::play_result::slot_rule_passes(rule, prev_metrics, &candidate) {
-                continue;
-            }
             let record = crate::storage::score_db::CourseReplaySlotRecord {
                 course_hash: course_hash.to_string(),
                 ln_policy,
@@ -332,8 +303,13 @@ impl WinitApp {
                 max_combo,
                 clear_rank,
             };
-            match self.boot.score_db.upsert_course_replay_slot(&record) {
-                Ok(()) => saved_slots[slot_index] = true,
+            match crate::storage::play_result::save_automatic_course_replay_slot(
+                &mut self.boot.score_db,
+                &self.boot.profile_paths,
+                &record,
+                rule,
+            ) {
+                Ok(saved) => saved_slots[slot_index] = saved,
                 Err(error) => {
                     tracing::warn!(
                         %error,
