@@ -160,7 +160,7 @@ enum Verdict {
 }
 ```
 
-`Outcome`、`SeatResult` は現行の型のまま。`RoundRecord` は `attempt_id: AttemptId` を足す（`#[serde(default)]`）。`RoomState` に `last_settled: Option<SettledRecord { attempt_id, outcome, results }>` を足す（`#[serde(default, skip_serializing_if = "Option::is_none")]`）。ホストは試行が確定するたび（`Decided`、`Void` のどちらも。`Cx::finish`）に更新し、次の確定まで残す。`PROTOCOL` は 2 のまま進めない（2は未配布で、新しい項目は読み捨てられる）。全員が棄権相当の無効は `Outcome::Void { reason: AbortReason { code, seat: None, stage: None } }` で表す。
+`Outcome`、`SeatResult` は現行の型のまま。`RoundRecord` は `attempt_id: AttemptId` を足す（`#[serde(default)]`）。`RoomState` に `last_settled: Option<SettledRecord { attempt_id, outcome, results }>` を足す（`#[serde(default, skip_serializing_if = "Option::is_none")]`）。ホストは試行が確定するたび（`Decided`、`Void` のどちらも。`Cx::finish`）に更新し、次の確定まで残す。その後、確定した時点のラウンド番号と通算の勝ち数を `SettledRecord.standing: Option<Standing { round, scores }>` と `RoundRecord.scores: Option<Vec<Score>>` に足し、`RoundFinished.standing` で渡す（次の試合に移った後で出す通知が、部屋の値を使わないため）。`PROTOCOL` は 2 のまま進めない（2は未配布で、新しい項目は読み捨てられる）。全員が棄権相当の無効は `Outcome::Void { reason: AbortReason { code, seat: None, stage: None } }` で表す。
 
 ### 3.4 `LocalPlay`
 

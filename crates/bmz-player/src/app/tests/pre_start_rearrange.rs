@@ -639,3 +639,38 @@ fn pre_start_rearrange_app_cases() {
     case_abort_keeps_settled_arrange_for_e2_and_e1(&event_loop);
     case_pre_ready_e3_rearrange_sends_no_obs_notice(&event_loop);
 }
+
+/// The quick retries are closed in an arena room: before READY with E3, and from the ending
+/// of a stopped play.
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn quick_retries_are_closed_in_an_arena_room() {
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+
+    let mut fixture = new_loading_app(&event_loop);
+    let app = &mut fixture.app;
+    enable_e3_shortcut(app);
+    super::arena::join(app);
+    assert!(!route_key(app, KeyCode::KeyE, true, false));
+    assert!(!app.play.pre_start_rearrange_requested);
+    fixture.cleanup();
+
+    let mut fixture = new_loading_app(&event_loop);
+    let app = &mut fixture.app;
+    super::arena::join(app);
+    assert!(app.stop_play_like_escape("test escape during loading"));
+    assert_pre_start_abort_ending(app);
+    let event = ControlInputEvent::keyboard_parts(
+        PhysicalKey::Code(KeyCode::KeyQ),
+        ElementState::Pressed,
+        false,
+    );
+    app.input.track_control(&event);
+    let input = app.resolve_control_event(event);
+    app.sync_play_control_holds_from_pressed_controls();
+    assert!(!app.handle_quick_retry_control(&input), "the press is not taken");
+    assert_pre_start_abort_ending(app);
+    assert!(!app.arena.refused_start, "closed before a start was asked for");
+    fixture.cleanup();
+}

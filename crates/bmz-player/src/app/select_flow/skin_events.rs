@@ -43,6 +43,8 @@ impl WinitApp {
         // Lua custom events can request play without a fresh key or pointer event.
         if self.select_navigation_pending()
             || self.ui.egui.as_ref().is_some_and(EguiLayer::import_deletion_blocks_input)
+            // The volumes of the mixer stay adjustable while something is decided in a room.
+            || (self.arena_select_locked() && !(20..=29).contains(&event_id))
         {
             return;
         }
@@ -684,7 +686,7 @@ impl WinitApp {
     }
 
     pub(super) fn toggle_select_constant(&mut self) {
-        if !self.begin_selected_play_mode_edit() {
+        if self.arena_options_fixed() || !self.begin_selected_play_mode_edit() {
             return;
         }
         self.boot.profile_config.lane.constant_enabled =

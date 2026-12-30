@@ -3,19 +3,34 @@ use super::*;
 #[derive(Debug, Clone)]
 pub(in crate::app) enum SelectListAction {
     Enter(String),
-    EnterDifficulty { path: String, difficulty: u8 },
+    EnterDifficulty {
+        path: String,
+        difficulty: u8,
+    },
     CycleOwnedKeys(bool),
     Refresh,
     RefreshDownloads,
     RefreshSelectedChartFolder(String),
     Exit,
+    /// Opens `path` with the chart under the cursor, whatever the key and difficulty filters are.
+    ShowChart {
+        path: String,
+        sha256: [u8; 32],
+    },
+    /// Goes back to a place left earlier.
+    Restore(Box<super::arena_flow::select::CursorPlace>),
 }
 
 impl SelectListAction {
     pub(in crate::app) fn is_navigation(&self) -> bool {
         matches!(
             self,
-            Self::Enter(_) | Self::EnterDifficulty { .. } | Self::CycleOwnedKeys(_) | Self::Exit
+            Self::Enter(_)
+                | Self::EnterDifficulty { .. }
+                | Self::CycleOwnedKeys(_)
+                | Self::Exit
+                | Self::ShowChart { .. }
+                | Self::Restore(_)
         )
     }
 }
@@ -37,6 +52,9 @@ impl PreparedSelectList {
         parent_items: &[SelectItem],
         titles: &mut Vec<Option<String>>,
     ) {
+        if let SelectListAction::Restore(place) = action {
+            titles.clone_from(&place.titles);
+        }
         titles.resize(self.folder_stack.len(), None);
         if let SelectListAction::Enter(path) | SelectListAction::EnterDifficulty { path, .. } =
             action
@@ -88,6 +106,20 @@ pub(in crate::app) fn prepare_select_list(
         }
         SelectListAction::RefreshSelectedChartFolder(folder_path) => {
             key = Some(SelectItemKey::ChartFolder(folder_path.clone()));
+        }
+        SelectListAction::ShowChart { path, sha256 } => {
+            if stack.last() != Some(path) {
+                stack.push(path.clone());
+                indices.push(index);
+            }
+            index = 0;
+            key = Some(SelectItemKey::ChartSha256(*sha256));
+        }
+        SelectListAction::Restore(place) => {
+            stack.clone_from(&place.folder_stack);
+            indices.clone_from(&place.selected_index_stack);
+            index = place.selected_index;
+            key.clone_from(&place.selected_key);
         }
         SelectListAction::Refresh
         | SelectListAction::RefreshDownloads

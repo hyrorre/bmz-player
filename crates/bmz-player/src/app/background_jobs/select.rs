@@ -194,6 +194,7 @@ impl WinitApp {
         result: Result<super::super::select_list_loader::LoadedSelectList>,
     ) {
         let started_at = Instant::now();
+        self.arena_on_list_loaded(&action, result.is_ok());
         let loaded = match result {
             Ok(loaded) => loaded,
             Err(error) => {
@@ -301,7 +302,10 @@ impl WinitApp {
             );
         }
         match action {
-            SelectListAction::Enter(_) | SelectListAction::EnterDifficulty { .. } => {
+            SelectListAction::Enter(_)
+            | SelectListAction::EnterDifficulty { .. }
+            | SelectListAction::ShowChart { .. }
+            | SelectListAction::Restore(_) => {
                 self.play_select_folder_feedback(SoundType::FolderOpen)
             }
             SelectListAction::CycleOwnedKeys(_) => {

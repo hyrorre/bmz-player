@@ -424,6 +424,7 @@ impl WinitApp {
     }
 
     pub(super) fn show_play_load_error(&mut self, error: &str) {
+        self.arena_load_failed();
         let text = Localizer::new(self.boot.profile_config.ui.locale());
         let mut args = FluentArgs::new();
         // The overlay has no automatic wrapping. Put error-chain contexts on

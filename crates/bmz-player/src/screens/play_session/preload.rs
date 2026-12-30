@@ -4,7 +4,12 @@ use bmz_core::key_mode::SourceKeyMode;
 use std::collections::HashSet;
 use std::time::Instant;
 
+/// The options of an arena play, as the room compares them.
 pub(crate) mod arena_options;
+
+#[cfg(test)]
+mod arena_options_tests;
+
 #[cfg(test)]
 mod replay_tests;
 
@@ -336,6 +341,9 @@ mod auto_scratch_rule_tests {
                 let transformed = transform(text, &options(rule));
                 let expected = if rule == RuleMode::Lr2 { lr2 } else { others };
                 assert_eq!(transformed.assist_runtime.level, expected, "{rule:?} {text:?}");
+                // What an arena room is told the play applied.
+                let applied = transformed.applied_arrange.auto_scratch_applied;
+                assert_eq!(applied, expected == Assist, "{rule:?} {text:?}");
             }
         }
     }
@@ -2582,12 +2590,13 @@ fn transform_chart_for_play(
     // スクラッチへ移ったノーツも自動演奏の対象として数える。
     let auto_scratch_lanes = auto_scratch_chart_lanes(options, applied.modes());
     if !applied_double_option.is_battle() && !auto_scratch_lanes.is_empty() {
-        crate::assist::merge_auto_scratch_assist_level(
+        let assisted = crate::assist::merge_auto_scratch_assist_level(
             &mut assist_runtime,
             &mut chart,
             auto_scratch_lanes,
             options.chart_rule(),
         );
+        applied_arrange.auto_scratch_applied = assisted;
     }
     applied_arrange.double_option = applied_double_option;
     applied_arrange.bms_random_choices = import.bms_random_choices;

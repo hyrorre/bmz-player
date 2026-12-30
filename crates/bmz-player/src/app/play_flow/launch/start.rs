@@ -502,7 +502,13 @@ impl WinitApp {
         chart_id: i64,
         mut active_play: StartedInputPlaySession,
     ) {
-        if self.arena_refuses_at_lowest_level(chart_id) {
+        let arena_tag = self
+            .play
+            .pending_play_start
+            .as_ref()
+            .filter(|pending| pending.chart_id == chart_id)
+            .and_then(|pending| pending.options.arena);
+        if self.arena_refuses_at_lowest_level(chart_id, arena_tag) {
             return;
         }
         let chart_sha256 = active_play.running.session.chart.identity.file_sha256;
@@ -660,5 +666,6 @@ impl WinitApp {
         // 曲情報なしで送った Presence を実際の譜面情報で置き換える。
         self.publish_discord_presence_for_scene(AppSceneKind::Play);
         self.update_play_exit_hold_timer();
+        self.arena_announce_play();
     }
 }

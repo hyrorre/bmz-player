@@ -555,8 +555,12 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                     if !self.select_navigation_pending() {
                         self.advance_select_option_session();
                         self.update_select_option_panel();
-                        self.advance_select_hold_move(Instant::now());
-                        self.advance_select_ir_battle_hold();
+                        if self.arena_select_locked() {
+                            self.clear_select_hold();
+                        } else {
+                            self.advance_select_hold_move(Instant::now());
+                            self.advance_select_ir_battle_hold();
+                        }
                         self.advance_select_analog_scroll();
                         self.advance_detail_value_repeat();
                     }

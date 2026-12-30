@@ -84,18 +84,18 @@ pub fn merge_arrange_assist_level(
 /// 採点対象ノーツが無ければアシスト扱いにしない。LR2ルールは採点対象外でもプレーに
 /// 影響する地雷・ポーション・フリーゾーンも数え、不可視ノーツは数えない。
 /// 呼び出し側は全譜面オプション適用後、ノーツを表示用に置き換える前の譜面と、
-/// プレイヤーが判定されるスクラッチレーンを渡す。
+/// プレイヤーが判定されるスクラッチレーンを渡す。自動演奏がプレイヤーの代わりをする
+/// 譜面なら`true`。LR2ルールの分岐譜面は、アシスト扱いをプレイ中に決めても`true`。
 pub fn merge_auto_scratch_assist_level(
     runtime: &mut AssistRuntime,
     chart: &mut PlayableChart,
     scratch_lanes: &[Lane],
     rule: RuleMode,
-) {
-    let apply_now = if rule == RuleMode::Lr2 {
+) -> bool {
+    let takes_from_player = if rule == RuleMode::Lr2 {
         let first = auto_scratch::first_auto_scratch_time(chart, scratch_lanes);
         chart.metadata.lr2_auto_scratch_from = first;
-        // 未確定の DEFAULT にだけあるノーツを数えないよう、分岐譜面の判定はプレイ中に行う。
-        first.is_some() && chart.metadata.conditional.is_none()
+        first.is_some()
     } else {
         scratch_lanes.iter().any(|lane| {
             chart
@@ -104,9 +104,12 @@ pub fn merge_auto_scratch_assist_level(
                 .is_some_and(|notes| notes.iter().any(|note| note.kind.is_scored_head()))
         })
     };
-    if apply_now {
+    // 未確定の DEFAULT にだけあるノーツを数えないよう、分岐譜面の判定はプレイ中に行う。
+    let decided_in_play = rule == RuleMode::Lr2 && chart.metadata.conditional.is_some();
+    if takes_from_player && !decided_in_play {
         runtime.level = runtime.level.max(AssistLevel::Assist);
     }
+    takes_from_player
 }
 
 /// Check all raw rates, including scratch rates that do not directly
