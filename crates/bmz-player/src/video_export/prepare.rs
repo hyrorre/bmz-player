@@ -23,7 +23,7 @@ use bmz_gameplay::input::backend::NullInputBackend;
 use bmz_render::snapshot::DifficultyTableMemberships;
 
 #[derive(Clone)]
-#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(any(windows, test), derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct ResultBest {
     pub clear: String,
     pub max_combo: Option<u32>,
@@ -52,7 +52,7 @@ pub(super) struct ExportInputs {
     pub prepared_chart: PreparedPlayChart,
     library: LibraryDatabase,
     chart_id: i64,
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     encoding: Option<String>,
     #[cfg(windows)]
     sound_files: Vec<(PathBuf, SoundFileStamp)>,
@@ -166,7 +166,7 @@ pub(crate) fn registered_slot_selection(
         return Ok(None);
     }
     let db = LibraryDatabase::open_read_only(&paths.library_db)?;
-    let charts = db.list_charts_by_sha256(sha256)?;
+    let charts = db.export_charts_by_sha256(sha256)?;
     let Some(mut chart) = charts.first() else { return Ok(None) };
     if charts.len() > 1
         && let Some(id) = db.chart_id_by_chart_file_path(chart_path)?
@@ -221,7 +221,7 @@ pub(super) fn load_inputs_with_seed(
         0,
         Some(&paths.library_db),
     )?;
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     let encoding = library
         .chart_encoding(&imported.chart.identity.file_sha256)?
         .1
@@ -330,12 +330,13 @@ pub(super) fn load_inputs_with_seed(
     };
     // Result exports have already frozen the source slot and copied the played HS-FIX.
     // A new import can select another branch and must not overwrite that slot.
-    if result_mode.is_none() && imported.chart.metadata.lr2_dsc {
+    if result_mode.is_none() {
         let rule =
             replay.as_ref().and_then(ReplayFile::playback_rule).unwrap_or(profile.play.rule_mode);
         let version = replay.as_ref().map(ReplayFile::lr2_read_version).unwrap_or_default();
-        let actual = crate::play_key_modes::playback_source_mode(&imported.chart, rule, version);
-        profile.activate_input_mode(bmz_core::key_mode::PlayKeyModes::native(actual).input());
+        if crate::play_key_modes::uses_lr2_dsc_layout(&imported.chart, rule, version) {
+            profile.activate_input_mode(bmz_core::key_mode::InputKeyMode::K9);
+        }
     }
     // The export profile is a private copy. Keep chart loading, judgement
     // and skin queries on the same rule even for an externally opened replay.
@@ -398,7 +399,7 @@ pub(super) fn load_inputs_with_seed(
         prepared_chart,
         library,
         chart_id: imported.chart_id,
-        #[cfg(windows)]
+        #[cfg(any(windows, test))]
         encoding,
         #[cfg(windows)]
         sound_files,
@@ -611,7 +612,7 @@ fn validate_sound_files(
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct DirectInputs {
     result_best: Option<ResultBest>,
@@ -621,16 +622,18 @@ pub(super) struct DirectInputs {
     difficulty_tables: Vec<bmz_render::snapshot::DifficultyTableMembership>,
     archive_generation: Option<String>,
     encoding: Option<String>,
+    #[cfg(windows)]
     sound_files: Vec<(PathBuf, SoundFileStamp)>,
     profile_toml: String,
     source_mode: bmz_core::lane::KeyMode,
+    input_mode: bmz_core::lane::KeyMode,
     best: Option<u32>,
     ghost: Option<Vec<u8>>,
     replay: Option<ReplayFile>,
     seed: u64,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 impl ExportInputs {
     pub fn direct_inputs(&self) -> Result<DirectInputs> {
         let mut profile = self.profile.clone();
@@ -648,10 +651,12 @@ impl ExportInputs {
                 .as_ref()
                 .map(|r| r.generation().to_owned()),
             encoding: self.encoding.clone(),
+            #[cfg(windows)]
             sound_files: self.sound_files.clone(),
             // Use the profile's native format to preserve NaN and infinity.
             profile_toml: toml::to_string(&profile)?,
             source_mode: profile.active_source_mode.raw(),
+            input_mode: profile.active_play_mode.raw(),
             best: self.best,
             ghost: self.ghost.clone(),
             replay: self.replay.clone(),
@@ -660,7 +665,7 @@ impl ExportInputs {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 impl DirectInputs {
     pub fn prepare(self, options: &VideoExportOptions) -> Result<ExportInputs> {
         let Self {
@@ -671,9 +676,11 @@ impl DirectInputs {
             difficulty_tables,
             archive_generation,
             encoding,
+            #[cfg(windows)]
             sound_files,
             profile_toml,
             source_mode,
+            input_mode,
             best,
             ghost,
             replay,
@@ -698,10 +705,11 @@ impl DirectInputs {
                 encoder::DirectFailure("chart changed before starting DX12 export".into()).into()
             );
         }
-        // This mirror was serialized with the chosen native slot already active.
-        let modes = bmz_core::key_mode::PlayKeyModes::from_import(source_mode);
-        profile.active_source_mode = modes.source();
-        profile.active_play_mode = modes.input();
+        // The active profile mirror is already populated. Its input slot can
+        // differ from the source slot, e.g. for an LR2 DSC re-read.
+        profile.active_source_mode = bmz_core::key_mode::SourceKeyMode::new(source_mode);
+        profile.active_play_mode =
+            bmz_core::key_mode::PlayKeyModes::from_import(input_mode).input();
         profile.set_cli_play(options.play_overrides.clone());
         let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
         let prepared_chart = prepare_play_chart(&library, imported.chart_id, &play_options, false)?;
@@ -719,6 +727,7 @@ impl DirectInputs {
             library,
             chart_id: imported.chart_id,
             encoding,
+            #[cfg(windows)]
             sound_files,
             play_options,
             profile,

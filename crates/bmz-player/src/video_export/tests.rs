@@ -209,7 +209,6 @@ fn archive_export_prepare_resolves_media_and_replay_by_internal_chart_hash() {
     assert!(Path::new(&chart.metadata.stage_file).is_absolute());
 }
 
-#[cfg(windows)]
 #[test]
 fn direct_worker_snapshot_preserves_legacy_replay_layout_and_nonfinite_profile_fields() {
     use crate::config::profile_config::KeyModeConversionConfig;
@@ -466,7 +465,6 @@ impl Fixture {
         self.save_replay_at_freq(0, bmz_core::freq::FreqAudioMode::Frequency);
     }
 
-    #[cfg(windows)]
     fn use_legacy_replay_with_scratch_conversion(&mut self) {
         use crate::config::{
             load::load_profile_config, profile_config::KeyModeConversionConfig,
@@ -607,6 +605,8 @@ impl Fixture {
         )
         .with_freq_semitones(freq);
         file.freq_audio_mode = mode;
+        // A current play result records the rule in both the file and the slot.
+        file.rule_mode = Some(key.rule_mode);
         let replay_root = self.root.join("profiles/default/replay");
         fs::create_dir_all(&replay_root).unwrap();
         crate::storage::replay::save_replay(&replay_root.join("fixture.json"), &file).unwrap();
@@ -1294,8 +1294,10 @@ fn result_worker_uses_original_score_slot_and_played_hs_fix() {
             assert_eq!(serialized.play.rule_mode, RuleMode::Beatoraja);
         }
         queued.result_replay = result_snapshot(&fixture).result_replay;
-        // Exercise the snapshot fallback without a recorded LN override.
-        queued.result_replay.as_mut().unwrap().ln_policy.clear();
+        // Exercise the snapshot fallback for old files without rule or LN overrides.
+        let legacy = queued.result_replay.as_mut().unwrap();
+        legacy.rule_mode = None;
+        legacy.ln_policy.clear();
         let prepared = prepare::load_inputs_with_profile(
             &fixture.options,
             &fixture.paths,
@@ -1315,6 +1317,12 @@ fn result_worker_uses_original_score_slot_and_played_hs_fix() {
 }
 
 fn registered_random_slot() -> (Fixture, ProfileConfig, crate::storage::library_db::ChartListItem) {
+    random_slot_with_header("")
+}
+
+fn random_slot_with_header(
+    header: &str,
+) -> (Fixture, ProfileConfig, crate::storage::library_db::ChartListItem) {
     use crate::config::{load::load_profile_config, save::save_profile_config};
     use crate::storage::library_db::LibraryDatabase;
     use crate::storage::migration::{LIBRARY_MIGRATIONS, run_migrations};
@@ -1323,7 +1331,7 @@ fn registered_random_slot() -> (Fixture, ProfileConfig, crate::storage::library_
     let mut fixture = Fixture::new();
     fs::write(
         &fixture.options.chart,
-        "#BPM 120\n#WAV01 click.wav\n#00111:01\n#RANDOM 2\n#IF 2\n#00219:01\n#ENDIF\n#ENDRANDOM\n",
+        format!("{header}#BPM 120\n#WAV01 click.wav\n#00111:01\n#RANDOM 2\n#IF 2\n#00219:01\n#ENDIF\n#ENDRANDOM\n"),
     )
     .unwrap();
     let path = fixture.root.join("profiles/default/profile.toml");
@@ -1371,6 +1379,114 @@ fn replay_slot_uses_the_registered_layout_independent_of_the_import_seed() {
         assert_eq!(prepared.profile.active_source_mode, SourceKeyMode::K7);
         assert_eq!(prepared.play.score_key.rule_mode, RuleMode::Beatoraja);
         assert_eq!(prepared.play.applied_arrange.bms_random_choices, [2]);
+    }
+}
+
+#[test]
+fn replay_slot_reads_the_registered_layout_before_the_first_v53_library_migration() {
+    use crate::storage::library_db::LibraryDatabase;
+    use bmz_core::key_mode::SourceKeyMode;
+
+    let (fixture, profile, row) = registered_random_slot();
+    let path = &fixture.paths.library_db;
+    let db = LibraryDatabase::open(path).unwrap();
+    db.conn()
+        .execute_batch("ALTER TABLE charts DROP COLUMN lr2_dsc; PRAGMA user_version=52;")
+        .unwrap();
+    drop(db);
+    let slot = prepare::registered_slot_selection(
+        &fixture.paths,
+        &fixture.options.chart,
+        row.sha256,
+        &profile,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(slot.source_mode, SourceKeyMode::K7.raw());
+    // The fallback import selects the wrong (5K) bucket at this seed.
+    let prepared = prepare::load_inputs_with_seed(
+        &fixture.options,
+        &fixture.paths,
+        Some("default"),
+        None,
+        4096,
+    )
+    .unwrap()
+    .start()
+    .unwrap();
+    assert_eq!(prepared.play.applied_arrange.bms_random_choices, [2]);
+    let db = LibraryDatabase::open_read_only(path).unwrap();
+    let version: i64 =
+        db.conn().pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+    assert_eq!(version, 52);
+    assert!(db.conn().prepare("SELECT lr2_dsc FROM charts").is_err());
+}
+
+#[test]
+fn replay_slot_keeps_the_registered_input_settings_for_a_random_dsc_chart() {
+    use crate::config::{profile_config::HsFixConfig, save::save_profile_config};
+    use bmz_core::key_mode::InputKeyMode;
+    use bmz_gameplay::rule::RuleMode;
+
+    let (fixture, mut profile, row) = random_slot_with_header("#FP/DSC\n");
+    assert!(row.lr2_dsc);
+    profile.activate_play_mode(InputKeyMode::K5);
+    profile.play.rule_mode = RuleMode::Beatoraja;
+    profile.play.hs_fix = HsFixConfig::StartBpm;
+    profile.activate_play_mode(InputKeyMode::K7);
+    profile.play.hs_fix = HsFixConfig::MaxBpm;
+    save_profile_config(&fixture.root.join("profiles/default/profile.toml"), &profile).unwrap();
+
+    for seed in [0, 4096] {
+        let inputs = prepare::load_inputs_with_seed(
+            &fixture.options,
+            &fixture.paths,
+            Some("default"),
+            None,
+            seed,
+        )
+        .unwrap();
+        let check = |prepared: prepare::Prepared| {
+            assert_eq!(prepared.play.applied_arrange.bms_random_choices, [2]);
+            assert_eq!(prepared.play.session.key_modes().input(), InputKeyMode::K7);
+            assert_eq!(prepared.profile.active_play_mode, InputKeyMode::K7);
+            assert_eq!(prepared.play.session.hsfix_index, 2);
+        };
+        let request = serde_json::to_vec(&inputs.direct_inputs().unwrap()).unwrap();
+        let worker: prepare::DirectInputs = serde_json::from_slice(&request).unwrap();
+        check(worker.prepare(&fixture.options).unwrap().start().unwrap());
+        check(inputs.start().unwrap());
+    }
+}
+
+#[test]
+fn direct_worker_restores_the_lr2_dsc_input_slot_separately_from_the_source() {
+    use crate::config::{
+        load::load_profile_config, profile_config::HsFixConfig, save::save_profile_config,
+    };
+    use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
+    use bmz_gameplay::rule::RuleMode;
+
+    let fixture = Fixture::new();
+    fs::write(&fixture.options.chart, "#FP/DSC\n#BPM 120\n#WAV01 click.wav\n#00119:01\n").unwrap();
+    let path = fixture.root.join("profiles/default/profile.toml");
+    let mut profile = load_profile_config(&path).unwrap();
+    profile.activate_play_mode(InputKeyMode::K7);
+    profile.play.rule_mode = RuleMode::Lr2;
+    profile.play.hs_fix = HsFixConfig::StartBpm;
+    profile.activate_input_mode(InputKeyMode::K9);
+    profile.play.hs_fix = HsFixConfig::MaxBpm;
+    save_profile_config(&path, &profile).unwrap();
+
+    let inputs = prepare::load_inputs(&fixture.options, &fixture.paths, Some("default")).unwrap();
+    let request = serde_json::to_vec(&inputs.direct_inputs().unwrap()).unwrap();
+    let worker: prepare::DirectInputs = serde_json::from_slice(&request).unwrap();
+    for inputs in [worker.prepare(&fixture.options).unwrap(), inputs] {
+        let prepared = inputs.start().unwrap();
+        assert_eq!(prepared.profile.active_source_mode, SourceKeyMode::K7);
+        assert_eq!(prepared.profile.active_play_mode, InputKeyMode::K9);
+        assert_eq!(prepared.play.session.key_modes().input(), InputKeyMode::K9);
+        assert_eq!(prepared.play.session.hsfix_index, 2);
     }
 }
 
@@ -1509,6 +1625,7 @@ fn check_result_worker_random_layout(marker: &str) {
     play.applied_arrange.bms_random_choices = vec![2];
     let mut snapshot = VideoExportPanel::result_snapshot(&profile, &play).unwrap();
     snapshot.result_replay = result_snapshot(&fixture).result_replay;
+    snapshot.result_replay.as_mut().unwrap().rule_mode = None;
     let bytes = serde_json::to_vec(&snapshot).unwrap();
     let inputs = prepare::load_inputs_with_seed(
         &fixture.options,
@@ -1525,7 +1642,6 @@ fn check_result_worker_random_layout(marker: &str) {
         assert_eq!(prepared.play.score_key.rule_mode, RuleMode::Dx);
         assert_eq!(prepared.play.session.hsfix_index, 2);
     };
-    #[cfg(windows)]
     check(inputs.direct_inputs().unwrap().prepare(&fixture.options).unwrap().start().unwrap());
     check(inputs.start().unwrap());
 }

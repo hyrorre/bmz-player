@@ -60,9 +60,30 @@ impl LibraryDatabase {
     /// BMS collections often contain the same file in multiple folders; callers
     /// that resolve user collection state should keep those folder contexts.
     pub fn list_charts_by_sha256(&self, sha256: [u8; 32]) -> Result<Vec<ChartListItem>> {
+        self.charts_by_sha256_from(sha256, "charts")
+    }
+
+    /// CLI exports may run before the GUI has upgraded the on-disk library.
+    pub(crate) fn export_charts_by_sha256(&self, sha256: [u8; 32]) -> Result<Vec<ChartListItem>> {
+        let version: i64 = self.conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        match version {
+            // v50 added the rank fields. Older libraries cannot supply the full
+            // chart row, so use the export's own import as for an unregistered file.
+            ..50 => Ok(Vec::new()),
+            // Use the same default as the v53 migration, without modifying the library.
+            50..=52 => self.charts_by_sha256_from(sha256, "(SELECT *, 0 AS lr2_dsc FROM charts)"),
+            _ => self.list_charts_by_sha256(sha256),
+        }
+    }
+
+    fn charts_by_sha256_from(
+        &self,
+        sha256: [u8; 32],
+        source: &'static str,
+    ) -> Result<Vec<ChartListItem>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {CHART_LIST_ITEM_COLUMNS}
-             FROM charts
+             FROM {source}
              WHERE sha256 = ?1
              ORDER BY {CHART_COPY_ORDER}"
         ))?;
