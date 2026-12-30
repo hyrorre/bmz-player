@@ -10,11 +10,14 @@ use std::{
     collections::BTreeSet,
     fs::{self, File, TryLockError},
     io::{self, Read},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
 const STAGE: &str = "stage";
+const RESTORED: &str = "restored";
+const EXCHANGE: &str = "exchange.json";
 const BACKUP: &str = "backup";
 const PREPARED: &str = "prepared.json";
 const RESULT: &str = "result.json";
@@ -43,8 +46,7 @@ struct Swap {
     name: String,
     existed: bool,
     install: bool,
-    /// A file or symlink replaced with one rename. The old one is linked into the backup
-    /// first, so the name never goes missing.
+    /// Exchange top-level files atomically so the launcher never goes missing.
     replace: bool,
 }
 
@@ -452,9 +454,9 @@ fn run(
         report(replacing.next().unwrap());
         checkpoint(0)?;
         if swap.replace {
-            preserve(&live, &saved)?;
+            exchange(work, &swap.name, &staged, &live, true)?;
             checkpoint(0)?;
-            durable_rename(&staged, &live)?;
+            finish_exchange(work, &staged, &saved)?;
             continue;
         }
         if swap.existed {
@@ -472,27 +474,64 @@ fn run(
     checkpoint(0)
 }
 
-/// Keeps the old top-level file in the backup while it stays in place: a hard link, or a
-/// copy where the file system has none.
-fn preserve(live: &Path, saved: &Path) -> Result<()> {
-    if exists(saved) {
-        // A link from an attempt that was interrupted and undone.
-        fs::remove_file(saved)?;
-    }
-    if fs::hard_link(live, saved).is_err() {
-        let temporary = saved.with_extension("bmz-copy");
-        let _ = fs::remove_file(&temporary);
-        let meta = fs::symlink_metadata(live)?;
-        if meta.file_type().is_symlink() {
-            std::os::unix::fs::symlink(fs::read_link(live)?, &temporary)?;
-        } else {
-            fs::copy(live, &temporary)?;
-            File::open(&temporary)?.sync_all()?;
-        }
-        fs::rename(&temporary, saved)?;
-    }
-    File::open(saved.parent().context("missing parent")?)?.sync_all()?;
+// The source of an exchange is inside the private work directory. Keep its
+// identity until the displaced entry has reached its destination. A writer
+// can replace the live path at any point, even between the exchange and a
+// second recovery, so checking the live file cannot tell us what happened.
+#[derive(Serialize, Deserialize)]
+struct Exchange {
+    name: String,
+    installing: bool,
+    inode: u64,
+}
+
+fn exchange(work: &Path, name: &str, source: &Path, live: &Path, installing: bool) -> Result<()> {
+    let marker =
+        Exchange { name: name.to_owned(), installing, inode: fs::symlink_metadata(source)?.ino() };
+    atomic_json(&work.join(EXCHANGE), &marker)?;
+    rename_with_flags(source, live, libc::RENAME_EXCHANGE).with_context(|| {
+        format!(
+            "cannot exchange {} with {}; move the blocking entry at {} outside the package and retry",
+            live.display(), source.display(), live.display()
+        )
+    })?;
+    sync_user_entry_move(source, live)
+}
+
+fn finish_exchange(work: &Path, source: &Path, target: &Path) -> Result<()> {
+    rename_no_replace(source, target)?;
+    sync_user_entry_move(source, target)?;
+    clear_exchange(work)
+}
+
+fn clear_exchange(work: &Path) -> Result<()> {
+    fs::remove_file(work.join(EXCHANGE))?;
+    File::open(work)?.sync_all()?;
     Ok(())
+}
+
+fn resume_exchange(work: &Path, stage: &Path, backup: &Path, journal: &Journal) -> Result<()> {
+    let path = work.join(EXCHANGE);
+    reject_link(&path)?;
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let marker = read_json::<Exchange>(&path)?;
+    ensure!(
+        journal.swaps.iter().any(|s| s.replace && s.name == marker.name),
+        "unrecognized exchange entry"
+    );
+    let (source, target) = if marker.installing { (stage, backup) } else { (backup, stage) };
+    let source = source.join(&marker.name);
+    let target = target.join(&marker.name);
+    match fs::symlink_metadata(&source) {
+        Ok(meta) if meta.ino() != marker.inode => finish_exchange(work, &source, &target),
+        Ok(_) => clear_exchange(work), // interrupted before the exchange
+        Err(error) if error.kind() == io::ErrorKind::NotFound && exists(&target) => {
+            clear_exchange(work) // interrupted after the move
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Removes the backups of files that still match the old build manifest, and the staging
@@ -645,8 +684,12 @@ pub(super) fn check_restore_support(
             "restoring user files requires renameat2 with RENAME_NOREPLACE; update manually",
         );
     }
+    fs::create_dir(&original)?;
+    let result = rename_with_flags(&original, &moved, libc::RENAME_EXCHANGE);
+    fs::remove_dir(original)?;
     fs::remove_dir(moved)?;
-    Ok(())
+    result
+        .context("replacing the launcher requires renameat2 with RENAME_EXCHANGE; update manually")
 }
 
 /// A sync tool can recreate a user's file or directory even under the updater locks.
@@ -683,6 +726,10 @@ fn sync_user_entry_move(staged: &Path, live: &Path) -> Result<()> {
 }
 
 fn rename_no_replace(staged: &Path, live: &Path) -> io::Result<()> {
+    rename_with_flags(staged, live, libc::RENAME_NOREPLACE)
+}
+
+fn rename_with_flags(staged: &Path, live: &Path, flags: libc::c_uint) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
 
     let from = std::ffi::CString::new(staged.as_os_str().as_bytes())?;
@@ -695,7 +742,7 @@ fn rename_no_replace(staged: &Path, live: &Path) -> io::Result<()> {
             from.as_ptr(),
             libc::AT_FDCWD,
             to.as_ptr(),
-            libc::RENAME_NOREPLACE,
+            flags,
         )
     };
     if result != 0 {
@@ -760,37 +807,37 @@ fn rollback_message(root: &Path, journal: &Journal, summary: &str) -> String {
 
 /// The journal only knows the user's entries at planning time. After undoing
 /// the recorded moves, recover additions and edits from the new tree.
-fn recover_changes(root: &Path, work: &Path, stage: &Path, journal: &Journal) -> Result<()> {
-    let recovered = recovery_directory(root, journal);
-    reject_link(&recovered)?;
-    let staging = work.join(STAGE);
-    if !staging.try_exists()? {
-        // Interrupted between saving the remaining tree and removing active.json.
-        return Ok(());
-    }
-    let manifest = rollback_manifest(work, stage, journal).ok();
+fn recover_changes(root: &Path, work: &Path, recovered: &Path, journal: &Journal) -> Result<()> {
+    let staging = work.join(RESTORED);
+    let stage = staging.join(&journal.top);
+    reject_link(&stage)?;
+    let manifest = rollback_manifest(work, &stage, journal).ok();
     let mut dirs = manifest.as_ref().map(BuildManifest::directories).unwrap_or_default();
     dirs.extend(journal.carry.iter().flat_map(|path| super::ancestors(path)));
     let mut pending = vec![PathBuf::new()];
     while let Some(parent) = pending.pop() {
-        for item in fs::read_dir(stage.join(&parent))? {
-            let item = item?;
+        let Ok(children) = fs::read_dir(stage.join(&parent)) else {
+            // The old version is back. Keep inaccessible branches intact in remaining/.
+            continue;
+        };
+        for item in children.flatten() {
             let relative = parent.join(item.file_name());
-            if let Some(new) = &manifest
-                && let Some(path) = relative.to_str()
-            {
-                if path == MANIFEST {
+            if let Some(new) = &manifest {
+                let path = relative.to_str();
+                if path == Some(MANIFEST) {
                     continue;
                 }
-                if dirs.contains(path) && item.file_type()?.is_dir() {
+                let package_dir = path.is_some_and(|p| dirs.contains(p));
+                if package_dir && item.file_type().is_ok_and(|kind| kind.is_dir()) {
                     pending.push(relative);
                     continue;
                 }
-                if let Some(expected) = new.files.runtime.get(path) {
+                // Non-UTF-8 names cannot be shipped by the UTF-8 package manifest.
+                if let Some(expected) = path.and_then(|p| new.files.runtime.get(p)) {
                     if super::same_entry(&item.path(), expected).unwrap_or(false) {
                         continue;
                     }
-                } else if !dirs.contains(path)
+                } else if !package_dir
                     && !parent.as_os_str().is_empty()
                     && available_destination(root, &relative).unwrap_or(false)
                     && move_user_entry(&item.path(), &root.join(&relative)).is_ok()
@@ -805,7 +852,7 @@ fn recover_changes(root: &Path, work: &Path, stage: &Path, journal: &Journal) ->
             // Moving a read-only directory between parents can fail even when
             // both parents are writable. Leave it in the tree saved below.
             let target = recovered.join(&relative);
-            if available_destination(&recovered, &relative)?
+            if available_destination(recovered, &relative).unwrap_or(false)
                 && move_user_entry(&item.path(), &target).is_ok()
             {
                 sync_user_entry_move(&item.path(), &target)?;
@@ -815,11 +862,15 @@ fn recover_changes(root: &Path, work: &Path, stage: &Path, journal: &Journal) ->
     // A process can still be using a directory as its cwd or have a package
     // file open for writing. Even a second scan cannot rule out a later save.
     // Keep the inodes together, outside every job that an old player may prune.
+    save_tree(&staging, recovered, "remaining")
+}
+
+fn save_tree(staging: &Path, recovered: &Path, base: &str) -> Result<()> {
     for index in 0_u64.. {
-        let name = if index == 0 { "remaining".to_owned() } else { format!("remaining-{index}") };
+        let name = if index == 0 { base.to_owned() } else { format!("{base}-{index}") };
         let target = recovered.join(name);
-        match move_user_entry(&staging, &target) {
-            Ok(()) => return sync_user_entry_move(&staging, &target),
+        match move_user_entry(staging, &target) {
+            Ok(()) => return sync_user_entry_move(staging, &target),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
                 return Err(error).with_context(|| {
@@ -845,47 +896,70 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
         let applied = finalize(root, &work, &journal, &mut |_| Ok(()), &mut |_| {});
         return Ok(Some(Recovered::Completed { warning: applied.warning }));
     }
+    let recovered = recovery_directory(root, &journal);
+    let staging = work.join(STAGE);
+    let restored = work.join(RESTORED);
+    for dir in [&recovered, &staging, &restored] {
+        reject_link(dir)?;
+    }
+    if staging.try_exists()? {
+        undo_install(root, &work, &recovered, &journal)?;
+        // Seal the undo phase before restoring additions. Repeating swaps
+        // after moving additions out (or moving the whole tree) would take
+        // the user's new top-level directories back out of the live package.
+        rename_no_replace(&staging, &restored)?;
+        File::open(&work)?.sync_all()?;
+    }
+    if restored.try_exists()? {
+        recover_changes(root, &work, &recovered, &journal)?;
+    } else {
+        ensure!(recovered.is_dir(), "missing update staging tree: {}", staging.display());
+    }
+    fs::remove_file(active_path(root))?;
+    let _ = fs::remove_dir_all(&work);
+    let message =
+        rollback_message(root, &journal, "The update was interrupted and has been undone") + ".";
+    // The player shows it at the next start. A helper that reports its own error replaces it.
+    let _ = super::locks::write_notice(
+        root,
+        &super::Notice {
+            kind: super::NoticeKind::Failed,
+            from: journal.from,
+            to: journal.to,
+            message,
+        },
+    );
+    Ok(Some(Recovered::RolledBack))
+}
+
+fn undo_install(root: &Path, work: &Path, recovered: &Path, journal: &Journal) -> Result<()> {
     let stage = work.join(STAGE).join(&journal.top);
     let backup = work.join(BACKUP);
     let displaced = work.join("displaced");
-    for dir in [work.join(STAGE), stage.clone(), backup.clone(), displaced.clone()] {
-        reject_link(&dir)?;
+    for dir in [&stage, &backup, &displaced] {
+        reject_link(dir)?;
     }
+    resume_exchange(work, &stage, &backup, journal)?;
     for swap in journal.swaps.iter().rev() {
         let live = root.join(&swap.name);
         let staged = stage.join(&swap.name);
         let saved = backup.join(&swap.name);
         if swap.replace {
-            let copy = displaced.join(&swap.name);
-            if exists(&staged) {
-                // Not replaced yet: the backup is a second name of the file in place.
-                if exists(&saved) {
-                    if exists(&live) {
-                        fs::remove_file(&saved)?;
-                    } else {
-                        durable_rename(&saved, &live)?;
-                    }
+            if exists(&saved) {
+                if !exists(&live) {
+                    restore_carried_entry(&saved, &live)?;
+                } else if !exists(&staged) {
+                    exchange(work, &swap.name, &saved, &live, false)?;
+                    finish_exchange(work, &saved, &staged)?;
+                } else {
+                    // An older helper could have backed up a file without
+                    // installing its replacement. Keep both versions.
+                    save_tree(&saved, recovered, &swap.name)?;
                 }
-            } else if exists(&saved) {
-                // Keep the new file for comparison, including the manifest. Use a
-                // separate name until the old one is back: staged + saved means
-                // the forward replacement hasn't happened yet, even on a retry.
-                if exists(&live) {
-                    fs::create_dir_all(&displaced)?;
-                    if fs::symlink_metadata(&live)?.is_dir() {
-                        // The user replaced a top-level file with a directory.
-                        // Move it intact before restoring the original file.
-                        move_user_entry(&live, &copy)?;
-                        sync_user_entry_move(&live, &copy)?;
-                    } else {
-                        preserve(&live, &copy)?;
-                    }
-                }
-                durable_rename(&saved, &live)?;
             }
-            if exists(&copy) {
-                ensure!(!exists(&staged), "duplicate displaced file: {}", staged.display());
-                durable_rename(&copy, &staged)?;
+            let copy = displaced.join(&swap.name);
+            if exists(&copy) && !exists(&staged) {
+                restore_carried_entry(&copy, &staged)?;
             }
             continue;
         }
@@ -918,22 +992,12 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
             format!("cannot restore {} from {}", live.display(), staged.display())
         })?;
     }
-    recover_changes(root, &work, &stage, &journal)?;
-    fs::remove_file(active_path(root))?;
-    let _ = fs::remove_dir_all(&work);
-    let message =
-        rollback_message(root, &journal, "The update was interrupted and has been undone") + ".";
-    // The player shows it at the next start. A helper that reports its own error replaces it.
-    let _ = super::locks::write_notice(
-        root,
-        &super::Notice {
-            kind: super::NoticeKind::Failed,
-            from: journal.from,
-            to: journal.to,
-            message,
-        },
-    );
-    Ok(Some(Recovered::RolledBack))
+    // A previous helper might have linked the then-live file before a
+    // second editor replaced it. Do not overwrite the first editor's inode.
+    if displaced.try_exists()? {
+        save_tree(&displaced, recovered, "displaced")?;
+    }
+    Ok(())
 }
 
 /// Removes work directories of updates that were downloaded but never applied, unless a

@@ -235,11 +235,14 @@ fn rollback_preserves_saves_through_open_descriptors_even_after_the_tree_was_che
     let held = PathBuf::from(format!("/proc/self/fd/{}", resources.as_raw_fd()));
     let journal = root.join("updater/active.json");
     let original = fs::read(&journal).unwrap();
+    fs::write(root.join("share/my-notes.txt"), b"new directory").unwrap();
     assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    assert_eq!(read(root, "share/my-notes.txt"), b"new directory");
     // Recreate a stop after saving the tree and before clearing the journal.
     fs::create_dir_all(&work.path).unwrap();
     fs::write(&journal, original).unwrap();
     assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    assert_eq!(read(root, "share/my-notes.txt"), b"new directory");
     drop(work.lease);
     prune_stale_jobs(root).unwrap();
 
@@ -253,6 +256,134 @@ fn rollback_preserves_saves_through_open_descriptors_even_after_the_tree_was_che
     assert_eq!(read(&kept, "resources/new-notes.txt"), b"late addition");
     assert_eq!(read(&kept, "README.md"), b"late edit");
     assert_eq!(read(root, "README.md"), b"old readme");
+}
+
+#[test]
+fn rollback_resumes_on_either_side_of_an_atomic_file_exchange() {
+    use std::os::unix::fs::MetadataExt;
+    for step in 0..=2 {
+        let fixture = fixture();
+        let root = &fixture.root;
+        let work = interrupt_during_check(&fixture);
+        let live = root.join("README.md");
+        let saved = work.path.join("backup/README.md");
+        let staged = work.path.join("stage").join(package_dir_name("1.1.0")).join("README.md");
+        let editor = File::options().write(true).open(&live).unwrap();
+        let marker = serde_json::json!({
+            "name": "README.md", "installing": false, "inode": fs::metadata(&saved).unwrap().ino()
+        });
+        fs::write(work.path.join("exchange.json"), marker.to_string()).unwrap();
+        if step >= 1 {
+            fs::rename(&live, &staged).unwrap();
+            fs::rename(&saved, &live).unwrap();
+            if step == 1 {
+                fs::rename(&staged, &saved).unwrap();
+            }
+            // Another atomic editor save after the exchange must not cause
+            // recovery to swap the live path a second time.
+            fs::write(root.join("temp"), b"after restore").unwrap();
+            fs::rename(root.join("temp"), &live).unwrap();
+        }
+        assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+        let expected: &[u8] = if step == 0 { b"old readme" } else { b"after restore" };
+        assert_eq!(read(root, "README.md"), expected);
+        let kept = recovery_dir(&work.path).join("remaining").join(package_dir_name("1.1.0"));
+        assert_eq!(
+            editor.metadata().unwrap().ino(),
+            fs::metadata(kept.join("README.md")).unwrap().ino()
+        );
+        assert!(!pending_update(root).unwrap());
+    }
+}
+
+#[test]
+fn rollback_retains_both_saves_if_a_displaced_file_is_replaced_before_retry() {
+    use std::io::Write;
+    for directory in [false, true] {
+        let fixture = fixture();
+        let root = &fixture.root;
+        let work = interrupt_during_check(&fixture);
+        let live = root.join("README.md");
+        let mut editor = File::options().write(true).open(&live).unwrap();
+        // Recovery used to link the file here before replacing it with the backup.
+        fs::create_dir(work.path.join("displaced")).unwrap();
+        fs::hard_link(&live, work.path.join("displaced/README.md")).unwrap();
+        if directory {
+            fs::remove_file(&live).unwrap();
+            fs::create_dir(&live).unwrap();
+            fs::write(live.join("mine"), b"second save").unwrap();
+        } else {
+            fs::write(root.join("temp"), b"second save").unwrap();
+            fs::rename(root.join("temp"), &live).unwrap();
+        }
+        assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+        editor.set_len(0).unwrap();
+        editor.write_all(b"late save").unwrap();
+        let kept = recovery_dir(&work.path);
+        assert_eq!(read(root, "README.md"), b"old readme");
+        assert_eq!(read(&kept, "displaced/README.md"), b"late save");
+        let name = if directory { "README.md/mine" } else { "README.md" };
+        assert_eq!(read(&kept, name), b"second save");
+        assert!(!pending_update(root).unwrap());
+    }
+}
+
+#[test]
+fn rollback_keeps_unreadable_package_branches_without_blocking_startup() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = interrupt_during_check(&fixture);
+    let parent = "resources/skins/default";
+    fs::write(root.join(parent).join("mine"), b"inside").unwrap();
+    fs::write(root.join("resources/skins/extra"), b"outside").unwrap();
+    fs::set_permissions(root.join(parent), fs::Permissions::from_mode(0o111)).unwrap();
+    let readable = fs::read_dir(root.join(parent)).is_ok();
+    let result = recover(root);
+    let kept =
+        recovery_dir(&work.path).join("remaining").join(package_dir_name("1.1.0")).join(parent);
+    if kept.exists() {
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(result.unwrap(), Some(Recovered::RolledBack));
+    assert_eq!(read(root, "resources/skins/extra"), b"outside");
+    assert_eq!(read(root, "resources/skins/default/skin.json"), b"old skin");
+    assert_eq!(read(&if readable { root.join(parent) } else { kept }, "mine"), b"inside");
+    assert!(!pending_update(root).unwrap());
+}
+
+#[test]
+fn rollback_identifies_a_read_only_directory_blocking_the_restore_of_a_file() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = interrupt_during_check(&fixture);
+    let readme = root.join("README.md");
+    fs::remove_file(&readme).unwrap();
+    fs::create_dir(&readme).unwrap();
+    fs::write(readme.join("mine"), b"notes").unwrap();
+    fs::set_permissions(&readme, fs::Permissions::from_mode(0o555)).unwrap();
+    if !writable(&readme) {
+        let error = recover(root).unwrap_err();
+        assert!(pending_update(root).unwrap());
+        assert!(format!("{error:#}").contains(&readme.display().to_string()), "{error:#}");
+        assert!(format!("{error:#}").contains("retry"), "{error:#}");
+    }
+    fs::set_permissions(&readme, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    assert_eq!(read(&recovery_dir(&work.path), "README.md/mine"), b"notes");
+    assert_eq!(read(root, "README.md"), b"old readme");
+}
+
+#[test]
+fn rollback_restores_names_that_cannot_occur_in_the_utf8_manifest() {
+    use std::os::unix::ffi::OsStrExt;
+    let fixture = fixture();
+    let root = &fixture.root;
+    let _work = interrupt_during_check(&fixture);
+    let skin = root.join("resources/skins").join(std::ffi::OsStr::from_bytes(b"\x95\x88\x96\xca"));
+    fs::create_dir(&skin).unwrap();
+    fs::write(skin.join("skin.json"), b"cp932").unwrap();
+    assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    assert_eq!(read(&skin, "skin.json"), b"cp932");
 }
 
 #[test]
