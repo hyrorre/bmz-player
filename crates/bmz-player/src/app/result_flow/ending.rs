@@ -308,6 +308,13 @@ impl WinitApp {
             ResultExitAction::Leave => ResultExitAction::HeldLanes,
             action => action,
         };
+        // In an arena room every way out of the result only leaves it, also with KEY5 / KEY7
+        // held: refusing the retry there would keep the player on the result.
+        let action = if self.arena_blocks_ordinary_play() {
+            crate::app::arena_flow::state::without_retry(action)
+        } else {
+            action
+        };
         match action {
             ResultExitAction::Leave => self.leave_result(),
             ResultExitAction::Retry(mode) => self.retry_last_chart_with_mode(mode),

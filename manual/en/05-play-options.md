@@ -134,7 +134,7 @@ The rule sets the timing windows, gauges, and score calculation together. Scores
 | beatoraja | The same rules as beatoraja (the default) |
 | LR2oraja | Rules close to LR2. Behaves the same as LR2oraja Endless Dream |
 | DX | The same rules as DX MODE in LR2oraja Endless Dream |
-| LR2 | Judging close to LR2 itself (matched to OpenLR2). Scores and replays are saved only on this computer and are not sent to any IR |
+| LR2 | Judging close to LR2 itself (matched to OpenLR2). Scores and replays are saved on this computer. Scores go to BMS-IR only, and only while it accepts them: single-song plays that meet its conditions. No other IR gets them |
 
 Under **F1 → Play → Scoring rules**, you can select several rules, including LR2. After playing a single song manually or watching its replay, press **F7** on the results screen to switch rules.
 All rules use the chart loaded for the primary rule. Comparison scores are never saved.

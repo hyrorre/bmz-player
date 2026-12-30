@@ -257,6 +257,53 @@ fn lr2_charts_animate_with_cache_and_filter_the_selected_gauge() {
 }
 
 #[test]
+fn lr2_chart_splits_at_80_only_for_single_song_gauges() {
+    let doc: SkinDocument = serde_json::from_value(serde_json::json!({
+        "w":100,"h":100,"lr2":true,
+        "image":[{"id":"below","src":"src","w":2,"h":2},{"id":"above","src":"src","w":2,"h":2}],
+        "lr2Charts":[
+            {"id":"below","score":false,"player":0,"index":0,"width":10,"height":80,"start":0,"end":1},
+            {"id":"above","score":false,"player":0,"index":1,"width":10,"height":80,"start":0,"end":1}
+        ],
+        "destination":[
+            {"id":"below","dst":[{"x":10,"y":10,"w":2,"h":2,"lr2Style":{"blend":0,"filter":1,"center":0}}]},
+            {"id":"above","dst":[{"x":50,"y":10,"w":2,"h":2,"lr2Style":{"blend":0,"filter":1,"center":0}}]}
+        ]
+    })).unwrap();
+    let sources = mock_source("src", 2.0, 2.0);
+    // A stage result, or a stage replay played alone, has no course result yet.
+    for (border, stages, split) in
+        [(80.0, 0, true), (60.0, 0, true), (2.0, 0, false), (2.0, 2, false), (80.0, 2, false)]
+    {
+        for gauge_type in [1, 2] {
+            let mut doc = doc.clone();
+            doc.result_gauge_graph_points = vec![crate::snapshot::ResultGaugeGraphPoint {
+                time_ms: 0,
+                value: 50.0,
+                max: 100.0,
+                border,
+                gauge_type,
+                course_section_start: false,
+            }];
+            let mut state = SkinDrawState {
+                elapsed_ms: 10,
+                gauge_type,
+                gauge_border: border,
+                result_failed: Some(false),
+                ..Default::default()
+            };
+            state.course_result.stage_count = stages;
+            let items = doc.static_image_render_items(&sources, &state);
+            assert_eq!(items.len(), 5);
+            for item in items {
+                let SkinRenderItem::Image { rect, .. } = item else { panic!("image") };
+                assert_eq!(rect.x < 0.3, split, "border {border}, stages {stages}: {rect:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn lr2_button_indices_and_click_panel_restrictions_are_separate_from_bmz() {
     let state = SkinDrawState {
         select_screen: true,

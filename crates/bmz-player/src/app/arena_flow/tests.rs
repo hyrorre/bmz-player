@@ -11,15 +11,16 @@ use bmz_arena_client::{
     ArenaStatus, ClientEvent, CommandError, EndReason, EntryError, LinkStatus, RelayUrlError,
 };
 use bmz_arena_proto::{
-    AbortReason, CloseReason, ErrorCode, MembershipId, Phase, RoomId, RoomRules, RoomSettings,
-    RoomState, Scene, SeatLink, SeatView, SessionId,
+    AbortReason, AttemptId, CloseReason, ErrorCode, MembershipId, Phase, RoomId, RoomRules,
+    RoomSettings, RoomState, Scene, SeatLink, SeatView, SessionId,
 };
 use bmz_arena_proto::{KeyConversion, PlayExtras, assist};
 
+use super::battle::StartRun;
 use super::lines::{ArenaLineInput, arena_lines};
 use super::session::{ArenaEffect, ExitPress, PollInput};
 use super::state::*;
-use crate::app::pending_state::AppSceneKind;
+use crate::app::pending_state::{AppSceneKind, ResultExitAction, ResultRetryMode};
 use crate::i18n::{AppLocale, Localizer};
 
 /// A room of the host with `names` in it, seen from seat 1.
@@ -275,51 +276,46 @@ fn a_refused_entry_ends_with_its_reason() {
 }
 
 #[test]
-fn every_request_to_start_is_refused() {
+fn the_events_of_a_battle_are_handed_on_in_order_and_the_opponents_dropped() {
     let (mut state, port) = state_in(ArenaPhase::Joined);
     let attempt_id = Default::default();
-    port.push(1, ArenaEvent::QueryChart { attempt_id, chart: Default::default() });
-    port.push(
-        1,
-        ArenaEvent::PrepareStart {
-            attempt_id,
-            sha256: Default::default(),
-            rules: Default::default(),
-        },
-    );
-    port.push(
-        1,
-        ArenaEvent::StartChart {
-            attempt_id,
-            start_id: 9,
-            sha256: Default::default(),
-            md5: None,
-            hold: true,
-            seed: 0,
-            bms_random_seed: 0,
-        },
-    );
-    port.push(1, ArenaEvent::ReleaseStart { attempt_id, start_id: 9, lead_ms: 0 });
-    port.push(
-        1,
+    let events = [
+        ArenaEvent::QueryChart { attempt_id, chart: Default::default() },
+        ArenaEvent::ReleaseStart { attempt_id, start_id: 9, lead_ms: 0 },
         ArenaEvent::AbortStart {
             attempt_id,
             reason: AbortReason { code: ErrorCode::Busy, seat: None, stage: None },
         },
-    );
+    ];
+    for event in &events {
+        port.push(1, event.clone());
+        port.push(1, ArenaEvent::StateChanged);
+    }
+    // Of an earlier entry.
+    port.push(0, events[0].clone());
     let effects = poll(&mut state, &mut Press::default());
-    let unsupported = Some(ErrorCode::Unsupported);
-    assert_eq!(
-        port.commands(),
-        [
-            ArenaCommand::ChartStatus { attempt_id, available: false, reason: unsupported },
-            ArenaCommand::PrepareResult { attempt_id, ok: false, error: unsupported },
-            ArenaCommand::StartResult { attempt_id, start_id: 9, ok: false, error: unsupported },
-            ArenaCommand::StartFailed { attempt_id, error: ErrorCode::Unsupported },
-            ArenaCommand::StartCancelled { attempt_id },
-        ]
-    );
-    assert_eq!(effects, [ArenaEffect::Toast("toast-arena-battle-unavailable"); 3]);
+    let expected = events.map(|event| ArenaEffect::Event(Box::new(event)));
+    assert_eq!(effects, expected);
+    assert!(port.commands().is_empty(), "the application answers");
+}
+
+#[test]
+fn a_room_that_goes_says_whether_a_start_was_under_way() {
+    for starting in [false, true] {
+        let (mut state, port) = state_in(ArenaPhase::Joined);
+        if starting {
+            state.session.as_mut().unwrap().battle.start = Some(StartRun::new(AttemptId(1), 1, 1));
+        }
+        port.push(1, ArenaEvent::Closed { reason: CloseReason::HostLeft });
+        let effects = poll(&mut state, &mut Press::default());
+        assert_eq!(effects.contains(&ArenaEffect::StartLost), starting, "{effects:?}");
+    }
+    // A task that no longer takes commands ends the room the same way.
+    let (mut state, port) = state_in(ArenaPhase::Joined);
+    state.session.as_mut().unwrap().battle.start = Some(StartRun::new(AttemptId(1), 1, 1));
+    port.stop();
+    let effects = poll(&mut state, &mut Press::default());
+    assert!(effects.contains(&ArenaEffect::StartLost), "{effects:?}");
 }
 
 #[test]
@@ -489,9 +485,7 @@ fn status_is_sent_on_changes_only_and_not_too_often() {
     let select = player_status(AppSceneKind::Select, false, Default::default());
     let busy = player_status(AppSceneKind::Select, true, Default::default());
     let play = player_status(AppSceneKind::Play, true, Default::default());
-    // No battle can be started yet, even when idle in the song select.
-    assert!(!select.can_start && !busy.can_start && !play.can_start);
-    assert_eq!(select.reason, Some(ErrorCode::Unsupported));
+    assert!(select.can_start && select.reason.is_none());
     assert_eq!(busy.reason, Some(ErrorCode::Busy));
     assert_eq!(play.reason, Some(ErrorCode::NotInSelect));
     let start = Instant::now();
@@ -509,6 +503,23 @@ fn the_escape_that_left_counts_until_released() {
     assert!(escape_guard_holds(&mut guard, true));
     assert!(!escape_guard_holds(&mut guard, false));
     assert!(!escape_guard_holds(&mut guard, true), "a new press is not guarded");
+}
+
+#[test]
+fn a_result_in_a_room_is_only_left() {
+    let mode = ResultRetryMode::SameArrange;
+    for action in [
+        ResultExitAction::Retry(mode),
+        ResultExitAction::HeldLanes,
+        ResultExitAction::HeldCourseLanes,
+        ResultExitAction::RetryCourseSameArrange,
+        ResultExitAction::Leave,
+    ] {
+        assert_eq!(without_retry(action), ResultExitAction::Leave);
+    }
+    for action in [ResultExitAction::AdvanceCourse, ResultExitAction::FinishCourse] {
+        assert_eq!(without_retry(action.clone()), action);
+    }
 }
 
 #[test]
@@ -572,13 +583,15 @@ fn reconnecting_is_counted_from_the_first_frame_that_saw_it() {
 }
 
 #[test]
-fn the_lines_show_the_room() {
+fn the_lines_show_the_room_and_stay_short_outside_the_select() {
     let text = Localizer::new(AppLocale::En);
-    let lines = |snapshot: Option<&ArenaSnapshot>, leave_progress| {
+    let lines = |snapshot: Option<&ArenaSnapshot>, scene, leave_progress| {
         arena_lines(
             text,
             &ArenaLineInput {
+                battle: None,
                 snapshot,
+                scene,
                 reconnecting: false,
                 leaving: false,
                 leave_progress,
@@ -586,18 +599,21 @@ fn the_lines_show_the_room() {
             },
         )
     };
-    assert!(lines(None, None).is_empty());
-    assert_eq!(lines(None, Some(0.5)).len(), 1);
+    assert!(lines(None, Scene::Select, None).is_empty());
+    assert_eq!(lines(None, Scene::Select, Some(0.5)).len(), 1);
     let snapshot = room_snapshot(&["me", "friend"]);
-    let select = lines(Some(&snapshot), None);
+    let select = lines(Some(&snapshot), Scene::Select, None);
     assert_eq!(select.len(), 3, "{select:?}");
     assert!(select[0].contains("ABCD2345"), "{select:?}");
     let me = text.text("arena-seat-you");
     let members = format!("Players {me} / friend");
     assert!(select[1].starts_with("Picker friend"), "{select:?}");
     assert!(select[1].replace(['\u{2068}', '\u{2069}'], "").ends_with(&members), "{select:?}");
-    assert_eq!(select[2], text.text("arena-not-yet"));
-    let alone = lines(Some(&room_snapshot(&["me"])), None);
+    assert!(select[2].replace(['\u{2068}', '\u{2069}'], "").contains("friend"), "{select:?}");
+    let play = lines(Some(&snapshot), Scene::Play, None);
+    assert_eq!(play.len(), 1, "{play:?}");
+    assert!(!play[0].contains("ABCD2345"), "the room ID is not shown over a play: {play:?}");
+    let alone = lines(Some(&room_snapshot(&["me"])), Scene::Select, None);
     assert_eq!(alone.last(), Some(&text.text("arena-line-waiting-peer")));
     let plain = |line: &str| line.replace(['\u{2068}', '\u{2069}'], "");
     assert!(plain(&select[0]).contains("2/2 players"), "{select:?}");
@@ -605,7 +621,7 @@ fn the_lines_show_the_room() {
     let mut joined = room_snapshot(&["host", "me", "third"]);
     joined.is_host = false;
     joined.my_seat = 2;
-    let joined = lines(Some(&joined), None);
+    let joined = lines(Some(&joined), Scene::Select, None);
     assert!(plain(&joined[0]).contains("Players: 3"), "{joined:?}");
     assert!(!joined[0].contains('/'), "{joined:?}");
 }
@@ -656,9 +672,11 @@ fn freq_does_not_go_below_zero_in_a_room() {
 #[test]
 fn the_lines_tell_the_settings_that_are_not_the_default() {
     let text = Localizer::new(AppLocale::En);
-    let lines = |snapshot: &ArenaSnapshot, own_freq| {
+    let lines = |snapshot: &ArenaSnapshot, scene, own_freq| {
         let input = ArenaLineInput {
             snapshot: Some(snapshot),
+            scene,
+            battle: None,
             reconnecting: false,
             leaving: false,
             leave_progress: None,
@@ -670,7 +688,7 @@ fn the_lines_tell_the_settings_that_are_not_the_default() {
             .collect::<Vec<_>>()
     };
     let mut snapshot = room_snapshot(&["me", "friend"]);
-    let plain = lines(&snapshot, 0);
+    let plain = lines(&snapshot, Scene::Select, 0);
     assert_eq!(plain.len(), 3, "{plain:?}");
 
     snapshot.room.seats[1].extras = PlayExtras {
@@ -678,16 +696,18 @@ fn the_lines_tell_the_settings_that_are_not_the_default() {
         assists: assist::EXPAND_JUDGE | assist::BPM_GUIDE | assist::EXTRA_NOTE,
         key_mode_conversion: KeyConversion::SevenToNine,
     };
-    let one = lines(&snapshot, 0);
+    let one = lines(&snapshot, Scene::Select, 0);
     assert_eq!(one.len(), 4, "{one:?}");
     assert_eq!(one[2], "Options  friend: FREQ +3, 7K TO 9K, EXPAND JUDGE, BPM GUIDE +1");
 
     snapshot.room.seats[0].extras.freq = -3;
-    let both = lines(&snapshot, -3);
+    let both = lines(&snapshot, Scene::Select, -3);
     assert_eq!(both.len(), 5, "{both:?}");
     let you = text.text("arena-seat-you");
     assert!(both[2].starts_with(&format!("Options  {you}: FREQ -3   friend: ")), "{both:?}");
     assert!(both[4].contains("-3"), "{both:?}");
+    // Neither line is shown over a play.
+    assert_eq!(lines(&snapshot, Scene::Play, -3).len(), 1);
 }
 
 /// A changed host can send any name: it must not split the lines or fill the screen.
@@ -706,6 +726,8 @@ fn the_names_of_the_others_are_made_fit_to_show() {
     let text = Localizer::new(AppLocale::En);
     let input = ArenaLineInput {
         snapshot: Some(&shown),
+        scene: Scene::Select,
+        battle: None,
         reconnecting: false,
         leaving: false,
         leave_progress: None,

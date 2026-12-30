@@ -362,10 +362,10 @@ fn play_plan_shows_play_notices_and_chart_text_without_other_system_messages() {
 }
 
 #[test]
-fn room_lines_stay_above_the_messages() {
-    let plan = DrawPlan::from_scene(&AppSceneSnapshot::Select(crate::scene::SelectSnapshot {
+fn room_lines_stay_above_the_messages_on_the_play_screen() {
+    let plan = DrawPlan::from_scene(&AppSceneSnapshot::Play(RenderSnapshot {
         overlay: crate::snapshot::OverlaySnapshot {
-            system_message: "notice".into(),
+            play_notice: "notice".into(),
             arena_lines: vec!["first".into(), "second".into()],
             ..Default::default()
         },

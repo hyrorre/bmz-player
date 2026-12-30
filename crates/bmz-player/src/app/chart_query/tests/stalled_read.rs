@@ -21,6 +21,7 @@ fn run_lookup() {
         profile_root: std::env::var_os(PROFILE).unwrap().into(),
         blocked_roots: Vec::new(),
         sha256: bmz_chart::hash::compute_chart_identity(CHART).file_sha256,
+        play_source: None,
     };
     let (reply, rx) = oneshot::channel();
     let _entered = runtime.enter();

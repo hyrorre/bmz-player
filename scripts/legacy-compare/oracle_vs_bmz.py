@@ -81,15 +81,22 @@ def first_diff(a: list, b: list):
     return None
 
 
-def compare(oracle: dict, bmz: dict, tolerance: float) -> dict:
+def compare(oracle: dict, bmz: dict, tolerance: float, gauges: tuple = (0, 1, 2, 3)) -> dict:
+    """`gauges` are the indices of GAUGES that BMZ has; a grade course has no EASY."""
+    course = "R.clear" in bmz["R"]
     result = {
         "judgements": first_diff(oracle["J"], bmz["J"]),
         "mines": first_diff(oracle["M"], bmz["M"]),
         "closing": None,
         "state": None,
         "gauge_max_abs_diff": [0.0] * 4,
-        "submission": compare_submission(oracle, bmz),
+        "submission": None if course else compare_submission(oracle, bmz),
     }
+    if course:
+        # A course stage has no submission; only its lamp (clearType) is compared.
+        lamp = oracle["R"]["R.score"][5]
+        if lamp != bmz["R"]["R.clear"][0]:
+            result["submission"] = {"field": "clear", "oracle": lamp, "bmz": bmz["R"]["R.clear"][0]}
     if oracle["E"] and bmz["E"] and (oracle["E"][1] == "closed" or bmz["E"][1] == "closed") and oracle["E"] != bmz["E"]:
         result["closing"] = {"oracle": oracle["E"], "bmz": bmz["E"]}
     o_states = {ms: (hp, rest) for ms, hp, rest in oracle["S"]}
@@ -99,9 +106,10 @@ def compare(oracle: dict, bmz: dict, tolerance: float) -> dict:
         result["state"] = {"poll_set_differs_at": only[:5]}
     for ms in sorted(set(o_states) & set(b_states)):
         (ohp, orest), (bhp, brest) = o_states[ms], b_states[ms]
-        for i in range(4):
+        for i in gauges:
             result["gauge_max_abs_diff"][i] = max(result["gauge_max_abs_diff"][i], abs(ohp[i] - bhp[i]))
-        if result["state"] is None and (orest != brest or any(abs(o - b) > tolerance for o, b in zip(ohp, bhp))):
+        # `not <=` so that a gauge BMZ lacks (nan) counts as a difference.
+        if result["state"] is None and (orest != brest or any(not abs(ohp[i] - bhp[i]) <= tolerance for i in gauges)):
             result["state"] = {"ms": ms, "oracle": [ohp, orest], "bmz": [bhp, brest]}
     result["equal"] = all(result[k] is None for k in ("judgements", "mines", "closing", "state", "submission"))
     return result

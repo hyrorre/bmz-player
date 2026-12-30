@@ -25,6 +25,8 @@ pub struct ArenaUiView {
     pub can_enter: bool,
     /// The i18n key of why the last entry or room ended.
     pub notice: Option<&'static str>,
+    /// Something is decided or a battle runs: the decided options cannot be changed.
+    pub options_fixed: bool,
     pub room: ArenaRoomView,
 }
 
@@ -47,6 +49,12 @@ pub struct ArenaJoinedView {
     pub pick: PickMode,
     /// The i18n key of why the room cannot be left now.
     pub leave_blocked: Option<&'static str>,
+    /// The lines of the last round; empty before the first one.
+    pub last_result: Vec<String>,
+    /// The title of the proposed chart.
+    pub proposal: Option<String>,
+    /// The i18n keys of what can be done now.
+    pub actions: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +91,11 @@ impl Default for ArenaPanelState {
     fn default() -> Self {
         Self { room_input: String::new(), host_picks: false, rounds: 3, confirm_leave: false }
     }
+}
+
+/// Where the other pages of the menu read whether the decided options may change.
+pub(super) fn options_fixed_id() -> egui::Id {
+    egui::Id::new("arena_options_fixed")
 }
 
 pub(super) fn build_arena_page(
@@ -264,7 +277,21 @@ fn build_room(
         });
     }
     ui.separator();
-    ui.label(text.text("arena-not-yet"));
+    if let Some(title) = &room.proposal {
+        let mut args = FluentArgs::new();
+        args.set("title", title.clone());
+        ui.label(text.format("arena-line-proposal", &args));
+    }
+    for key in &room.actions {
+        ui.label(text.text(key));
+    }
+    if !room.last_result.is_empty() {
+        ui.strong(text.text("arena-last-result-heading"));
+        for line in &room.last_result {
+            ui.label(line);
+        }
+    }
+    ui.separator();
     if let Some(reason) = room.leave_blocked {
         state.confirm_leave = false;
         ui.add_enabled(false, egui::Button::new(text.text("arena-leave")));
@@ -301,6 +328,7 @@ mod tests {
             health: ArenaHealth::Ok,
             can_enter: false,
             notice: None,
+            options_fixed: false,
             room: ArenaRoomView::Joined(Box::new(ArenaJoinedView {
                 room_id: "ABCD2345".into(),
                 is_host: true,
@@ -310,6 +338,9 @@ mod tests {
                 rounds: 3,
                 pick: PickMode::Alternate,
                 leave_blocked,
+                last_result: vec![],
+                proposal: None,
+                actions: vec![],
             })),
         }
     }
@@ -369,6 +400,7 @@ mod tests {
             health: ArenaHealth::Unknown,
             can_enter: true,
             notice: None,
+            options_fixed: false,
             room: ArenaRoomView::Idle,
         };
         let text = Localizer::new(AppLocale::En);

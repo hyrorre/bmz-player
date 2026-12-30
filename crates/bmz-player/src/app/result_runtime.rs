@@ -316,9 +316,11 @@ pub(super) fn debug_boot_finished_play_session() -> FinishedPlaySession {
         },
         summary,
         gauge_carry: Vec::new(),
+        lr2_course_hp_dead: false,
         course_combo: 0,
         course_max_combo,
         replay_playback: false,
+        closed: false,
         arrange: ArrangeOption::Normal,
         applied_arrange: AppliedArrange::default(),
         ln_policy: crate::ln_policy::LnScorePolicy::ForceLn,
@@ -431,14 +433,26 @@ pub(super) fn debug_boot_result_summary() -> ResultSummary {
 
 fn debug_boot_result_graph(duration_ms: i32) -> bmz_render::snapshot::ResultGraphSnapshot {
     let mut graph = bmz_render::snapshot::ResultGraphSnapshot {
+        // Like a real single result, every gauge has its own points, so the
+        // gauge graph key has something to switch to.
         gauge_points: (0..=18)
-            .map(|index| bmz_render::snapshot::ResultGaugeGraphPoint {
-                time_ms: index * 10_000,
-                value: (100.0 - index as f32 * 3.2).max(12.0),
-                max: 100.0,
-                border: 20.0,
-                gauge_type: GaugeType::Normal as i32,
-                course_section_start: false,
+            .flat_map(|index| {
+                [
+                    GaugeType::AssistEasy,
+                    GaugeType::Easy,
+                    GaugeType::Normal,
+                    GaugeType::Hard,
+                    GaugeType::ExHard,
+                    GaugeType::Hazard,
+                ]
+                .map(|gauge_type| bmz_render::snapshot::ResultGaugeGraphPoint {
+                    time_ms: index * 10_000,
+                    value: (100.0 - index as f32 * 3.2).max(12.0),
+                    max: 100.0,
+                    border: 20.0,
+                    gauge_type: gauge_type as i32,
+                    course_section_start: false,
+                })
             })
             .collect(),
         judge_graph_buckets: (0..360)

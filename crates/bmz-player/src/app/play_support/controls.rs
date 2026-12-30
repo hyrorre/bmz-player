@@ -563,6 +563,15 @@ fn copy_requested_double_option(options: &mut PlayStartOptions, applied: &Applie
         requested_keys(applied).map_or(applied.double_option, |requested| requested.double_option);
 }
 
+/// Keep the layout bound to the chart that produced the result, even on a cache miss.
+pub(in crate::app) fn apply_result_retry_same_arrange(
+    options: &mut PlayStartOptions,
+    finished: &FinishedPlaySession,
+) {
+    options.retry_chart_sha256 = Some(finished.result.chart_sha256);
+    apply_same_arrange_retry(options, &finished.applied_arrange);
+}
+
 /// DifferentArrange from the result screen: the options of the selection, with the 1P option and
 /// the conversion of the finished play.
 pub(in crate::app) fn apply_result_retry_different_arrange(

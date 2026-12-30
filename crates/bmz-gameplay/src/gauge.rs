@@ -14,6 +14,19 @@ pub enum GaugeAutoShiftMode {
     SelectToUnder,
 }
 
+impl GaugeAutoShiftMode {
+    /// The name BMS-IR receives.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Continue => "Continue",
+            Self::HardToGroove => "HardToGroove",
+            Self::BestClear => "BestClear",
+            Self::SelectToUnder => "SelectToUnder",
+        }
+    }
+}
+
 /// beatoraja `GaugeProperty` 相当。キーモード別に通常・段位ゲージの係数を選ぶ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -114,18 +127,30 @@ pub struct GaugeRuntimeDefinition {
     pub legacy: Option<LegacyGaugeRule>,
 }
 
-/// OpenLR2 single-song gauge arithmetic (`judge_damage` and `ApplyJudgeNote`),
-/// used for the LR2 GROOVE / HARD / DEATH / EASY gauges.
+/// OpenLR2 `judge_damage` table selector for courses. Only RuleMode::Lr2 reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegacyCourseType {
+    /// `courseType == 2` (dan).
+    Grade,
+    /// Every other course (the `else` table).
+    Other,
+}
+
+/// OpenLR2 gauge arithmetic (`judge_damage` and `ApplyJudgeNote`), used for the
+/// LR2 GROOVE / HARD / DEATH / EASY gauges of single songs and courses.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LegacyGaugeRule {
     /// `judge_damage` in LR2 judge order: EMPTY POOR, POOR, BAD, GOOD, GREAT,
     /// PGREAT.
     pub damage: [f64; 6],
     /// BAD / POOR / EMPTY POOR damage is scaled by 0.6 while the even-floored
-    /// HP is 30 or less (all LR2 gauges except GROOVE and EASY).
+    /// HP is 30 or less. All gauges in a course; GROOVE and EASY are exempt in a
+    /// single song.
     pub guts: bool,
-    /// GROOVE and EASY never go below 2 in a single song.
+    /// Judgements never take GROOVE and EASY below 2 in a single song.
     pub floor_two: bool,
+    /// Mines never take GROOVE and EASY below 2, in a course as well.
+    pub mine_floor_two: bool,
 }
 
 /// First transition to zero from actual scoring, before any auto shift.
@@ -143,12 +168,17 @@ pub struct SingleGaugeState {
     /// LR2 only: the exact OpenLR2 HP. `value` mirrors it for display, and
     /// is 0 once a closing gauge falls below 2 (where LR2 stops play).
     pub legacy_hp: Option<f64>,
+    /// A course gauge that died while auto shift kept the play going. It stays
+    /// at 0; see [`GaugeState::latch_dead_course_gauges`].
+    pub latched_dead: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GaugeCarryValue {
     pub gauge_type: GaugeType,
     pub value: f32,
+    /// LR2 only: the exact HP, which `value` cannot hold.
+    pub legacy_hp: Option<f64>,
 }
 
 /// The selected rule, effective key mode and optional course override can
@@ -160,6 +190,8 @@ pub struct GaugeRules {
     pub key_mode: RuleKeyMode,
     pub legacy_beatoraja_gauge: bool,
     pub assist_easy_equal_damage: bool,
+    /// LR2 course stages use OpenLR2's course gauges. Other rules ignore it.
+    pub legacy_course: Option<LegacyCourseType>,
 }
 
 impl GaugeRules {
@@ -179,6 +211,8 @@ pub struct GaugeState {
     pub configured_assist_easy_equal_damage: bool,
     /// Effective option for this rule, including the parallel ASSIST EASY gauge.
     pub assist_easy_equal_damage: bool,
+    /// Set only for LR2 course gauges.
+    pub legacy_course: Option<LegacyCourseType>,
     pub gauges: Vec<SingleGaugeState>,
 }
 
@@ -320,6 +354,7 @@ impl GaugeState {
                 key_mode,
                 legacy_beatoraja_gauge: false,
                 assist_easy_equal_damage: false,
+                legacy_course: None,
             },
         )
     }
@@ -344,6 +379,7 @@ impl GaugeState {
             | GaugeAutoShiftMode::HardToGroove
             | GaugeAutoShiftMode::SelectToUnder => selected,
         };
+        let legacy_course = rules.legacy_course.filter(|_| rules.rule_mode == RuleMode::Lr2);
         let gauges = rules
             .definitions()
             .into_iter()
@@ -354,10 +390,12 @@ impl GaugeState {
                     total_notes,
                     rules.rule_mode,
                     rules.legacy_beatoraja_gauge,
+                    legacy_course,
                 );
                 SingleGaugeState {
                     value: definition.init,
                     legacy_hp: definition.legacy.map(|_| f64::from(definition.init)),
+                    latched_dead: false,
                     definition,
                     death_point: None,
                 }
@@ -368,15 +406,42 @@ impl GaugeState {
             original: selected,
             auto_shift: mode != GaugeAutoShiftMode::Off,
             auto_shift_mode: mode,
-            bottom_shiftable_gauge: GaugeType::AssistEasy,
+            bottom_shiftable_gauge: course_bottom_shiftable_gauge(
+                GaugeType::AssistEasy,
+                legacy_course,
+            ),
+            legacy_course,
             configured_assist_easy_equal_damage: rules.assist_easy_equal_damage,
             assist_easy_equal_damage: rules.applies_assist_easy_equal_damage(),
             gauges,
         }
     }
 
+    /// A dynamic branch can bring scored notes to an LR2 course stage that
+    /// started without any, and so with OpenLR2's all-zero table. OpenLR2 has no
+    /// such chart. The gauge keeps the count it was built with, as with any
+    /// branch, so HARD takes its unscaled damage. HP is left as it is.
+    pub(crate) fn enable_course_judgements(&mut self, scored_notes: u32) {
+        let Some(course) = self.legacy_course.filter(|_| scored_notes > 0) else {
+            return;
+        };
+        for gauge in &mut self.gauges {
+            let gauge_type = gauge.definition.gauge_type;
+            // Only the table without notes has a row of zeroes.
+            if let Some(rule) = &mut gauge.definition.legacy
+                && rule.damage == [0.0; 6]
+                && let Some(unscaled) = compile::unscaled_course_gauge_rule(gauge_type, course)
+            {
+                *rule = unscaled;
+            }
+        }
+    }
+
     pub fn set_bottom_shiftable_gauge(&mut self, gauge_type: GaugeType) {
-        self.bottom_shiftable_gauge = normalize_bottom_shiftable_gauge(gauge_type);
+        self.bottom_shiftable_gauge = course_bottom_shiftable_gauge(
+            normalize_bottom_shiftable_gauge(gauge_type),
+            self.legacy_course,
+        );
     }
 
     /// Overrides every gauge's starting value with `value`, clamped to
@@ -397,6 +462,7 @@ impl GaugeState {
             .map(|gauge| GaugeCarryValue {
                 gauge_type: gauge.definition.gauge_type,
                 value: gauge.value,
+                legacy_hp: gauge.legacy_hp,
             })
             .collect()
     }
@@ -406,10 +472,43 @@ impl GaugeState {
             if let Some(gauge) =
                 self.gauges.iter_mut().find(|gauge| gauge.definition.gauge_type == value.gauge_type)
             {
+                if let (Some(rule), Some(hp)) = (gauge.definition.legacy, value.legacy_hp) {
+                    gauge.set_legacy_hp(rule, hp.clamp(0.0, 100.0));
+                    continue;
+                }
                 gauge.value = value.value.clamp(gauge.definition.min, gauge.definition.max);
                 if gauge.legacy_hp.is_some() {
                     gauge.legacy_hp = Some(f64::from(gauge.value));
                 }
+            }
+        }
+        self.latch_dead_course_gauges();
+        self.auto_shift_if_needed();
+    }
+
+    /// LR2 courses with auto shift. OpenLR2 closes the play when a gauge is
+    /// below 2 at the end of a poll; auto shift plays on, so such a gauge is
+    /// dead instead: it cannot recover, clear or be chosen, in this stage or a
+    /// later one. Call at the end of each poll: a later mine of the same poll
+    /// can still lift it back to 2, as in OpenLR2.
+    pub(crate) fn latch_dead_course_gauges(&mut self) {
+        if self.legacy_course.is_none() {
+            return;
+        }
+        for gauge in &mut self.gauges {
+            if gauge.legacy_hp.is_some_and(|hp| hp >= 2.0) {
+                // Lifted back, so it did not die.
+                gauge.death_point = None;
+            }
+        }
+        if !self.auto_shift {
+            return;
+        }
+        for gauge in &mut self.gauges {
+            if gauge.legacy_hp.is_some_and(|hp| hp < 2.0) {
+                gauge.latched_dead = true;
+                gauge.legacy_hp = Some(0.0);
+                gauge.value = 0.0;
             }
         }
         self.auto_shift_if_needed();
@@ -429,9 +528,12 @@ impl GaugeState {
     }
 
     pub fn current_closes_play_on_zero(&self) -> bool {
-        self.current().value <= self.current().definition.min
+        let current = self.current();
+        current.value <= current.definition.min
             && self.auto_shift_mode == GaugeAutoShiftMode::Off
-            && gauge_closes_play_on_zero(self.current().definition.gauge_type)
+            // LR2 course GROOVE / EASY have no floor, so they close too.
+            && (gauge_closes_play_on_zero(current.definition.gauge_type)
+                || current.definition.legacy.is_some_and(|rule| !rule.floor_two))
     }
 
     pub fn result_gauge(&self) -> &SingleGaugeState {
@@ -504,9 +606,17 @@ impl GaugeState {
     }
 
     fn best_auto_shift_clear_gauge(&self) -> Option<&SingleGaugeState> {
-        let order = auto_shift_result_order(self.original);
-        let bottom_rank = auto_shift_result_rank(self.original)
-            .min(auto_shift_result_rank(self.bottom_shiftable_gauge));
+        let order = auto_shift_result_order(self.original, self.legacy_course);
+        let configured_rank = auto_shift_result_rank(self.bottom_shiftable_gauge);
+        // LR2 course BEST CLEAR judges with the floor it plays with, so that the last
+        // stage can't clear on a gauge the stages before it end the course without.
+        let bottom_rank = if self.legacy_course.is_some()
+            && self.auto_shift_mode == GaugeAutoShiftMode::BestClear
+        {
+            configured_rank
+        } else {
+            auto_shift_result_rank(self.original).min(configured_rank)
+        };
         order.iter().find_map(|gauge_type| {
             if auto_shift_result_rank(*gauge_type) < bottom_rank {
                 return None;
@@ -554,7 +664,7 @@ impl GaugeState {
         let current_rank = auto_shift_result_rank(self.selected);
         let bottom_rank = auto_shift_result_rank(self.bottom_shiftable_gauge);
         let start_rank = current_rank.min(bottom_rank);
-        let order = auto_shift_result_order(self.original);
+        let order = auto_shift_result_order(self.original, self.legacy_course);
 
         order
             .iter()

@@ -18,12 +18,16 @@ use super::state::{
 const RELEASE_LIMIT: Duration = Duration::from_secs(60);
 
 /// What the application has to do about what happened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(in crate::app) enum ArenaEffect {
     /// Say this (an i18n key).
     Toast(&'static str),
     /// The entry is confirmed.
     Joined,
+    /// An event about a battle, which needs the application.
+    Event(Box<ArenaEvent>),
+    /// The room went during a start procedure: its load is dropped.
+    StartLost,
 }
 
 /// The press that closes the application from the root of the song select.
@@ -123,7 +127,8 @@ impl ArenaState {
         self.send(ArenaCommand::Status(status), exit, effects);
     }
 
-    fn send(
+    /// Sends a command to the task. A task that does not take it is taken as stopped.
+    pub fn send(
         &mut self,
         command: ArenaCommand,
         exit: &mut ExitPress<'_>,
@@ -148,46 +153,24 @@ impl ArenaState {
         exit: &mut ExitPress<'_>,
         effects: &mut Vec<ArenaEffect>,
     ) {
-        let unsupported = Some(ErrorCode::Unsupported);
-        // The room asks to start a battle, which this version cannot: it is refused, so that
-        // the others are not left waiting.
-        let (refusal, say) = match event {
-            ArenaEvent::Closed { reason } => {
-                return self.end(close_reason_key(reason), exit, effects);
+        match event {
+            ArenaEvent::Closed { reason } => self.end(close_reason_key(reason), exit, effects),
+            ArenaEvent::ActionResult { request_id, ok, error, .. }
+                if self.session.as_ref().is_some_and(|session| {
+                    session.leaving.is_some_and(|leave| leave.request_id == request_id)
+                }) =>
+            {
+                self.on_leave_result(request_id, ok, error, exit, effects);
             }
-            ArenaEvent::ActionResult { request_id, ok, error, .. } => {
-                return self.on_leave_result(request_id, ok, error, exit, effects);
-            }
-            ArenaEvent::QueryChart { attempt_id, .. } => (
-                ArenaCommand::ChartStatus { attempt_id, available: false, reason: unsupported },
-                true,
-            ),
-            ArenaEvent::PrepareStart { attempt_id, .. } => {
-                (ArenaCommand::PrepareResult { attempt_id, ok: false, error: unsupported }, true)
-            }
-            ArenaEvent::StartChart { attempt_id, start_id, .. } => (
-                ArenaCommand::StartResult { attempt_id, start_id, ok: false, error: unsupported },
-                true,
-            ),
-            ArenaEvent::ReleaseStart { attempt_id, .. } => {
-                (ArenaCommand::StartFailed { attempt_id, error: ErrorCode::Unsupported }, false)
-            }
-            ArenaEvent::AbortStart { attempt_id, .. } => {
-                (ArenaCommand::StartCancelled { attempt_id }, false)
-            }
-            // No battle is started, so there is nothing of one to show.
+            // The opponent's play is not shown yet.
             ArenaEvent::StateChanged
-            | ArenaEvent::RoundFinished { .. }
             | ArenaEvent::OpponentBegin { .. }
             | ArenaEvent::OpponentJudges { .. }
             | ArenaEvent::OpponentEvents { .. }
             | ArenaEvent::OpponentGauge { .. }
             | ArenaEvent::OpponentResult { .. }
-            | ArenaEvent::OpponentEnd { .. } => return,
-        };
-        self.send(refusal, exit, effects);
-        if say && self.session.is_some() {
-            effects.push(ArenaEffect::Toast("toast-arena-battle-unavailable"));
+            | ArenaEvent::OpponentEnd { .. } => {}
+            event => effects.push(ArenaEffect::Event(Box::new(event))),
         }
     }
 
@@ -199,6 +182,9 @@ impl ArenaState {
         effects: &mut Vec<ArenaEffect>,
     ) {
         let Some(session) = self.session.take() else { return };
+        if session.battle.start.is_some() {
+            effects.push(ArenaEffect::StartLost);
+        }
         self.release(session);
         self.guard_exit(exit);
         tracing::info!(notice, "left the arena room");

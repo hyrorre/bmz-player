@@ -403,6 +403,7 @@ fn play_options(
             crate::config::play::freq_playback_rate_percent(play_options.freq_semitones);
         play_options.replay_player = Some(file.player());
         play_options.gauge_override = file.recorded_gauge_type().or(play_options.gauge_override);
+        play_options.replay_gauge = file.recorded_gauge_type();
         // Replay v8 and earlier keep the profile's auto-shift settings.
         if let Some(recorded) = file.recorded_gauge_auto_shift() {
             play_options.gauge_auto_shift = recorded.mode;
@@ -775,6 +776,40 @@ mod tests {
             play_options(&options(), &profile, &imported.chart, Some(&replay), seed).unwrap();
         assert_eq!(play.lr2_placement, Lr2PlacementMode::Recorded);
         assert_eq!(lanes(&play).1.s_random_scheme, SRandomScheme::NoThresholdV1);
+    }
+
+    #[test]
+    fn export_of_an_lr2_course_stage_replay_uses_its_course_gauges() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stage.bms");
+        std::fs::write(&path, "#BPM 120\n#WAV01 a.wav\n#00111:01\n").unwrap();
+        let mut library = export_library().unwrap();
+        let imported =
+            crate::storage::import::import_chart_file(&mut library, &path, None, Some(1), 0)
+                .unwrap();
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+        let replay = ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, vec![])
+            .with_playback_metadata(
+                crate::select_options::DoubleOption::Off,
+                bmz_core::clear::GaugeType::Normal,
+                None,
+            );
+        let replay =
+            replay.with_lr2_course_gauge(Some(bmz_gameplay::gauge::LegacyCourseType::Other));
+
+        let play_options =
+            play_options(&options(), &profile, &imported.chart, Some(&replay), 1).unwrap();
+        let prepared =
+            prepare_play_chart(&library, imported.chart_id, &play_options, false).unwrap();
+        let session = crate::screens::play_session::build_game_session(
+            prepared.chart.clone(),
+            &profile,
+            play_options,
+        );
+
+        assert_eq!(session.gauge.legacy_course, Some(bmz_gameplay::gauge::LegacyCourseType::Other));
+        assert_eq!(session.gauge.current().legacy_hp, Some(100.0));
     }
 
     #[test]

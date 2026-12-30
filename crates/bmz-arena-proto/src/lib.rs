@@ -38,7 +38,8 @@ pub use track::PlayTrack;
 /// the fields are all read with a default, and an older reader skips the fields it does not know.
 /// The same holds for `PlayExtras` (in `Status`, `PlayOptions`, `PlayStart`, `SeatView`) and
 /// `SeatPlay` (in `SeatView`, `SeatResult`), added after that.
-/// `sides` (in `PlayOptions`, `PlayStart`), added later still, is read with a default too.
+/// `sides` (in `PlayOptions`, `PlayStart`), added later still, is read with a default too, and
+/// so are `RoundRecord.scores` and `SettledRecord.standing`.
 pub const PROTOCOL: u32 = 2;
 /// How long a seat that dropped during a play may take to come back, in milliseconds. A drop of
 /// this length or more is a forfeit. The relay and the devices use this one value: the relay

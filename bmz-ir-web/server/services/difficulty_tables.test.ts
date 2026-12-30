@@ -304,6 +304,24 @@ describe('difficulty table synchronization', () => {
     for (const id of ids) expect(id).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
   })
 
+  test('keeps the Stella BMS tables in player default order', () => {
+    const start = DIFFICULTY_TABLE_SOURCES.findIndex(({ id }) => id === 'stella')
+    const tables = [
+      ['stella', 'st'],
+      ['satellite', 'sl'],
+      ['supernova', 'sn'],
+      ['solar', 'so'],
+      ['starlight', 'sr'],
+    ]
+    for (const [offset, [id, path]] of tables.entries()) {
+      expect(DIFFICULTY_TABLE_SOURCES[start + offset]).toMatchObject({
+        id,
+        sourceUrl: `https://stellabms.xyz/${path}/table.html`,
+        priority: start + offset,
+      })
+    }
+  })
+
   test('rejects non-allowlisted sources before fetching', async () => {
     let fetched = false
     const fetchImpl = async () => {

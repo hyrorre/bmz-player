@@ -3,8 +3,8 @@
 use bmz_arena_proto::{
     AbortReason, AttemptId, ChartInfo, ErrorCode, FromRelay, JudgeEvent, MembershipId, Participant,
     PlayEndReason, PlayExtras, PlayId, PlayOptions, PlayResult, PlayStart, RoomId, RoomRules,
-    RoomSettings, RoomState, RuleOptions, Scene, Seat, SeatResult, Sha256Hex, Tick, ToRelay,
-    Welcome,
+    RoomSettings, RoomState, RuleOptions, Scene, Seat, SeatResult, Sha256Hex, Standing, Tick,
+    ToRelay, Welcome,
 };
 pub use bmz_arena_proto::{CloseReason, Recipient};
 use std::time::Duration;
@@ -273,6 +273,10 @@ pub enum ArenaEvent {
         /// The seats and entries of the players when the attempt's start procedure began. Empty
         /// when the host did not give them (an older host) or the attempt was never given them.
         participants: Vec<Participant>,
+        /// The round and the rounds won as the host settled this attempt, whatever the room has
+        /// moved on to. `None` when that is not known: the host did not give it (an older host),
+        /// or the room closed and this device no longer shows the attempt.
+        standing: Option<Standing>,
     },
     OpponentBegin {
         seat: Seat,
