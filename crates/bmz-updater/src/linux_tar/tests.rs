@@ -1417,6 +1417,34 @@ fn a_staged_tree_changed_after_the_download_is_not_applied() {
 }
 
 #[test]
+fn interrupted_cleanup_removes_empty_backup_without_a_false_warning() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    fs::write(root.join("resources/fonts/font.ttf"), b"font").unwrap();
+    let work = prepared(&fixture);
+    let backup = work.path.join("backup");
+    let stopped = std::panic::catch_unwind(|| {
+        apply(root, &work.path, ok_check, |_| {
+            if apply::pending_complete(root)? == Some(true)
+                && backup.is_dir()
+                && !backup.join(MANIFEST).exists()
+            {
+                panic!("stopped after removing the last backup file");
+            }
+            Ok(())
+        })
+    });
+    assert!(stopped.is_err());
+    assert!(backup.join("resources/skins").is_dir());
+    assert_eq!(recover(root).unwrap(), Some(Recovered::Completed { warning: None }));
+    assert!(!pending_update(root).unwrap());
+    assert!(!work.path.exists());
+    assert_eq!(take_notice(root), None);
+    assert_eq!(read(root, "resources/skins/mine/skin.json"), b"user skin");
+    assert_eq!(BuildManifest::read(root).unwrap().version, "1.1.0");
+}
+
+#[test]
 fn interrupted_cleanup_reports_its_warning_on_the_next_graphical_start() {
     let fixture = fixture();
     let root = &fixture.root;

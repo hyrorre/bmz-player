@@ -707,6 +707,7 @@ fn finalize(
         note(&mut problems, "remove the staged files", removed);
     }
     let _ = checkpoint(0);
+    let mut manifest_error = None;
     match BuildManifest::read(&backup) {
         Ok(old) => {
             let total = old.files.runtime.len() as u64;
@@ -737,11 +738,9 @@ fn finalize(
                 }
             }
         }
-        // Without the old manifest nothing can be shown to be unchanged; all of it stays.
-        Err(error) if exists(&backup) => {
-            note(&mut problems, "read the old build manifest", Err(error));
-        }
-        Err(_) => {}
+        // The last file removed is the manifest. A crash just after that
+        // can leave only empty directories. Never delete an unreadable file.
+        Err(error) => manifest_error = Some(error),
     }
     let mut kept = Vec::new();
     if exists(&backup) {
@@ -749,12 +748,18 @@ fn finalize(
             Ok(tree) => kept = tree.entries.into_keys().collect(),
             Err(error) => note(&mut problems, "list the backup", Err(error)),
         }
-        if kept.is_empty() && problems.is_empty() {
+        if kept.is_empty() && problems.is_empty() && manifest_error.is_none() {
             let removed = remove_if_exists(&backup.join(MANIFEST));
             note(&mut problems, "remove the old build manifest", removed);
+            let _ = checkpoint(0);
         }
-        let removed = remove_empty_dirs(&backup).map(|_| ());
-        note(&mut problems, "remove empty backup directories", removed);
+        let removed = remove_empty_dirs(&backup);
+        if !matches!(removed, Ok(true))
+            && let Some(error) = manifest_error
+        {
+            note(&mut problems, "read the old build manifest", Err(error));
+        }
+        note(&mut problems, "remove empty backup directories", removed.map(|_| ()));
     }
     let _ = checkpoint(0);
     let keep_job = exists(&backup) || !problems.is_empty();
@@ -1379,7 +1384,11 @@ fn remove_if_exists(path: &Path) -> Result<()> {
 
 /// Removes empty directories below and including `path`.
 fn remove_empty_dirs(path: &Path) -> Result<bool> {
-    let Ok(meta) = fs::symlink_metadata(path) else { return Ok(true) };
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error.into()),
+    };
     if !meta.is_dir() {
         return Ok(false);
     }
