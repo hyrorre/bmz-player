@@ -1508,4 +1508,24 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
              );",
         ],
     },
+    Migration {
+        version: 56,
+        statements: &[
+            // Older importers can still commit a fixed name after the new
+            // importer exits. Record exactly the generation their UPSERT
+            // displaced, even when the slot was originally empty.
+            "CREATE TABLE IF NOT EXISTS retired_slot_imports (
+                replay_path TEXT PRIMARY KEY
+             ) WITHOUT ROWID;",
+            "CREATE TRIGGER IF NOT EXISTS retire_slot_after_legacy_import
+             AFTER UPDATE OF replay_path ON replay_slots
+             WHEN OLD.source_kind = 'Beatoraja' AND NEW.source_kind = 'Beatoraja'
+               AND OLD.replay_path GLOB 'replay/slot-import-*-' || OLD.chart_sha256 || '-' || OLD.ln_policy || '-*'
+               AND NEW.replay_path GLOB 'replay/' || NEW.chart_sha256 || '-*'
+             BEGIN
+                INSERT INTO retired_slot_imports(replay_path) VALUES(OLD.replay_path)
+                ON CONFLICT DO NOTHING;
+             END;",
+        ],
+    },
 ];

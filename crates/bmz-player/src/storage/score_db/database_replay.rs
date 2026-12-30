@@ -212,11 +212,23 @@ impl ScoreDatabase {
     pub(in crate::storage) fn import_replay_slots<'a>(
         &mut self,
         slots: impl IntoIterator<Item = &'a ReplaySlotImport>,
+        unchanged: impl IntoIterator<Item = &'a ReplaySlotRecord>,
         overwrite_protected: bool,
         before_commit: impl FnOnce(&[ReplaySlotRecord]) -> Result<()>,
     ) -> Result<SlotChanges> {
-        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut slots = slots.into_iter().peekable();
+        let tx = if slots.peek().is_some() {
+            self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?
+        } else {
+            self.conn.transaction()?
+        };
         let mut changes = SlotChanges::default();
+        for observed in unchanged {
+            let key = observed.score_key();
+            if replay_slot_on(&tx, key, observed.slot)?.as_ref() != Some(observed) {
+                changes.conflicts.push((key, observed.slot));
+            }
+        }
         let mut accepted = Vec::new();
         'validate: for import in slots {
             let record = &import.record;

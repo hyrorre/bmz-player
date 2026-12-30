@@ -23,7 +23,6 @@ use bmz_gameplay::rule::RuleMode;
 const PREFIX: &str = ".bmz-slot-import-";
 const SUFFIX: &str = ".pending";
 const HEADER: &str = "BMZ replay slot import 1";
-const LEGACY_WRITER: &str = "legacy-writer";
 
 #[derive(Default)]
 pub(super) struct Journal {
@@ -145,12 +144,6 @@ impl Journal {
             getrandom::getrandom(&mut id)
                 .map_err(|error| anyhow::anyhow!("replay retirement ID: {error}"))?;
             writeln!(self.log(paths)?, "{path}\t{hash}\t{}", hash_to_hex(&id))?;
-        } else if self.originals.contains_key(path)
-            && let Some(file) = &mut self.file
-        {
-            // The fixed name is not safe to retire. An older writer can still
-            // displace our generation, so retain its journal until it finishes.
-            writeln!(file, "{LEGACY_WRITER}")?;
         }
         Ok(())
     }
@@ -345,6 +338,9 @@ fn valid_id(id: &str) -> bool {
 }
 
 pub(super) fn recover(db: &ScoreDatabase, paths: &ProfilePaths) -> Result<()> {
+    if let Err(error) = recover_legacy_overwrites(db, paths) {
+        tracing::debug!(%error, "could not finish cleanup after legacy imports");
+    }
     for item in fs::read_dir(&paths.root_dir)? {
         let item = item?;
         let name = item.file_name();
@@ -359,6 +355,32 @@ pub(super) fn recover(db: &ScoreDatabase, paths: &ProfilePaths) -> Result<()> {
             tracing::debug!(%error, "could not finish interrupted replay cleanup");
         }
     }
+    Ok(())
+}
+
+// The legacy process cannot write our journal. Transfer its committed
+// replacements to one locked journal before acknowledging them in SQLite.
+// A stop at either side of COMMIT leaves at least one recovery record.
+fn recover_legacy_overwrites(db: &ScoreDatabase, paths: &ProfilePaths) -> Result<()> {
+    if !db.conn().query_row("SELECT EXISTS(SELECT 1 FROM retired_slot_imports)", [], |row| {
+        row.get::<_, bool>(0)
+    })? {
+        return Ok(());
+    }
+    let mut journal = Journal::default();
+    let tx = db.conn().unchecked_transaction()?;
+    {
+        let mut stmt = tx.prepare("DELETE FROM retired_slot_imports RETURNING replay_path")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let path = row.get_ref(0)?.as_str()?;
+            if path.starts_with("replay/slot-import-") {
+                journal.record(paths, path)?;
+            }
+        }
+    }
+    tx.commit()?;
+    journal.finish(db, paths);
     Ok(())
 }
 
@@ -396,12 +418,9 @@ pub(super) fn collect_with(
     let mut candidates = HashSet::new();
     let mut legacy = HashMap::new();
     let mut ready = HashMap::new();
-    let mut check_writers = false;
     for line in lines {
         let line = line?;
-        if line == LEGACY_WRITER {
-            check_writers = true;
-        } else if valid_path(&line) {
+        if valid_path(&line) {
             candidates.insert(line);
         } else if let Some((name, details)) = line.split_once('\t')
             && legacy_slot(name)
@@ -426,11 +445,10 @@ pub(super) fn collect_with(
             }
         }
     }
-    // A delayed legacy commit can change references to both the fixed
-    // name and our newly published generation. Take the snapshot afterwards.
+    // A delayed legacy commit can change references to the fixed name.
+    // Take the snapshot after checking for concurrent writers.
     // Always finish restoring files moved by an interrupted cleanup.
-    let writers =
-        if check_writers || !legacy.is_empty() { check_legacy_writers(db) } else { Ok(()) };
+    let writers = if legacy.is_empty() { Ok(()) } else { check_legacy_writers(db) };
     let mut result = Ok(());
     let mut generations = HashSet::new();
     for relative in db.unreferenced_replay_paths(candidates)? {
