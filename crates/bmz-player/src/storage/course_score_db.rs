@@ -170,6 +170,21 @@ pub(super) fn insert_played_course_score(
             .execute([id])?;
         }
     }
+    if link_history && !record.replays.is_empty() {
+        // Until the course finishes, a stage can still be deleted as a
+        // single play. Keep the score, but never publish a stale replay
+        // path from the in-memory stage results as a complete recording.
+        tx.execute(
+            "DELETE FROM course_replays
+             WHERE course_score_id = ?1 AND NOT EXISTS (
+                 SELECT 1 FROM score_history h
+                 WHERE h.course_score_id = ?1
+                   AND h.chart_sha256 = course_replays.chart_sha256
+                   AND h.replay_path = course_replays.replay_path
+             )",
+            [course_score_id],
+        )?;
+    }
     tx.commit()?;
     Ok(course_score_id)
 }

@@ -179,12 +179,21 @@ impl ImportFiles {
     fn initial_slot(
         &mut self,
         db: &ScoreDatabase,
+        paths: &ProfilePaths,
         key: ScoreKey,
         slot: u8,
     ) -> Result<Option<ReplaySlotRecord>> {
         let row = match self.initial.entry((key, slot)) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(db.replay_slot(key, slot)?),
+            Entry::Vacant(entry) => {
+                let row = db.replay_slot(key, slot)?;
+                // Another bucket's slot may match only a later BRD. Capture
+                // the reusable file as soon as we cache its database row.
+                if let Some(old) = row.as_ref().filter(|row| imported_slot_cleanup_candidate(row)) {
+                    self.journal.remember_slot(paths, old);
+                }
+                entry.insert(row)
+            }
         };
         Ok(row.clone())
     }
@@ -494,6 +503,7 @@ struct LegacyMatches {
 
 fn legacy_matches(
     db: &ScoreDatabase,
+    paths: &ProfilePaths,
     files: &mut ImportFiles,
     key: ScoreKey,
     slot: u8,
@@ -505,7 +515,7 @@ fn legacy_matches(
     // exact matches of that import, never a different recording or BMZ slot.
     let mut matches = LegacyMatches::default();
     for key in other_buckets(key) {
-        if let Some(old) = files.initial_slot(db, key, slot)?
+        if let Some(old) = files.initial_slot(db, paths, key, slot)?
             && old.source_kind == ScoreSourceKind::Beatoraja
             && old.source_fingerprint.rsplit(':').next() == Some(digest)
             && legacy_key_mode_import(&old)
@@ -873,22 +883,17 @@ fn import_one(
         replay.playback_layout(conversion)?.0.score_bucket(),
         rule_mode,
     );
-    let previous = files.initial_slot(score_db, key, slot)?;
+    let previous = files.initial_slot(score_db, profile_paths, key, slot)?;
     let existing = previous.as_ref().filter(|row| {
         row.source_kind == ScoreSourceKind::Beatoraja
             && row.source_fingerprint.rsplit(':').next() == Some(digest.as_str())
     });
     let source_path_text = source_path.to_string_lossy().into_owned();
     let LegacyMatches { mut obsolete, aliases } = if replay.has_key_mode_settings() {
-        legacy_matches(score_db, files, key, slot, &source_path_text, &digest)?
+        legacy_matches(score_db, profile_paths, files, key, slot, &source_path_text, &digest)?
     } else {
         LegacyMatches::default()
     };
-    for old in previous.iter().chain(&obsolete).chain(&aliases) {
-        if imported_slot_cleanup_candidate(old) {
-            files.journal.remember_slot(profile_paths, old);
-        }
-    }
     let mut inferred_device = false;
     if !request.replace_device_kind {
         let device_for = |row: &ReplaySlotRecord| files.journal.slot_device(profile_paths, row);
@@ -3934,6 +3939,72 @@ mod tests {
             let saved = load_replay(&current_slot_path(&scores, &paths, battle)).unwrap();
             assert_eq!(saved.events[0].device_kind, InputDeviceKind::Controller);
             assert!(fixed.is_file(), "next_batch={next_batch}");
+            assert_eq!(fs::read(&fixed).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn reading_a_different_brd_first_still_protects_the_other_buckets_fixed_name() {
+        for repair in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let paths = profile_paths(root.path());
+            let (library, mut scores) = databases();
+            let off = ScoreKey::new([2; 32], crate::ln_policy::LnScorePolicy::ForceLn);
+            let mut request = ImportBeatorajaReplaysRequest::new(root.path());
+            let old = if repair {
+                legacy_double_mirror_with_alias(root.path(), &library, &mut scores, &paths)
+            } else {
+                let source = root.path().join("z_0.brd");
+                fs::write(&source, replay_bytes()).unwrap();
+                request.device_kind = InputDeviceKind::Controller;
+                import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+                request.device_kind = InputDeviceKind::Midi;
+                request.replace_device_kind = true;
+                fixed_slot(&mut scores, &paths, off)
+            };
+            // This different recording consults Off as a possible legacy slot.
+            let mut first = replay_value();
+            first["keyModeConvert"] = json!(2);
+            first["doubleMirrorScratch"] = json!(1);
+            first["date"] = json!(1_700_000_124_i64);
+            fs::write(root.path().join("a_0.brd"), gzip(first.to_string().as_bytes())).unwrap();
+            let fixed = paths.root_dir.join(&old.replay_path);
+            let replacement = root.path().join("replacement");
+            if repair {
+                let mut next = load_replay(&fixed).unwrap();
+                for event in &mut next.events {
+                    event.device_kind = InputDeviceKind::Midi;
+                }
+                save_replay(&replacement, &next).unwrap();
+            } else {
+                fs::copy(&fixed, &replacement).unwrap();
+            }
+            let expected = fs::read(&replacement).unwrap();
+            let report = import_beatoraja_replays_with_progress(
+                &library,
+                &mut scores,
+                &paths,
+                &request,
+                |progress| {
+                    if progress.done == 1 {
+                        fs::rename(&replacement, &fixed).unwrap();
+                    }
+                },
+                || false,
+            )
+            .unwrap();
+            assert_eq!((report.scanned, report.imported), (2, 2), "{report:?}");
+            let (key, device) = if repair {
+                assert!(scores.replay_slot(off, 0).unwrap().is_none());
+                (
+                    ScoreKey { double_option: DoubleOptionScoreBucket::Battle, ..off },
+                    InputDeviceKind::Controller,
+                )
+            } else {
+                (off, InputDeviceKind::Midi)
+            };
+            let saved = load_replay(&current_slot_path(&scores, &paths, key)).unwrap();
+            assert_eq!(saved.events[0].device_kind, device);
             assert_eq!(fs::read(&fixed).unwrap(), expected);
         }
     }

@@ -475,6 +475,13 @@ pub(crate) fn save_automatic_course_replay_slot(
     if rule == ReplaySlotRule::Disabled {
         return Ok(false);
     }
+    for stage in db.list_course_replays(record.course_score_id)? {
+        ensure!(
+            paths.root_dir.join(&stage.replay_path).is_file(),
+            "missing replay for course stage {}",
+            stage.position.saturating_add(1)
+        );
+    }
     commit_course_slot(db, paths, record, &[], rule)
 }
 

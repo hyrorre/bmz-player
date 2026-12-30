@@ -525,6 +525,118 @@ fn check_local_course_replacement(manual: bool) {
 }
 
 #[test]
+fn a_lost_stage_cannot_displace_an_imported_course_during_automatic_save() {
+    use crate::config::profile_config::ReplaySlotRule;
+    use crate::paths::ProfilePaths;
+    use crate::storage::score_db::{
+        ChartScoreDeleteScope, ScoreDatabase, ScoreInsertMode, fixture_score_record,
+    };
+    use crate::storage::{play_result, replay};
+    use std::fs;
+
+    for loss in ["deleted", "relinked", "missing file", "intact"] {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::from_root(temp.path().to_owned());
+        paths.ensure_dirs().unwrap();
+        crate::storage::migration::migrate_score_db(&paths.score_db).unwrap();
+        let mut db = ScoreDatabase::open(&paths.score_db).unwrap();
+        let mut other = ScoreDatabase::open(&paths.score_db).unwrap();
+        let hash = "ab".repeat(32);
+        let mut old = sample_score(&hash, 0, "NoPlay", 100);
+        old.charts.push(CourseScoreChartRecord {
+            position: 1,
+            chart_sha256: [2; 32],
+            ..old.charts[0].clone()
+        });
+        old.replays.push(CourseReplayRecord {
+            position: 1,
+            chart_sha256: [2; 32],
+            replay_path: String::new(),
+        });
+        let mut local = old.clone();
+        local.ex_score = 500;
+        let folder = "replay/course-import-123456789abc";
+        fs::create_dir(paths.root_dir.join(folder)).unwrap();
+        for (position, stage) in old.replays.iter_mut().enumerate() {
+            let name = replay::imported_course_replay_file_name(
+                &hash,
+                LN_POLICY,
+                RuleMode::Beatoraja,
+                0,
+                position,
+            );
+            stage.replay_path = format!("{folder}/{name}");
+            fs::write(paths.root_dir.join(&stage.replay_path), b"old stage").unwrap();
+        }
+        let id = db.insert_imported_course_replay(&old, 0, "source.brd", "hash", None).unwrap();
+        let mut history = vec![];
+        for stage in &mut local.replays {
+            stage.replay_path = format!("replay/local-{}.bmzreplay", stage.position);
+            let file = paths.root_dir.join(&stage.replay_path);
+            fs::write(&file, b"new stage").unwrap();
+            let mut play = fixture_score_record(250, ClearType::Normal);
+            play.chart_sha256 = stage.chart_sha256;
+            play.replay_path = stage.replay_path.clone();
+            let stage_id = db.insert_score_with_mode(&play, ScoreInsertMode::CourseStage).unwrap();
+            history.push(stage_id);
+            if stage.position == 0 {
+                match loss {
+                    "deleted" => {
+                        let result = other
+                            .delete_chart_scores(ChartScoreDeleteScope::AllBuckets {
+                                chart_sha256: stage.chart_sha256,
+                            })
+                            .unwrap();
+                        assert!(result.unreferenced_replay_paths.contains(&stage.replay_path));
+                        fs::remove_file(&file).unwrap();
+                    }
+                    "relinked" => {
+                        other
+                            .conn()
+                            .execute(
+                                "UPDATE score_history SET replay_path='' WHERE id=?1",
+                                [stage_id],
+                            )
+                            .unwrap();
+                    }
+                    "missing file" => fs::remove_file(&file).unwrap(),
+                    _ => {}
+                }
+            }
+        }
+        let local_id = db.insert_played_course_score(&local, &[], &history, true).unwrap();
+        assert_eq!(db.course_score_entry_by_id(local_id).unwrap().unwrap().ex_score, 500);
+        if matches!(loss, "deleted" | "relinked") {
+            assert!(!db.course_replay_attempt_is_complete(local_id).unwrap(), "{loss}");
+            assert_eq!(db.list_course_replays(local_id).unwrap(), local.replays[1..]);
+        } else {
+            assert!(db.course_replay_attempt_is_complete(local_id).unwrap(), "{loss}");
+            assert_eq!(db.list_course_replays(local_id).unwrap(), local.replays);
+        }
+        let replacement = sample_slot(&hash, 0, local_id, 500);
+        let saved = play_result::save_automatic_course_replay_slot(
+            &mut db,
+            &paths,
+            &replacement,
+            ReplaySlotRule::Always,
+        );
+        let current =
+            db.course_replay_slot(&hash, LN_POLICY, RuleMode::Beatoraja, 0).unwrap().unwrap();
+        if loss == "intact" {
+            assert!(saved.unwrap());
+            assert_eq!(current.course_score_id, local_id);
+            assert!(!paths.root_dir.join(folder).exists());
+            continue;
+        }
+        assert!(!matches!(saved, Ok(true)), "{loss}");
+        assert_eq!(current.course_score_id, id);
+        for stage in old.replays {
+            assert_eq!(fs::read(paths.root_dir.join(&stage.replay_path)).unwrap(), b"old stage");
+        }
+    }
+}
+
+#[test]
 fn reimport_does_not_delete_an_import_referenced_by_another_course_slot() {
     use crate::storage::score_db::ScoreDatabase;
     let mut db = ScoreDatabase::from_connection(open_conn());
