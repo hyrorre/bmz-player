@@ -21,9 +21,7 @@ use super::beatoraja_replay::{
     load_beatoraja_replay_document_with_fingerprint, seven_to_nine_type,
 };
 use super::library_db::{ChartListItem, LibraryDatabase};
-use super::replay::{
-    ReplayFile, imported_course_replay_file_name, replay_slot_file_name, save_replay_for_import,
-};
+use super::replay::{ReplayFile, imported_course_replay_file_name, replay_slot_file_name};
 use super::score_db::{
     CourseReplayRecord, CourseScoreChartRecord, CourseScoreInsert, ReplaySlotImport,
     ReplaySlotRecord, ScoreDatabase, ScoreKey, ScoreSourceKind,
@@ -662,7 +660,8 @@ fn import_one(
             bail!("beatoraja replay logs only support single-chart recordings");
         }
         BeatorajaReplayDocument::Course(stages) => {
-            return import_course_replay(
+            let mut cleanup = journal::Journal::default();
+            let result = import_course_replay(
                 library_db,
                 score_db,
                 profile_paths,
@@ -673,7 +672,15 @@ fn import_one(
                 course_targets,
                 stages,
                 &mut files.course_devices,
+                &mut cleanup,
             );
+            cleanup.finish(score_db, profile_paths);
+            return match result {
+                Err(error) if error.is::<super::course_score_db::CourseReplaySlotChanged>() => {
+                    Ok(ImportOneOutcome::ProtectedSlot(error.to_string()))
+                }
+                other => other,
+            };
         }
     };
     if !replay.has_key_input() {
@@ -910,6 +917,7 @@ fn import_course_replay(
     course_targets: &[CourseReplayTarget],
     stages: Vec<BeatorajaReplay>,
     devices: &mut std::collections::HashMap<CourseDeviceKey, InputDeviceKind>,
+    cleanup: &mut journal::Journal,
 ) -> Result<ImportOneOutcome> {
     if stages.is_empty() {
         return Ok(ImportOneOutcome::CourseReplay(
@@ -1058,7 +1066,6 @@ fn import_course_replay(
 
     // A completed import or an interrupted conversion can leave stages
     // behind. Journal both generations, but collect only unreferenced files.
-    let mut cleanup = journal::Journal::default();
     for old in &old_replays {
         let Ok(position) = usize::try_from(old.position) else { continue };
         let name = imported_course_replay_file_name(
@@ -1074,15 +1081,9 @@ fn import_course_replay(
             cleanup.record(profile_paths, &old.replay_path)?;
         }
     }
-    let staged = tempfile::Builder::new()
-        .prefix("course-import-")
-        .rand_bytes(SLOT_GENERATION_LENGTH)
-        .tempdir_in(&profile_paths.replay_dir)?;
-    let generation = staged
-        .path()
-        .file_name()
-        .and_then(|name| name.to_str())
-        .context("invalid course replay directory name")?;
+    let mut id = [0; SLOT_GENERATION_LENGTH / 2];
+    getrandom::getrandom(&mut id).map_err(|error| anyhow::anyhow!("course replay ID: {error}"))?;
+    let generation = format!("course-import-{}", super::common::hash_to_hex(&id));
     let mut replay_records = Vec::with_capacity(stages.len());
     let mut chart_records = Vec::with_capacity(stages.len());
     let mut played_at = i64::MIN;
@@ -1127,8 +1128,8 @@ fn import_course_replay(
             position,
         );
         let replay_path = format!("replay/{generation}/{file_name}");
-        cleanup.record(profile_paths, &replay_path)?;
-        save_replay_for_import(&staged.path().join(&file_name), &converted)?;
+        let mut file = cleanup.reserve_course_stage(profile_paths, &replay_path, position == 0)?;
+        super::replay::write_staged_slot(&mut file, &converted)?;
         replay_records.push(CourseReplayRecord {
             position: position as i64,
             chart_sha256: *sha256,
@@ -1178,8 +1179,6 @@ fn import_course_replay(
         &source_fingerprint,
         previous.as_ref().map(|row| row.course_score_id),
     )?;
-    let _ = staged.keep();
-    cleanup.finish(score_db, profile_paths);
     Ok(ImportOneOutcome::ImportedCourse { replaced: previous.is_some() })
 }
 
@@ -1411,7 +1410,7 @@ mod tests {
     use crate::storage::common::configure_connection;
     use crate::storage::library_db::ChartImportRecord;
     use crate::storage::migration::{LIBRARY_MIGRATIONS, SCORE_MIGRATIONS, run_migrations};
-    use crate::storage::replay::load_replay;
+    use crate::storage::replay::{load_replay, save_replay};
 
     fn temp_root(label: &str) -> PathBuf {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
@@ -2398,7 +2397,7 @@ mod tests {
 
         let mut other = load_replay(&fixed).unwrap();
         other.played_at += 1;
-        save_replay_for_import(&fixed, &other).unwrap();
+        save_replay(&fixed, &other).unwrap();
         assert_eq!(import(&mut scores).replaced, 1);
         let repaired = current_slot_path(&scores, &paths, key);
         assert_eq!(load_replay(&repaired).unwrap().played_at, slot.played_at);
@@ -2616,7 +2615,7 @@ mod tests {
             let mut old =
                 load_replay(&path).unwrap().with_s_random_scheme(SRandomScheme::Legacy40MsV1);
             old.conditional_branches = None;
-            save_replay_for_import(&path, &old).unwrap();
+            save_replay(&path, &old).unwrap();
             slot.source_fingerprint = slot.source_fingerprint.replacen(
                 SHUFFLE_BRANCH_IMPORT_CONVERSION,
                 REPLAY_IMPORT_CONVERSION,
@@ -2686,7 +2685,7 @@ mod tests {
         let mut old = load_replay(&path).unwrap().with_s_random_scheme(SRandomScheme::Legacy40MsV1);
         old.conditional_branches = None;
         old.events[0].device_kind = InputDeviceKind::Controller;
-        save_replay_for_import(&path, &old).unwrap();
+        save_replay(&path, &old).unwrap();
         assert_eq!(import(&mut scores).replaced, 1);
         let current = load_replay(&path).unwrap();
         assert_eq!(current.conditional_branches, Some(vec![0]));
@@ -2762,7 +2761,7 @@ mod tests {
             let mut old =
                 load_replay(&path).unwrap().with_s_random_scheme(SRandomScheme::Legacy40MsV1);
             old.conditional_branches = None;
-            save_replay_for_import(&path, &old).unwrap();
+            save_replay(&path, &old).unwrap();
             scores
                 .conn()
                 .execute(
@@ -2841,7 +2840,7 @@ mod tests {
         old.version = 8;
         old.gauge_auto_shift = None;
         old.bottom_shiftable_gauge = None;
-        save_replay_for_import(&path, &old).unwrap();
+        save_replay(&path, &old).unwrap();
         slot.source_fingerprint =
             slot.source_fingerprint.replacen(SCORING_IMPORT_CONVERSION, "beatoraja-replay-v2", 1);
         scores.upsert_replay_slot(&slot).unwrap();
@@ -2878,7 +2877,7 @@ mod tests {
         let path = paths.root_dir.join(&slot.replay_path);
         let mut old = load_replay(&path).unwrap();
         old.recorded_judge_assist = false;
-        save_replay_for_import(&path, &old).unwrap();
+        save_replay(&path, &old).unwrap();
         slot.source_fingerprint = slot.source_fingerprint.replace(":judge-assist-v1:", ":");
         scores.upsert_replay_slot(&slot).unwrap();
         assert_eq!(import(&mut scores).replaced, 1);
@@ -2931,7 +2930,7 @@ mod tests {
                 old.judge_window_rates = None;
                 old.judge_revision = 0;
             }
-            save_replay_for_import(&path, &old).unwrap();
+            save_replay(&path, &old).unwrap();
             let hash = slot.source_fingerprint.rsplit_once(':').unwrap().1;
             slot.source_fingerprint = format!("{previous}:keyboard:125:{hash}");
             scores.upsert_replay_slot(&slot).unwrap();
@@ -3400,6 +3399,104 @@ mod tests {
             release: true,
         };
         library_db.upsert_course("grade.json", &definition, 0, 1).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn interrupted_course_stage_write_is_fully_collected_on_retry() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::Command;
+
+        const CHILD: &str = "BMZ_TEST_COURSE_STAGE_WRITE";
+        let (mut library, mut scores) = databases();
+        register_grade_course(&mut library);
+        let name = "C02020202020303030303_0507.brd";
+        if std::env::var_os(CHILD).is_some() {
+            let paths = profile_paths(&std::env::current_dir().unwrap());
+            let request = ImportBeatorajaReplaysRequest::new(name);
+            import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+            panic!("expected the OS to interrupt the first stage write");
+        }
+        let root = tempfile::tempdir().unwrap();
+        let paths = profile_paths(root.path());
+        let source = root.path().join(name);
+        let mut first = replay_value();
+        let mut events = Vec::new();
+        for i in 1_i64..=2048 {
+            events.push(if i % 2 == 1 { 1 } else { 255 });
+            events.extend_from_slice(&(i * 1000).to_le_bytes());
+        }
+        first["keyinput"] = json!(URL_SAFE.encode(gzip(&events)));
+        let mut second = replay_value();
+        second["sha256"] = json!("03".repeat(32));
+        fs::write(&source, gzip(json!([first, second]).to_string().as_bytes())).unwrap();
+
+        // Limit only the child. The journal fits, the compressed stage does
+        // not, so SIGXFSZ interrupts write_all without running destructors.
+        // Capture both streams in pipes so the child's limit cannot be
+        // reached by printing to a redirected test log.
+        let child = Command::new("sh")
+            .args(["-c", r#"ulimit -c 0 && ulimit -f 1 && exec "$@""#, "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "storage::replay_import::tests::interrupted_course_stage_write_is_fully_collected_on_retry"])
+            .env(CHILD, "1")
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        assert_eq!(child.status.signal(), Some(libc::SIGXFSZ), "{child:?}");
+        let old = fs::read_dir(&paths.replay_dir).unwrap().next().unwrap().unwrap().path();
+        let partial = fs::read_dir(&old).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(partial.extension().unwrap(), "bmzreplay");
+        assert!(partial.metadata().unwrap().len() > 0);
+        let request = ImportBeatorajaReplaysRequest::new(source);
+        let report = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+        assert_eq!(report.course_imported, 1, "{report:?}");
+        assert!(!old.exists(), "the interrupted write must not leave a temporary file");
+    }
+
+    #[test]
+    fn course_slot_changed_during_conversion_is_reported_as_protected() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut library, _) = databases();
+        register_grade_course(&mut library);
+        let paths = profile_paths(root.path());
+        paths.ensure_dirs().unwrap();
+        crate::storage::migration::migrate_score_db(&paths.score_db).unwrap();
+        let mut scores = ScoreDatabase::open(&paths.score_db).unwrap();
+        let source = root.path().join("C02020202020303030303_0507.brd");
+        let mut second = replay_value();
+        second["sha256"] = json!("03".repeat(32));
+        fs::write(&source, gzip(json!([replay_value(), second]).to_string().as_bytes())).unwrap();
+        let mut request = ImportBeatorajaReplaysRequest::new(source);
+        let first = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+        assert_eq!(first.course_imported, 1);
+        request.replace_device_kind = true;
+        request.overwrite_protected_slots = true;
+        request.device_kind = InputDeviceKind::Controller;
+
+        // WAL readers see the previous slot until the importer has staged
+        // its replacement. The pending writer commits before the slot CAS.
+        let writer = Connection::open(&paths.score_db).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE; DELETE FROM course_replay_slots").unwrap();
+        let profile = paths.root_dir.clone();
+        let competing = std::thread::spawn(move || {
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            while !fs::read_dir(&profile)
+                .unwrap()
+                .any(|entry| entry.unwrap().path().extension().is_some_and(|ext| ext == "pending"))
+            {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            writer.execute_batch("COMMIT").unwrap();
+        });
+        let report = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+        competing.join().unwrap();
+        assert_eq!(report.protected_slot, 1, "{report:?}");
+        assert_eq!(report.unsupported, 0);
+        assert_eq!(report.imported, 0);
+        assert_eq!(report.issues[0].kind, ReplayImportIssueKind::ProtectedSlot);
+        assert_eq!(fs::read_dir(&paths.replay_dir).unwrap().count(), 1);
     }
 
     #[test]

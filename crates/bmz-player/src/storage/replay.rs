@@ -831,14 +831,9 @@ pub(super) fn save_replay_with_hash_and_size(
     path: &Path,
     replay: &ReplayFile,
 ) -> Result<(String, ReplaySizes)> {
-    save_replay_with_durability(path, replay, true)
-}
-
-/// Bulk imports remain recoverable from their source files, so they keep the
-/// atomic temp-file rename but avoid forcing every individual replay to disk.
-pub(crate) fn save_replay_for_import(path: &Path, replay: &ReplayFile) -> Result<()> {
-    save_replay_with_durability(path, replay, false)?;
-    Ok(())
+    let (bytes, toml_len) = encode_local_replay(replay)?;
+    write_replay_bytes(path, &bytes, true)?;
+    Ok(replay_info(&bytes, toml_len))
 }
 
 /// A newly reserved import generation has no readers until its DB commit.
@@ -916,16 +911,6 @@ pub(super) fn saved_replay_info(
 fn replay_info(bytes: &[u8], toml: usize) -> (String, ReplaySizes) {
     use sha2::{Digest, Sha256};
     (hash_to_hex(&Sha256::digest(bytes)), ReplaySizes { file: bytes.len(), toml })
-}
-
-fn save_replay_with_durability(
-    path: &Path,
-    replay: &ReplayFile,
-    sync_file: bool,
-) -> Result<(String, ReplaySizes)> {
-    let (bytes, toml_len) = encode_local_replay(replay)?;
-    write_replay_bytes(path, &bytes, sync_file)?;
-    Ok(replay_info(&bytes, toml_len))
 }
 
 /// History has no slot row. Compare the actual converted output so reimports

@@ -51,20 +51,55 @@ impl Journal {
     pub(super) fn reserve(&mut self, paths: &ProfilePaths, candidate: &Path) -> io::Result<File> {
         let name = candidate.file_name().and_then(|n| n.to_str()).ok_or(ErrorKind::InvalidInput)?;
         let relative = format!("replay/{name}");
-        if !valid_path(&relative) {
-            return Err(ErrorKind::InvalidInput.into());
-        }
         match fs::symlink_metadata(candidate) {
             Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
             Err(_) => {}
+        }
+        self.reserve_new(paths, &relative, || File::create_new(candidate))
+    }
+
+    pub(super) fn reserve_course_stage(
+        &mut self,
+        paths: &ProfilePaths,
+        relative: &str,
+        first: bool,
+    ) -> io::Result<File> {
+        // Record the first stage before creating even the generation directory.
+        self.reserve_new(paths, relative, || {
+            let path = paths.root_dir.join(relative);
+            let dir = path.parent().ok_or(ErrorKind::InvalidInput)?;
+            if first {
+                fs::create_dir(dir)?;
+            } else {
+                let meta = fs::symlink_metadata(dir)?;
+                if !meta.is_dir() || is_link_or_reparse_point(&meta) {
+                    return Err(ErrorKind::InvalidInput.into());
+                }
+            }
+            File::create_new(&path).inspect_err(|_| {
+                if first {
+                    let _ = fs::remove_dir(dir);
+                }
+            })
+        })
+    }
+
+    fn reserve_new(
+        &mut self,
+        paths: &ProfilePaths,
+        relative: &str,
+        create: impl FnOnce() -> io::Result<File>,
+    ) -> io::Result<File> {
+        if !valid_path(relative) {
+            return Err(ErrorKind::InvalidInput.into());
         }
         // A hard stop can occur even before the first byte of the replay.
         // Publish the name first, retract it if someone else won creation.
         let log = self.log(paths)?;
         let start = log.stream_position()?;
         writeln!(log, "{relative}")?;
-        match File::create_new(candidate) {
+        match create() {
             Ok(file) => Ok(file),
             Err(error) => {
                 log.set_len(start)?;

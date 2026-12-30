@@ -350,6 +350,15 @@ pub(super) fn insert_course_replay(
     Ok(())
 }
 
+#[derive(Debug)]
+pub(super) struct CourseReplaySlotChanged(u8);
+
+impl std::fmt::Display for CourseReplaySlotChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "course slot {} changed during conversion and was not overwritten", self.0 + 1)
+    }
+}
+
 pub(super) fn insert_imported_course_replay(
     conn: &mut Connection,
     record: &CourseScoreInsert,
@@ -381,10 +390,7 @@ pub(super) fn insert_imported_course_replay(
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
         )
         .optional()?;
-    anyhow::ensure!(
-        previous.map(|(id, _)| id) == expected_score_id,
-        "course replay slot changed during import"
-    );
+    anyhow::ensure!(previous.map(|(id, _)| id) == expected_score_id, CourseReplaySlotChanged(slot));
     let course_score_id =
         insert_course_score_rows(&tx, record, true, "Beatoraja", source_path, source_fingerprint)?;
     if !course_replay_attempt_is_complete(&tx, course_score_id)? {
