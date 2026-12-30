@@ -62,6 +62,9 @@ pub(super) struct MigrationState {
     /// 複製時の旧AppData内の相対パスとSHA-256。記録のない旧版の移行では元を消さない。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub snapshot_hashes: BTreeMap<PathBuf, String>,
+    /// パスの付け替えを終えた複製の照合値。移行先の欠落・変更時にも元を残す。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub destination_hashes: BTreeMap<PathBuf, String>,
 }
 
 impl MigrationState {
@@ -85,6 +88,7 @@ impl MigrationState {
             cache_source,
             logs_source,
             snapshot_hashes: BTreeMap::new(),
+            destination_hashes: BTreeMap::new(),
         }
     }
 }

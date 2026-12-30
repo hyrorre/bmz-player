@@ -7,13 +7,107 @@ use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 
 use super::{
-    MigrationState, SQLITE_COMPANION_SUFFIXES, open_sqlite_source, path_exists, reject_link,
-    sqlite_companion_path, sqlite_sources, verify_sqlite_integrity,
+    Layout, MigrationState, SQLITE_COMPANION_SUFFIXES, open_sqlite_source, path_exists,
+    reject_link, sqlite_companion_path, sqlite_sources, verify_sqlite_integrity,
 };
 
 // Only one database is copied at a time while the migration lock is held.
 // The private scratch directory is a sibling of data, never part of it.
 const SCRATCH: &str = "sqlite-snapshot";
+
+/// A previous attempt may have left an incomplete copy even though the
+/// corresponding source was renamed or removed during the interruption.
+/// Only inspect the snapshot paths. Files already moved into staging belong
+/// to the user and must follow the normal transfer and rollback rules.
+pub(super) fn rescue_unpaired_copies(layout: &Layout, state: &MigrationState) -> Result<()> {
+    let staging = &layout.staging_data;
+    reject_link(staging)?;
+    let mut rescue: Option<PathBuf> = None;
+    let mut check = |relative: &Path| -> Result<()> {
+        let source = state.appdata.join(relative);
+        reject_link(&source)?;
+        if source.try_exists()? && source.metadata()?.is_file() {
+            return Ok(());
+        }
+        let copy = staging.join(relative);
+        let files = if relative.extension().is_some_and(|ext| ext == "db") {
+            sqlite_sources(&copy)?
+        } else {
+            vec![copy]
+        };
+        for file in files {
+            reject_link(&file)?;
+            if !file.try_exists()? || !file.metadata()?.is_file() {
+                continue;
+            }
+            let dir = match &rescue {
+                Some(dir) => dir,
+                None => {
+                    let dir = tempfile::Builder::new()
+                        .prefix("bmz-recovered-snapshots-")
+                        .tempdir_in(&layout.install_root)?
+                        .keep();
+                    crate::stdio::stderr_line(format_args!(
+                        "Warning: saving interrupted migration copies at {}",
+                        dir.display()
+                    ));
+                    rescue.insert(dir)
+                }
+            };
+            let target = dir.join(file.strip_prefix(staging)?);
+            std::fs::create_dir_all(target.parent().context("missing recovery parent")?)?;
+            std::fs::rename(&file, target)?;
+        }
+        Ok(())
+    };
+    check(Path::new("config.toml"))?;
+    check(Path::new("library.db"))?;
+    let profiles = staging.join("profiles");
+    reject_link(&profiles)?;
+    if profiles.try_exists()? && profiles.metadata()?.is_dir() {
+        reject_link(&state.appdata.join("profiles"))?;
+        for entry in std::fs::read_dir(&profiles)? {
+            let entry = entry?;
+            reject_link(&entry.path())?;
+            if entry.file_type()?.is_dir() {
+                let relative = Path::new("profiles").join(entry.file_name());
+                reject_link(&state.appdata.join(&relative))?;
+                check(&relative.join("profile.toml"))?;
+                check(&relative.join("collection.db"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check the rebased file, not the original bytes. A ready SQLite snapshot
+/// is self-contained, so a new WAL or rollback journal is also a change.
+pub(super) fn lock_published_copy(
+    state: &MigrationState,
+    destination: &Path,
+    source: &Path,
+) -> Result<Option<File>> {
+    let relative = source.strip_prefix(&state.appdata)?;
+    let Some(expected) = state.destination_hashes.get(relative) else {
+        return Ok(None);
+    };
+    let mut path = destination.to_owned();
+    reject_link(&path)?;
+    for part in relative {
+        path.push(part);
+        reject_link(&path)?;
+    }
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let mut file = open_sqlite_source(&path)?;
+    if copy_and_hash(&mut file, io::sink())? != *expected
+        || (path.extension().is_some_and(|ext| ext == "db") && sqlite_sources(&path)?.len() != 1)
+    {
+        return Ok(None);
+    }
+    Ok(Some(file))
+}
 
 pub(super) fn discard_interrupted_copy(staging: &Path) -> Result<()> {
     let path = staging.join(SCRATCH);
@@ -65,7 +159,7 @@ pub(super) fn sqlite_database(
     // A crash during path rebasing can leave a hot journal or WAL next
     // to the previous snapshot. It belongs to that database alone.
     for file in sqlite_sources(dst)? {
-        super::remove_file_if_exists(&file)?;
+        super::remove_staged_snapshot(&file)?;
     }
     let tmp = tempfile::Builder::new().prefix(SCRATCH).rand_bytes(0).tempdir_in(staging)?;
     let local = |path: &Path| -> Result<PathBuf> {

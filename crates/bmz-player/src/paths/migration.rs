@@ -879,6 +879,11 @@ fn resume_migration(
         Err(error) => return Err(MigrationError::Incomplete(error)),
     }
 
+    // A sync may have renamed a source while a partial copy was in staging.
+    // Preserve that copy outside both live trees before moving or rolling back.
+    if state.phase != Phase::Committing {
+        snapshot::rescue_unpaired_copies(layout, &state).map_err(MigrationError::Incomplete)?;
+    }
     match state.phase {
         Phase::Committing => finish_commit(layout, &state, lock, options),
         Phase::RollingBack => {
@@ -1078,7 +1083,7 @@ fn finish_commit(
     // 作業用ディレクトリを消した後にする。先に消すと、再開した後片付けが他のインストールが
     // 新しく作った設定・DBまで消してしまう。
     let cleaned = (|| -> Result<()> {
-        remove_snapshot_sources(state)?;
+        remove_snapshot_sources(state, &layout.adjacent)?;
         if options.fail_cleanup {
             bail!("injected failure while cleaning up after switching to data/");
         }
@@ -1162,13 +1167,38 @@ fn remove_unchanged_source_with(
 }
 
 /// 複製を作った元の設定・DBを消す。`data`へ切り替えた後にだけ呼ぶ。
-fn remove_snapshot_sources(state: &MigrationState) -> Result<()> {
+fn remove_snapshot_sources(state: &MigrationState, destination: &Path) -> Result<()> {
     let appdata_dir = &state.appdata;
     if !path_exists(appdata_dir)? {
         return Ok(());
     }
-    remove_unchanged_source(state, &appdata_dir.join("config.toml"))?;
-    remove_unchanged_source(state, &appdata_dir.join("library.db"))?;
+    let remove = |path: &Path| -> Result<()> {
+        if !path_exists(path)? {
+            return Ok(());
+        }
+        // Keep the verified destination open until Windows has marked all
+        // matching sources for deletion. Never rely on the migration ID alone.
+        let _guard = match snapshot::lock_published_copy(state, destination, path) {
+            Ok(Some(file)) => file,
+            Ok(None) => {
+                crate::stdio::stderr_line(format_args!(
+                    "Warning: kept {} because its migrated copy was missing, changed or unverified",
+                    path.display()
+                ));
+                return Ok(());
+            }
+            Err(error) => {
+                crate::stdio::stderr_line(format_args!(
+                    "Warning: kept {} because its migrated copy could not be checked: {error:#}",
+                    path.display()
+                ));
+                return Ok(());
+            }
+        };
+        remove_unchanged_source(state, path)
+    };
+    remove(&appdata_dir.join("config.toml"))?;
+    remove(&appdata_dir.join("library.db"))?;
     remove_unchanged_source(state, &appdata_dir.join(FAILURE_RECORD_FILE))?;
     let profiles_dir = appdata_dir.join("profiles");
     reject_link(&profiles_dir)?;
@@ -1180,8 +1210,8 @@ fn remove_snapshot_sources(state: &MigrationState) -> Result<()> {
             if !profile_dir.is_dir() {
                 continue;
             }
-            remove_unchanged_source(state, &profile_dir.join("profile.toml"))?;
-            remove_unchanged_source(state, &profile_dir.join("collection.db"))?;
+            remove(&profile_dir.join("profile.toml"))?;
+            remove(&profile_dir.join("collection.db"))?;
             let _ = std::fs::remove_dir(&profile_dir);
         }
         let _ = std::fs::remove_dir(&profiles_dir);
@@ -1244,6 +1274,8 @@ fn prepare_snapshots(
     // Movingから再開したときは複製を作り直す。Committingへの切り替えと一緒に記録する。
     let hashes = &mut state.snapshot_hashes;
     hashes.clear();
+    let destinations = &mut state.destination_hashes;
+    destinations.clear();
     let failure = appdata.join(FAILURE_RECORD_FILE);
     reject_link(&failure)?;
     if failure.is_file() {
@@ -1266,6 +1298,7 @@ fn prepare_snapshots(
         let dst = staging.join("config.toml");
         hashes.insert("config.toml".into(), copy_small_file(&config_toml, &dst)?);
         rebase_config_toml(&dst, &rebaser, &mut report, true)?;
+        destinations.insert("config.toml".into(), hash_file(&dst)?);
     }
 
     let library_db = appdata.join("library.db");
@@ -1274,6 +1307,7 @@ fn prepare_snapshots(
         let dst = staging.join("library.db");
         hashes.extend(snapshot_sqlite_database(appdata, &library_db, &dst, &layout.staging)?);
         rebase_library_db(&dst, &rebaser, &mut report, true)?;
+        destinations.insert("library.db".into(), hash_file(&dst)?);
     }
 
     let profiles_dir = appdata.join("profiles");
@@ -1294,6 +1328,8 @@ fn prepare_snapshots(
                 let hash = copy_small_file(&profile_toml, &dst)?;
                 hashes.insert(profile_toml.strip_prefix(appdata)?.to_owned(), hash);
                 rebase_profile_toml(&dst, &rebaser, &mut report, true)?;
+                destinations
+                    .insert(profile_toml.strip_prefix(appdata)?.to_owned(), hash_file(&dst)?);
             }
             let collection_db = profile_dir.join("collection.db");
             reject_link(&collection_db)?;
@@ -1306,6 +1342,8 @@ fn prepare_snapshots(
                     &layout.staging,
                 )?);
                 rebase_collection_db(&dst, &rebaser, &mut report, true)?;
+                destinations
+                    .insert(collection_db.strip_prefix(appdata)?.to_owned(), hash_file(&dst)?);
             }
         }
     }
@@ -3191,6 +3229,112 @@ roots = ["{external_norm}/ext-skin"]
         for suffix in SQLITE_COMPANION_SUFFIXES {
             assert!(!sqlite_companion_path(&db, suffix).exists());
         }
+    }
+
+    #[test]
+    fn resumed_cleanup_keeps_originals_when_the_published_snapshots_are_missing_or_changed() {
+        for switched in [true, false] {
+            let (_temp, root) = temporary_path_root("resume-changed-destination");
+            let install = root.join("installed");
+            let appdata = root.join("appdata");
+            std::fs::create_dir_all(&install).unwrap();
+            populate_bulk_appdata(&appdata);
+            let profile = "profiles/default/profile.toml";
+            let collection = "profiles/default/collection.db";
+            std::fs::write(appdata.join(profile), b"version = 1\n").unwrap();
+            create_wal_sqlite_db(&appdata.join(collection), "favorites", &[("old", "1")]);
+            interrupt_before_switch(&install, &appdata);
+            let layout = Layout::new(&install);
+            let target = if switched {
+                std::fs::rename(&layout.staging_data, &layout.adjacent).unwrap();
+                &layout.adjacent
+            } else {
+                &layout.staging_data
+            };
+            let originals = [collection, profile, "library.db"].map(|name| {
+                let path = appdata.join(name);
+                let bytes = std::fs::read(&path).unwrap();
+                (path, bytes)
+            });
+            std::fs::remove_file(target.join(collection)).unwrap();
+            std::fs::write(target.join(profile), b"version = 2\n").unwrap();
+            let wal = sqlite_companion_path(&target.join("library.db"), "-wal");
+            std::fs::write(&wal, b"new journal").unwrap();
+            assert_eq!(resume(&install, &appdata).unwrap(), MigrationOutcome::Migrated);
+            for (path, bytes) in &originals {
+                assert!(path.is_file(), "lost {} (switched={switched})", path.display());
+                assert_eq!(std::fs::read(path).unwrap(), *bytes);
+            }
+            assert!(!appdata.join("config.toml").exists());
+            assert!(!appdata.join(MARKER_FILE).exists());
+            assert_eq!(std::fs::read(layout.adjacent.join(profile)).unwrap(), b"version = 2\n");
+            assert_eq!(
+                std::fs::read(layout.adjacent.join("library.db-wal")).unwrap(),
+                b"new journal"
+            );
+        }
+    }
+
+    #[test]
+    fn moving_does_not_publish_stale_copies_after_a_settings_or_profile_rename() {
+        let (_temp, root) = temporary_path_root("resume-renamed-sources");
+        let install = root.join("installed");
+        let appdata = root.join("appdata");
+        let layout = Layout::new(&install);
+        let state = MigrationState::new(&appdata, None, None);
+        std::fs::create_dir_all(appdata.join("profiles/old")).unwrap();
+        std::fs::write(appdata.join("config.toml.bak"), b"version = 1\n").unwrap();
+        std::fs::write(appdata.join("profiles/old/profile.toml"), b"version = 1\n").unwrap();
+        create_wal_sqlite_db(
+            &appdata.join("profiles/old/collection.db"),
+            "favorites",
+            &[("old", "1")],
+        );
+        std::fs::rename(appdata.join("profiles/old"), appdata.join("profiles/renamed")).unwrap();
+        std::fs::create_dir_all(layout.staging_data.join("profiles/old")).unwrap();
+        let stale = [
+            "config.toml",
+            "library.db",
+            "library.db-shm",
+            "profiles/old/profile.toml",
+            "profiles/old/collection.db",
+            "profiles/old/collection.db-journal",
+            "profiles/old/collection.db-wal",
+        ];
+        for name in stale {
+            std::fs::write(layout.staging_data.join(name), format!("incomplete {name}")).unwrap();
+        }
+        std::fs::write(layout.staging_data.join("profiles/old/score.db"), b"already moved")
+            .unwrap();
+        layout.write_state(&state).unwrap();
+        write_marker(&appdata, &marker_for(&layout, &state)).unwrap();
+        assert_eq!(resume(&install, &appdata).unwrap(), MigrationOutcome::Migrated);
+        for name in stale {
+            assert!(!layout.adjacent.join(name).exists(), "published stale {name}");
+        }
+        let recovered = std::fs::read_dir(&install)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                p.file_name().unwrap().to_string_lossy().starts_with("bmz-recovered-snapshots-")
+            })
+            .unwrap();
+        for name in stale {
+            assert_eq!(
+                std::fs::read_to_string(recovered.join(name)).unwrap(),
+                format!("incomplete {name}")
+            );
+        }
+        assert_eq!(
+            std::fs::read(layout.adjacent.join("config.toml.bak")).unwrap(),
+            b"version = 1\n"
+        );
+        assert_eq!(
+            std::fs::read(layout.adjacent.join("profiles/old/score.db")).unwrap(),
+            b"already moved"
+        );
+        assert!(layout.adjacent.join("profiles/renamed/collection.db").is_file());
+        assert!(layout.adjacent.join("profiles/renamed/profile.toml").is_file());
     }
 
     #[test]
