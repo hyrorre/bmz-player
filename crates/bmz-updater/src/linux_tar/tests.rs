@@ -987,6 +987,127 @@ fn check_folder_replacement(when: crate::progress::ApplyStage, name: &str) {
 }
 
 #[test]
+fn deleted_and_recreated_folders_cannot_reuse_the_planned_inode() {
+    use crate::progress::ApplyStage;
+    use std::os::unix::fs::MetadataExt;
+    for (stage, name) in
+        [(ApplyStage::Verifying, "resources"), (ApplyStage::Replacing, "resources/skins")]
+    {
+        let fixture = fixture();
+        let root = &fixture.root;
+        let work = prepared(&fixture);
+        let folder = root.join(name);
+        let previous = root.join("previous");
+        fs::create_dir(&previous).unwrap();
+        let skin = Path::new("resources/skins/mine/skin.json").strip_prefix(name).unwrap();
+        let mut restored = false;
+        let result =
+            apply::apply_reporting(root, &work.path, ok_check, |_| Ok(()), &mut |progress| {
+                if restored || progress.stage != stage {
+                    return;
+                }
+                let inode = fs::metadata(&folder).unwrap().ino();
+                for entry in fs::read_dir(&folder).unwrap() {
+                    let entry = entry.unwrap();
+                    fs::rename(entry.path(), previous.join(entry.file_name())).unwrap();
+                }
+                fs::remove_dir(&folder).unwrap();
+                fs::create_dir(&folder).unwrap();
+                let copy = folder.join(skin);
+                fs::create_dir_all(copy.parent().unwrap()).unwrap();
+                fs::write(copy, b"synced").unwrap();
+                fs::write(folder.join("extra.json"), b"new").unwrap();
+                assert_ne!(fs::metadata(&folder).unwrap().ino(), inode, "{name}");
+                restored = true;
+            });
+        assert!(restored);
+        assert!(format!("{:#}", result.unwrap_err()).contains(name));
+        assert_eq!(fs::read(previous.join(skin)).unwrap(), b"user skin");
+        assert_eq!(fs::read(folder.join(skin)).unwrap(), b"synced");
+        assert_eq!(read(&folder, "extra.json"), b"new");
+        assert_eq!(BuildManifest::read(root).unwrap().version, "1.0.0");
+        assert!(!pending_update(root).unwrap());
+    }
+}
+
+#[test]
+fn a_folder_replaced_after_the_last_carry_stays_in_the_live_package() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = prepared(&fixture);
+    let skins = root.join("resources/skins");
+    let mut replaced = false;
+    let result = apply(root, &work.path, ok_check, |_| {
+        if !replaced && !skins.join("mine").exists() {
+            fs::rename(&skins, root.join("previous"))?;
+            fs::create_dir(&skins)?;
+            fs::write(skins.join("extra.json"), b"new")?;
+            replaced = true;
+        }
+        Ok(())
+    });
+    assert!(replaced);
+    assert!(format!("{:#}", result.unwrap_err()).contains("resources/skins"));
+    assert_eq!(read(&skins, "extra.json"), b"new");
+    assert_eq!(read(&skins, "mine/skin.json"), b"user skin");
+    assert_eq!(read(root, "previous/default/skin.json"), b"old skin");
+    assert_eq!(BuildManifest::read(root).unwrap().version, "1.0.0");
+    assert!(!pending_update(root).unwrap());
+}
+
+#[test]
+fn a_save_after_the_last_carry_preserves_both_copies_for_recovery() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = prepared(&fixture);
+    let name = "resources/skins/mine";
+    let live = root.join(name);
+    let mut edited = false;
+    let result = apply(root, &work.path, ok_check, |_| {
+        if !edited && !live.exists() {
+            fs::create_dir(&live)?;
+            fs::write(live.join("skin.json"), b"saved again")?;
+            edited = true;
+        }
+        Ok(())
+    });
+    assert!(edited && result.is_err());
+    assert!(pending_update(root).unwrap());
+    assert_eq!(read(&live, "skin.json"), b"saved again");
+    assert_eq!(
+        read(&work.path.join("stage").join(package_dir_name("1.1.0")).join(name), "skin.json"),
+        b"user skin"
+    );
+    fs::rename(&live, root.join("latest")).unwrap();
+    assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    assert_eq!(read(&live, "skin.json"), b"user skin");
+    assert_eq!(read(root, "latest/skin.json"), b"saved again");
+    assert!(!pending_update(root).unwrap());
+}
+
+#[test]
+fn a_new_file_in_a_different_branch_is_not_swallowed_by_the_backup() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = prepared(&fixture);
+    let extra = "resources/fonts/extra.ttf";
+    let mut added = false;
+    let result = apply(root, &work.path, ok_check, |_| {
+        if !added && !root.join("resources/skins/mine").exists() {
+            fs::write(root.join(extra), b"new font")?;
+            added = true;
+        }
+        Ok(())
+    });
+    assert!(added);
+    assert!(format!("{:#}", result.unwrap_err()).contains(extra));
+    assert_eq!(read(root, extra), b"new font");
+    assert_eq!(read(root, "resources/skins/mine/skin.json"), b"user skin");
+    assert_eq!(BuildManifest::read(root).unwrap().version, "1.0.0");
+    assert!(!pending_update(root).unwrap());
+}
+
+#[test]
 fn applying_never_replaces_a_top_level_file_restored_after_planning() {
     for name in ["NEWS.md", "README.md"] {
         let mut fixture = fixture();

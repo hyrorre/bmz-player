@@ -10,7 +10,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, TryLockError},
     io::{self, Read},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -261,7 +261,25 @@ struct Plan {
     carry: Vec<String>,
     swaps: Vec<Swap>,
     // Only needed while applying. Recovery uses the locations in the journal.
-    installed: BTreeMap<String, fs::Metadata>,
+    installed: BTreeMap<String, InstalledEntry>,
+}
+
+#[derive(Debug)]
+struct InstalledEntry {
+    metadata: fs::Metadata,
+    // Keep the inode allocated even if a synchronizer deletes the original.
+    pin: Option<File>,
+    // Only the original package entries should remain after carrying user files.
+    remaining: Option<BTreeSet<String>>,
+}
+
+impl InstalledEntry {
+    fn open(path: &Path) -> io::Result<Self> {
+        // O_PATH needs no read permission and never opens a device or follows a final link.
+        let file =
+            File::options().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW).open(path)?;
+        Ok(Self { metadata: file.metadata()?, pin: Some(file), remaining: None })
+    }
 }
 
 impl Plan {
@@ -273,10 +291,10 @@ impl Plan {
 fn check_installed_entry(
     root: &Path,
     name: &str,
-    installed: &BTreeMap<String, fs::Metadata>,
+    installed: &BTreeMap<String, InstalledEntry>,
 ) -> Result<()> {
     let path = root.join(name);
-    let before = installed.get(name).context("entry missing from the update plan")?;
+    let before = &installed.get(name).context("entry missing from the update plan")?.metadata;
     let now = fs::symlink_metadata(&path)
         .with_context(|| format!("cannot inspect {} again", path.display()))?;
     ensure!(
@@ -286,6 +304,32 @@ fn check_installed_entry(
         "{} was replaced during the update; check the folder and retry",
         path.display()
     );
+    Ok(())
+}
+
+/// Inspect the tree actually displaced, including changes made between the last carry and
+/// the rename. A new save must not silently end up only in the old package's backup.
+fn check_displaced_tree(
+    backup: &Path,
+    name: &str,
+    installed: &BTreeMap<String, InstalledEntry>,
+) -> Result<()> {
+    check_installed_entry(backup, name, installed)?;
+    let Some(remaining) = &installed[name].remaining else { return Ok(()) };
+    for item in fs::read_dir(backup.join(name))? {
+        let item = item?;
+        ensure!(
+            item.file_name().to_str().is_some_and(|file| remaining.contains(file)),
+            "{} appeared during the update; check the folder and retry",
+            item.path().display()
+        );
+    }
+    for child in remaining {
+        let path = format!("{name}/{child}");
+        if installed.contains_key(&path) {
+            check_displaced_tree(backup, &path, installed)?;
+        }
+    }
     Ok(())
 }
 
@@ -310,9 +354,9 @@ fn plan(
     let mut present = BTreeMap::new();
     for name in &old_top {
         let path = root.join(name);
-        match fs::symlink_metadata(&path) {
-            Ok(meta) => {
-                present.insert(name.clone(), meta);
+        match InstalledEntry::open(&path) {
+            Ok(entry) => {
+                present.insert(name.clone(), entry);
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
@@ -323,12 +367,12 @@ fn plan(
     verify()?;
     let mut carry = Vec::new();
     for name in &old_top {
-        let Some(meta) = present.get(name) else { continue };
+        let Some(entry) = present.get(name) else { continue };
         let path = root.join(name);
         check_installed_entry(root, name, &present)?;
         if old_dirs.contains(name.as_str()) {
             ensure!(
-                meta.is_dir() && !meta.file_type().is_symlink(),
+                entry.metadata.is_dir(),
                 "{name} in the package directory is not a directory; update manually"
             );
             ensure!(super::writable(&path), "no write permission for {}", path.display());
@@ -364,7 +408,7 @@ fn plan(
                 // A directory dropped by the new version still receives the user's entries.
                 install: new_top.contains(name)
                     || carry.iter().any(|path| path.starts_with(&format!("{name}/"))),
-                replace: new_file && live.is_some_and(|meta| !meta.is_dir()),
+                replace: new_file && live.is_some_and(|entry| !entry.metadata.is_dir()),
             }
         })
         .collect();
@@ -396,12 +440,14 @@ fn unknown_entries(
     old: &BuildManifest,
     old_dirs: &BTreeSet<&str>,
     carry: &mut Vec<String>,
-    installed: &mut BTreeMap<String, fs::Metadata>,
+    installed: &mut BTreeMap<String, InstalledEntry>,
 ) -> Result<()> {
     let mut children = fs::read_dir(root.join(relative))?
         .map(|child| Ok(child?.file_name()))
         .collect::<Result<Vec<_>>>()?;
     children.sort();
+    let mut remaining = BTreeSet::new();
+    let before = carry.len();
     for name in children {
         let name = name.into_string().map_err(|name| {
             anyhow::anyhow!(
@@ -411,15 +457,26 @@ fn unknown_entries(
         })?;
         let child = format!("{relative}/{name}");
         if old.files.runtime.contains_key(&child) {
+            remaining.insert(name);
             continue;
         }
-        let meta = fs::symlink_metadata(root.join(&child))?;
-        if old_dirs.contains(child.as_str()) && meta.is_dir() {
-            installed.insert(child.clone(), meta);
+        if old_dirs.contains(child.as_str())
+            && let entry = InstalledEntry::open(&root.join(&child))?
+            && entry.metadata.is_dir()
+        {
+            remaining.insert(name);
+            installed.insert(child.clone(), entry);
             unknown_entries(root, &child, old, old_dirs, carry, installed)?;
         } else {
+            fs::symlink_metadata(root.join(&child))?;
             carry.push(child);
         }
+    }
+    let entry = installed.get_mut(relative).context("missing package directory")?;
+    entry.remaining = Some(remaining);
+    // Only top-level entries and ancestors of user files need long-lived descriptors.
+    if carry.len() == before && relative.contains('/') {
+        entry.pin = None;
     }
     Ok(())
 }
@@ -502,7 +559,7 @@ fn run(
     root: &Path,
     work: &Path,
     journal: &Journal,
-    installed: &BTreeMap<String, fs::Metadata>,
+    installed: &BTreeMap<String, InstalledEntry>,
     check: impl FnOnce(&Path, &str) -> Result<()>,
     checkpoint: &mut dyn FnMut(usize) -> Result<()>,
     report: &mut dyn FnMut(ApplyProgress),
@@ -546,6 +603,9 @@ fn run(
             move_to_vacant_path(&live, &saved)?;
         }
         checkpoint(0)?;
+        if swap.existed {
+            check_displaced_tree(&backup, &swap.name, installed)?;
+        }
         if swap.install {
             // A synchronizer may have filled a missing path or recreated a
             // directory in the gap after it moved into the backup.
