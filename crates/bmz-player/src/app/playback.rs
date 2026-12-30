@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use bmz_arena_proto::{PlayEndReason, PlayId, PlayResult, Tick};
 use bmz_gameplay::rule::RuleMode;
-use bmz_gameplay::session::PlayState;
+use bmz_gameplay::session::{GameSession, PlayState};
 use bmz_render::snapshot::RenderSnapshot;
 use tokio::sync::{mpsc, oneshot};
 
@@ -79,21 +79,13 @@ impl WinitApp {
             || running.practice_mode
             || running.score_save_disabled
             || running.ir_privacy.disabled
-            || session.replay_player.is_some()
-            || session.autoplay.as_ref().is_some_and(|auto| auto.is_full())
         {
             return;
         }
-        let chart = Chart {
-            sha256: session.chart.identity.file_sha256,
-            length_ms: session.chart.end_time.0 / 1_000,
-            rule: session.rule_mode,
-        };
         // Without the actual source, a different copy could authorize this play.
         let Some(source) = running.ir_privacy.source.as_deref() else { return };
+        let Some((chart, allow)) = events.begin_check(session) else { return };
         let source = Arc::<std::path::Path>::from(source);
-        let (allow, permission) = oneshot::channel();
-        events.attempt = Some(Attempt { chart, phase: Phase::Checking(permission) });
         let proxy = self.event_proxy.clone();
         let deadline = tokio::time::Instant::now() + PRIVACY_TIMEOUT;
         tokio::spawn(async move {
@@ -143,6 +135,25 @@ impl WinitApp {
 }
 
 impl Publisher {
+    fn begin_check(&mut self, session: &GameSession) -> Option<(Chart, oneshot::Sender<()>)> {
+        // Clear-only plays can still save the lamp and play count. Use the same
+        // effective assist level as score history before publishing any events.
+        if !session.assist.score_update_enabled()
+            || session.replay_player.is_some()
+            || session.autoplay.as_ref().is_some_and(|auto| auto.is_full())
+        {
+            return None;
+        }
+        let chart = Chart {
+            sha256: session.chart.identity.file_sha256,
+            length_ms: session.chart.end_time.0 / 1_000,
+            rule: session.rule_mode,
+        };
+        let (allow, permission) = oneshot::channel();
+        self.attempt = Some(Attempt { chart, phase: Phase::Checking(permission) });
+        Some((chart, allow))
+    }
+
     fn publish_frame(
         &mut self,
         state: PlayState,

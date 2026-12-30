@@ -33,6 +33,57 @@ fn read(rx: &mut Receiver) -> Value {
     serde_json::to_value(rx.try_recv().expect("missing event").into_message()).unwrap()
 }
 
+#[test]
+fn spiral_suppresses_playback_events_even_without_an_assist_mask() {
+    use crate::select_options::ArrangeOption;
+
+    let (mut events, rx) = channel();
+    let mut game = fixture_finished_session();
+    game.state = PlayState::Ready;
+    crate::assist::merge_arrange_assist_level(
+        &mut game.assist,
+        ArrangeOption::Spiral,
+        ArrangeOption::Normal,
+    );
+    assert_eq!(game.assist.effective_mask, 0);
+    assert!(events.begin_check(&game).is_none());
+    assert!(events.attempt.is_none());
+    assert!(rx.is_empty());
+    assert_eq!(events.last_id, PlayId(0));
+}
+
+#[test]
+fn expand_judge_only_suppresses_events_when_it_disables_score_updates() {
+    use crate::config::profile_config::AssistOptionConfig;
+
+    let session = |rate| {
+        let mut game = fixture_finished_session();
+        game.state = PlayState::Ready;
+        let config = AssistOptionConfig {
+            expand_judge: true,
+            key_pgreat_rate: rate,
+            key_great_rate: rate,
+            scratch_pgreat_rate: rate,
+            scratch_great_rate: rate,
+            ..Default::default()
+        };
+        game.assist = crate::assist::apply_chart_assists(Arc::make_mut(&mut game.chart), config, 1);
+        game
+    };
+    let (mut events, mut rx) = channel();
+    assert!(events.begin_check(&session(400)).is_none());
+    assert!(events.attempt.is_none());
+    assert!(rx.is_empty());
+
+    let (_, allow) = events.begin_check(&session(100)).unwrap();
+    allow.send(()).unwrap();
+    events.observe(false, Instant::now(), |_| unreachable!());
+    let ready = read(&mut rx);
+    assert_eq!(ready["event"], "ready");
+    assert_eq!(ready["play_id"], 1);
+    assert!(rx.is_empty());
+}
+
 #[tokio::test]
 async fn only_an_explicitly_successful_lookup_grants_permission() {
     let deadline = tokio::time::Instant::now() + PRIVACY_TIMEOUT;
