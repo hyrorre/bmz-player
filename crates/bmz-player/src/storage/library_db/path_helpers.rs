@@ -31,6 +31,14 @@ pub(super) fn chart_file_path_candidates(path: &Path, follow_links: bool) -> Vec
         };
         let path = locator.container_path();
         if let Ok(absolute) = std::path::absolute(path) {
+            // Rust preserves an initial // on Unix. Linux treats it as
+            // the same root, without following directory symlinks.
+            #[cfg(target_os = "linux")]
+            let absolute = if absolute.as_os_str().as_encoded_bytes().starts_with(b"//") {
+                absolute.components().collect()
+            } else {
+                absolute
+            };
             push(path_key(&with_entry(absolute)));
         }
         if let Some(alias) = crate::paths::without_parent_components(path) {

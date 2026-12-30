@@ -1635,13 +1635,19 @@ fn replay_slot_preserves_directory_aliases_on_both_sides_of_parent_components() 
     assert_ne!(row.chart_id, alias.chart_id);
     let real = import_chart_file(&mut db, &root.join("real/chart.bms"), None, Some(0), 2).unwrap();
     drop(db);
-    for chart in ["z/chart.bms", "real/../z/chart.bms", "z/sub/../chart.bms"] {
-        let path = crate::chart_asset::export_chart_path(&root.join(chart)).unwrap();
+    for chart in [
+        root.join("z/chart.bms"),
+        root.join("real/../z/chart.bms"),
+        root.join("z/sub/../chart.bms"),
+        #[cfg(target_os = "linux")]
+        PathBuf::from(format!("/{}/z/chart.bms", root.display())),
+    ] {
+        let path = crate::chart_asset::export_chart_path(&chart).unwrap();
         let selection =
             prepare::registered_slot_selection(&fixture.paths, &path, row.sha256, &profile)
                 .unwrap()
                 .unwrap();
-        assert_eq!(selection.key.rule_mode, RuleMode::Dx, "{chart}");
+        assert_eq!(selection.key.rule_mode, RuleMode::Dx, "{}", chart.display());
     }
     // Traversing the link itself must follow its target before going up.
     let db = LibraryDatabase::open(&fixture.paths.library_db).unwrap();
