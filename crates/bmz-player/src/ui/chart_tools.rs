@@ -116,6 +116,7 @@ struct ActiveExport {
 
 struct ExportRequest {
     chart_id: i64,
+    chart_path: PathBuf,
     chart: ActiveExport,
     result: Option<ResultSource>,
     paths: AppPaths,
@@ -134,7 +135,7 @@ impl ExportRequest {
         let source = db.verified_chart_source(self.chart_id)?;
         // Byte-identical files can have different source formats, keysounds or BGA.
         ensure!(
-            source.chart.chart_id == self.chart_id,
+            source.chart.chart_id == self.chart_id && source.path == self.chart_path,
             "the selected chart is no longer available at its original location"
         );
         ensure!(source.chart.sha256 == self.chart.sha256, "chart changed in the library");
@@ -380,8 +381,14 @@ impl VideoExportPanel {
                 )
             }
         };
+        // SQLite can reuse a chart id after a rescan, even for the same
+        // bytes in a different file or archive entry. Freeze the link now.
+        let chart_path = LibraryDatabase::open_read_only(&paths.library_db)?
+            .primary_chart_file_path(chart_id)?
+            .context("the selected chart is no longer registered")?;
         let request = ExportRequest {
             chart_id,
+            chart_path: chart_path.into(),
             chart: ActiveExport { sha256, title: title.clone(), inspect },
             result,
             paths: paths.clone(),
@@ -472,7 +479,7 @@ impl VideoExportPanel {
             let result = (|| {
                 let db = LibraryDatabase::open_read_only(&request.paths.library_db)?;
                 let source = request.chart_source(&db)?;
-                let path = crate::chart_asset::canonical_chart_path(&source.path)?;
+                let path = crate::chart_asset::export_chart_path(&source.path)?;
                 let stamp = play_stamp(request.result.as_ref().map(|r| r.stored.played_at));
                 let output = cli::resolve_video_output_with_stamp(
                     &request.output,
@@ -780,7 +787,13 @@ mod tests {
     #[test]
     fn result_video_export_survives_retry_and_ignores_select_play_options() {
         let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
-        let boot = data.boot();
+        let mut boot = data.boot();
+        let path = data.paths.data_dir.join("played.bms");
+        std::fs::write(&path, "#TITLE Result\n#BPM 120\n#00119:01\n").unwrap();
+        let id =
+            crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 0)
+                .unwrap()
+                .chart_id;
         let mut panel = VideoExportPanel {
             active: Some(ActiveExport { sha256: [0; 32], title: "busy".into(), inspect: false }),
             profile: Some("missing".into()),
@@ -794,10 +807,10 @@ mod tests {
         let mut play = crate::app::video_export_test_play();
         play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
         play.stored.played_at = 86400;
-        fn target(play: &FinishedPlaySession) -> VideoExportTarget<'_> {
-            VideoExportTarget::Result { play, chart_id: Some(27), table: "sl1", ready: true }
+        fn target(play: &FinishedPlaySession, id: i64) -> VideoExportTarget<'_> {
+            VideoExportTarget::Result { play, chart_id: Some(id), table: "sl1", ready: true }
         }
-        assert!(!target(&play).available());
+        assert!(!target(&play, id).available());
         let file = ReplayFile::new([0; 32], 86400, None, play.arrange, Some(7), None, vec![]);
         play.stored.pending_replay = Some(Arc::new(file));
         let ctx = egui::Context::default();
@@ -809,7 +822,7 @@ mod tests {
                 |ui| {
                     panel.show(
                         ui,
-                        Some(target(&play)),
+                        Some(target(&play, id)),
                         &data.paths,
                         &boot.profile_config,
                         &|_| panic!("result used select options"),
@@ -847,7 +860,11 @@ mod tests {
         drop(play);
         let mut request = panel.pending.pop_front().unwrap();
         assert_eq!(request.table, "sl1");
-        assert_eq!(request.chart_id, 27);
+        assert_eq!(request.chart_id, id);
+        assert_eq!(
+            request.chart_path,
+            crate::chart_source::ChartLocator::parse(&path).unwrap().to_path_buf()
+        );
         assert!(request.output.ends_with(RESULT_OUTPUT));
         request.args.push("chart.bms".into());
         let invocation = cli::parse_cli_command(request.args).unwrap();
@@ -1013,6 +1030,19 @@ mod tests {
         );
         std::fs::remove_file(&selected).unwrap();
         assert!(queued.chart_source(&boot.library_db).is_err());
+        // A rescan can reuse the deleted maximum SQLite rowid for another
+        // file, even with a different chart format and asset directory.
+        let db = &mut boot.library_db;
+        db.conn()
+            .execute("DELETE FROM chart_file_links WHERE chart_id = ?1", [pms.chart_id])
+            .unwrap();
+        db.conn().execute("DELETE FROM charts WHERE id = ?1", [pms.chart_id]).unwrap();
+        let alternate = data.paths.data_dir.join("replacement.bms");
+        std::fs::write(&alternate, contents).unwrap();
+        let replacement = import_chart_file(db, &alternate, None, None, 1).unwrap();
+        assert_eq!(replacement.chart_id, pms.chart_id);
+        assert_eq!(replacement.chart.identity.file_sha256, sha256);
+        assert!(queued.chart_source(db).is_err());
     }
 
     #[test]
@@ -1169,6 +1199,7 @@ mod tests {
             form.values.insert("--ffmpeg-mux-args", format!(r#"-metadata title="{profile} take""#));
             form.enqueue(ExportRequest {
                 chart_id: i64::from(index),
+                chart_path: "chart.bms".into(),
                 result: None,
                 chart: ActiveExport { sha256: [index; 32], title: profile.into(), inspect: false },
                 paths: data.paths.clone(),
@@ -1310,6 +1341,11 @@ mod tests {
             panel.values.insert("--ffmpeg-mux-args", format!("-metadata title={title}"));
             panel.enqueue(ExportRequest {
                 chart_id,
+                chart_path: crate::chart_source::ChartLocator::parse(
+                    &temp.path().join("chart.bms"),
+                )
+                .unwrap()
+                .to_path_buf(),
                 result: None,
                 chart: ActiveExport { sha256, title: title.into(), inspect: false },
                 paths: paths.clone(),
@@ -1436,6 +1472,9 @@ mod tests {
                 snapshot.lane.hispeed = 2.5;
                 panel.enqueue(ExportRequest {
                     chart_id,
+                    chart_path: crate::chart_source::ChartLocator::parse(&root.join("chart.bms"))
+                        .unwrap()
+                        .to_path_buf(),
                     result: None,
                     chart: ActiveExport { sha256, title: title.into(), inspect: false },
                     paths: paths.clone(),

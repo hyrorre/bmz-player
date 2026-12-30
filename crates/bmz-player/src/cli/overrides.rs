@@ -275,7 +275,11 @@ pub(crate) fn print_effective_with_profile(
         };
         let mut db = LibraryDatabase::open(std::path::Path::new(":memory:"))?;
         run_migrations(db.conn_mut(), LIBRARY_MIGRATIONS)?;
-        let chart_path = crate::chart_asset::canonical_chart_path(path)?;
+        let chart_path = if export {
+            crate::chart_asset::export_chart_path(path)?
+        } else {
+            crate::chart_asset::canonical_chart_path(path)?
+        };
         let imported = crate::storage::import::import_chart_file_with_encoding_source(
             &mut db,
             &chart_path,

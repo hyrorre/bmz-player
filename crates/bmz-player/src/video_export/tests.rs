@@ -1561,6 +1561,39 @@ fn replay_slot_prefers_the_matching_path_for_identical_chart_files() {
 }
 
 #[test]
+#[cfg(unix)]
+fn video_export_uses_the_format_and_directory_of_a_chart_symlink() {
+    use crate::storage::{import::import_chart_file, library_db::LibraryDatabase};
+    use bmz_core::key_mode::SourceKeyMode;
+
+    let (mut fixture, profile, row) = registered_random_slot();
+    let folder = fixture.root.join("alias");
+    fs::create_dir(&folder).unwrap();
+    let linked = folder.join("song.pms");
+    std::os::unix::fs::symlink(&fixture.options.chart, &linked).unwrap();
+    let mut db = LibraryDatabase::open(&fixture.paths.library_db).unwrap();
+    let other = import_chart_file(&mut db, &linked, None, Some(0), 1).unwrap();
+    assert_eq!(other.chart.source_key_mode(), SourceKeyMode::K9);
+    drop(db);
+    fixture.options.chart = linked.clone();
+    fixture.options.replay_slot = None;
+    let inputs =
+        prepare::load_inputs_with_seed(&fixture.options, &fixture.paths, Some("default"), None, 0)
+            .unwrap();
+    assert_eq!(inputs.chart_path, linked);
+    let slot = prepare::registered_slot_selection(
+        &fixture.paths,
+        &inputs.chart_path,
+        row.sha256,
+        &profile,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(slot.source_mode, SourceKeyMode::K9.raw());
+    assert_eq!(inputs.start().unwrap().profile.active_source_mode, SourceKeyMode::K9);
+}
+
+#[test]
 fn replay_slot_does_not_reuse_a_registered_bms_for_identical_pms_bytes() {
     use crate::storage::{import::import_chart_file, library_db::LibraryDatabase};
     use bmz_core::key_mode::SourceKeyMode;

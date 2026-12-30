@@ -182,15 +182,17 @@ pub(crate) fn registered_slot_selection(
     }
     let exact = db.chart_id_by_chart_file_path(chart_path)?;
     let format = bmz_chart::import::chart_source_format(chart_path);
-    let mut chart = charts.iter().find(|row| Some(row.chart_id) == exact);
-    if chart.is_none() {
-        for row in &charts {
-            if let Some(path) = db.primary_chart_file_path(row.chart_id)?
-                && bmz_chart::import::chart_source_format(Path::new(&path)) == format
-            {
-                chart = Some(row);
-                break;
-            }
+    // The path lookup also tries the canonical symlink target. Its
+    // extension may differ from the requested chart's format.
+    let mut chart = None;
+    let preferred = charts.iter().filter(|row| Some(row.chart_id) == exact);
+    let others = charts.iter().filter(|row| Some(row.chart_id) != exact);
+    for row in preferred.chain(others) {
+        if let Some(path) = db.primary_chart_file_path(row.chart_id)?
+            && bmz_chart::import::chart_source_format(Path::new(&path)) == format
+        {
+            chart = Some(row);
+            break;
         }
     }
     let Some(chart) = chart else { return Ok(None) };
@@ -232,7 +234,7 @@ pub(super) fn load_inputs_with_seed(
     profile.skin.migrate_lr2_play_offsets(paths);
     // Parse/cache writes are isolated in an ephemeral library; the user's DBs never migrate.
     let mut library = export_library()?;
-    let chart_path = crate::chart_asset::canonical_chart_path(&options.chart)?;
+    let chart_path = crate::chart_asset::export_chart_path(&options.chart)?;
     let imported = crate::storage::import::import_chart_file_with_encoding_source(
         &mut library,
         &chart_path,

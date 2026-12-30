@@ -2,6 +2,16 @@ use std::path::{Path, PathBuf};
 
 /// Resolve only the container of an archive locator, never the virtual entry.
 pub fn canonical_chart_path(path: &Path) -> anyhow::Result<PathBuf> {
+    resolve_chart_path(path, true)
+}
+
+/// Song scans preserve a file symlink's name and asset directory. In
+/// particular, a .pms alias for a .bms file is a distinct chart.
+pub(crate) fn export_chart_path(path: &Path) -> anyhow::Result<PathBuf> {
+    resolve_chart_path(path, false)
+}
+
+fn resolve_chart_path(path: &Path, follow_links: bool) -> anyhow::Result<PathBuf> {
     let locator = crate::chart_source::ChartLocator::parse(path)?;
     if !locator.is_archive() && crate::chart_source::is_archive_file(locator.container_path()) {
         anyhow::bail!(
@@ -9,8 +19,11 @@ pub fn canonical_chart_path(path: &Path) -> anyhow::Result<PathBuf> {
             path.display()
         );
     }
-    let locator = locator.canonicalize()?;
-    let path = locator.to_path_buf();
+    let path = if follow_links {
+        locator.canonicalize()?.to_path_buf()
+    } else {
+        std::path::absolute(locator.to_path_buf())?
+    };
     anyhow::ensure!(
         crate::storage::scan::is_chart_file(&path),
         "unsupported chart extension: {}",
