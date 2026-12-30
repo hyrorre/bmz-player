@@ -273,6 +273,8 @@ pub struct PlaySessionOptions {
     pub require_recorded_arrangement: bool,
     /// Use the previously applied layout while still resolving the chart's branches.
     pub reuse_applied_arrangement: bool,
+    /// A rescan can assign the same library ID to a different chart before retry.
+    pub retry_chart_sha256: Option<[u8; 32]>,
     /// Reproduce the source reader used by the recording, including its clock and layout.
     pub lr2_read_version: bmz_chart::import::Lr2ReadVersion,
     /// When set, overrides the gauge's starting value.  Used to carry the
@@ -466,6 +468,7 @@ impl AppliedArrange {
 
 pub struct PreparedPlaySession {
     pub(crate) ir_source: Option<std::path::PathBuf>,
+    pub(crate) assist_options: AssistOptionConfig,
     pub session: GameSession,
     pub(crate) seek_options: Option<Box<PlaySessionOptions>>,
     pub skin_attempt: bmz_render::snapshot::SkinAttemptState,
@@ -500,6 +503,9 @@ pub struct PreparedPlayChart {
     pub render_snapshot_cache: crate::screens::play_snapshot::PlayRenderSnapshotCache,
     pub applied_arrange: AppliedArrange,
     pub score_key: ScoreKey,
+    /// Inputs to chart transformation. The runtime mask alone cannot distinguish
+    /// judge rates or whether scratch notes were moved to the background.
+    pub(crate) assist_options: AssistOptionConfig,
     pub assist_runtime: AssistRuntime,
     pub score_save_disabled: bool,
     pub opponent_chart: Option<Arc<PlayableChart>>,
@@ -520,6 +526,7 @@ pub struct PreloadedPlaySession {
     pub render_snapshot_cache: crate::screens::play_snapshot::PlayRenderSnapshotCache,
     pub applied_arrange: AppliedArrange,
     pub score_key: ScoreKey,
+    pub(crate) assist_options: AssistOptionConfig,
     pub assist_runtime: AssistRuntime,
     pub score_save_disabled: bool,
     pub opponent_chart: Option<Arc<PlayableChart>>,
@@ -538,6 +545,7 @@ impl PreloadedPlaySession {
             render_snapshot_cache: self.render_snapshot_cache.clone(),
             applied_arrange: self.applied_arrange.clone(),
             score_key: self.score_key,
+            assist_options: self.assist_options,
             assist_runtime: self.assist_runtime,
             score_save_disabled: self.score_save_disabled,
             opponent_chart: self.opponent_chart.clone(),
@@ -561,6 +569,7 @@ impl PreloadedPlaySession {
             render_snapshot_cache: self.render_snapshot_cache.clone(),
             applied_arrange: self.applied_arrange.clone(),
             score_key: self.score_key,
+            assist_options: self.assist_options,
             assist_runtime: self.assist_runtime,
             score_save_disabled: self.score_save_disabled,
             opponent_chart: self.opponent_chart.clone(),
@@ -650,6 +659,7 @@ impl Default for PlaySessionOptions {
             arrange_pattern: None,
             require_recorded_arrangement: false,
             reuse_applied_arrangement: false,
+            retry_chart_sha256: None,
             lr2_read_version: Default::default(),
             initial_gauge_value: None,
             initial_gauge_values: None,

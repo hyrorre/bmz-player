@@ -83,6 +83,7 @@ impl PlayMediaCache {
             render_snapshot_cache: running.render_snapshot_cache.clone(),
             applied_arrange: running.applied_arrange.clone(),
             score_key: running.score_key,
+            assist_options: running.assist_options,
             assist_runtime: running.session.assist,
             score_save_disabled: running.score_save_disabled,
             ir_source: running.ir_privacy.source.clone(),

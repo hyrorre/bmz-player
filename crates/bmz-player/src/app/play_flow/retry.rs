@@ -19,6 +19,45 @@ fn take_replay_retry(
     retry.take()
 }
 
+impl PlayMediaCache {
+    pub(super) fn retry_preload_source(
+        &mut self,
+        mode: ResultRetryMode,
+        options: &PlayStartOptions,
+        (setting, rule): (LnPolicySetting, RuleMode),
+        library_db_path: &Path,
+    ) -> PlayPreloadSource {
+        let reusable = self.prepared_chart.as_ref().is_some_and(|chart| {
+            options.retry_chart_sha256.is_none_or(|sha| sha == chart.chart.identity.file_sha256)
+                && chart.assist_options == options.assist
+                // The cached flag includes both chart restrictions and the last play's FREQ.
+                // Reimport to distinguish them when this start would allow saving.
+                && (!chart.score_save_disabled || options.score_save_disabled)
+                && chart.score_key.rule_mode == rule
+                && chart.score_key.ln_policy
+                    == crate::ln_policy::course_score_ln_policy(
+                        setting,
+                        options.ln_mode_override,
+                        chart.source_ln_profile,
+                    )
+        });
+        if retry_preload_kind(mode, reusable) == RetryPreloadKind::CachedChartWithFreshAudio
+            && let Some(chart) = &self.prepared_chart
+        {
+            return PlayPreloadSource::Cached {
+                chart: Box::new(chart.clone()),
+                normalization_gain: self.chart_normalization_gain,
+            };
+        }
+        self.prepared_chart = None;
+        PlayPreloadSource::Import {
+            library_db_path: library_db_path.to_owned(),
+            viewer_library: None,
+            verified_chart_bytes: None,
+        }
+    }
+}
+
 impl WinitApp {
     pub(super) fn retry_last_chart_with_mode(&mut self, mode: ResultRetryMode) {
         let Some(chart_id) = self.play.last_started_chart_id else {
@@ -111,13 +150,10 @@ impl WinitApp {
     pub(super) fn result_retry_same_arrange_options(&self) -> PlayStartOptions {
         let mut options = self.play_start_options();
         options.battle_target = self.play.last_battle_target.clone();
-        if let Some(applied) =
-            self.result.finished_play.as_ref().map(|finished| &finished.applied_arrange)
-        {
-            apply_same_arrange_retry(&mut options, applied);
-            keep_session_of_openlr2_placement(
+        if let Some(finished) = &self.result.finished_play {
+            apply_result_retry_same_arrange(
                 &mut options,
-                applied,
+                finished,
                 self.result.last_play_session_mode,
             );
         }
@@ -143,8 +179,17 @@ impl WinitApp {
             .play_ending
             .as_ref()
             .and_then(|ending| ending.pre_start_abort_arrange.as_ref());
-        let active = self.play.active_play.as_ref().map(|active| &active.running.applied_arrange);
-        if let Some(applied) = retry_arrange_source(active, saved) {
+        let running = self.play.active_play.as_ref().map(|active| &active.running);
+        if mode == ResultRetryMode::SameArrange {
+            options.retry_chart_sha256 = running
+                .map(|r| r.session.chart.identity.file_sha256)
+                .or_else(|| saved.map(|(_, sha)| *sha))
+                .or_else(|| self.play.pending_play_start.as_ref()?.options.retry_chart_sha256);
+        }
+        if let Some(applied) = retry_arrange_source(
+            running.map(|r| &r.applied_arrange),
+            saved.map(|(arrange, _)| arrange),
+        ) {
             apply_retry_arrange(&mut options, applied, mode);
             if mode == ResultRetryMode::SameArrange {
                 keep_session_of_openlr2_placement(
@@ -221,36 +266,9 @@ impl WinitApp {
         mut cache: PlayMediaCache,
         mode: ResultRetryMode,
     ) {
-        let (setting, rule) =
-            self.play_scoring_settings(&options, self.key_mode_for_chart(chart_id));
-        let reusable = cache.prepared_chart.as_ref().is_some_and(|chart| {
-            chart.score_key.rule_mode == rule
-                && chart.score_key.ln_policy
-                    == crate::ln_policy::course_score_ln_policy(
-                        setting,
-                        options.ln_mode_override,
-                        chart.source_ln_profile,
-                    )
-        });
-        let kind = retry_preload_kind(mode, reusable);
-        let prepared = cache
-            .prepared_chart
-            .as_ref()
-            .filter(|_| kind == RetryPreloadKind::CachedChartWithFreshAudio);
-        let source = match prepared {
-            Some(chart) => PlayPreloadSource::Cached {
-                chart: Box::new(chart.clone()),
-                normalization_gain: cache.chart_normalization_gain,
-            },
-            None => {
-                cache.prepared_chart = None;
-                PlayPreloadSource::Import {
-                    library_db_path: self.boot.app_paths.library_db.clone(),
-                    viewer_library: None,
-                    verified_chart_bytes: None,
-                }
-            }
-        };
+        let scoring = self.play_scoring_settings(&options, self.key_mode_for_chart(chart_id));
+        let source =
+            cache.retry_preload_source(mode, &options, scoring, &self.boot.app_paths.library_db);
         self.apply_reused_bga_preload(
             chart_id,
             cache.bga_frames.clone(),

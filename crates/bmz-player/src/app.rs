@@ -256,6 +256,7 @@ mod play_preload;
 mod play_preload_state;
 mod play_support;
 mod play_transition_state;
+mod playback;
 mod presentation;
 mod profile_switch;
 mod renderer_recovery;
@@ -646,7 +647,7 @@ pub async fn run_with_options_log_buffer_paths_and_profile(
         raw_input_bridge,
     )?;
     let phase = StartupPhase::begin(startup_started_at, "event_loop_handoff");
-    let companion = companion::connect(&app);
+    let companion = companion::connect(&mut app);
     app.restart_profile_ir_sync();
     phase.complete();
     tracing::info!(

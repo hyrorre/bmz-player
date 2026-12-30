@@ -2568,7 +2568,8 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
         PlayStartOptions { target: TargetOption::IrTop, ..Default::default() },
     )
     .unwrap();
-    let sha = hash_to_hex(&prepared.prepared.score_key.chart_sha256);
+    let chart_sha256 = prepared.prepared.score_key.chart_sha256;
+    let sha = hash_to_hex(&chart_sha256);
     let started = open_prepared_winit_play_session(&app.boot.score_db, &audio, prepared).unwrap();
     app.play.last_started_chart_id = Some(chart_id);
     app.install_active_play(chart_id, started);
@@ -2578,6 +2579,7 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
     assert_eq!(play.effective_target_name.as_deref(), Some("NO DATA"));
 
     let mut settled = debug_boot_finished_play_session();
+    settled.result.chart_sha256 = chart_sha256;
     settled.summary.apply_effective_target(None);
     settled.summary.target = TargetOption::IrTop;
     app.play.play_ending = Some(PlayEndingTransition {

@@ -553,6 +553,7 @@ fn case_abort_keeps_settled_arrange_for_e2_and_e1(event_loop: &EventLoop<AppUser
         },
     );
     let settled = wait_for_preload(app);
+    let sha = app.boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap().unwrap();
     assert!(settled.seed.is_some(), "the settled arrangement must carry a seed");
     assert!(app.play.active_play.is_none());
 
@@ -562,7 +563,7 @@ fn case_abort_keeps_settled_arrange_for_e2_and_e1(event_loop: &EventLoop<AppUser
     assert!(app.play.preloaded_play_session.is_none(), "the abort drops the preload");
     assert_eq!(
         app.play.play_ending.as_ref().unwrap().pre_start_abort_arrange.as_ref(),
-        Some(&settled),
+        Some(&(settled.clone(), sha)),
         "the abort must keep the settled arrangement with the ending"
     );
 
@@ -570,6 +571,7 @@ fn case_abort_keeps_settled_arrange_for_e2_and_e1(event_loop: &EventLoop<AppUser
     assert_retry_started(app);
     let options = &app.play.pending_play_start.as_ref().unwrap().options;
     assert_eq!(options.arrange_seed, settled.seed);
+    assert_eq!(options.retry_chart_sha256, Some(sha));
     assert_eq!(options.bms_random_choices, Some(settled.bms_random_choices.clone()));
     assert_eq!(options.arrange, settled.arrange);
 
@@ -580,12 +582,13 @@ fn case_abort_keeps_settled_arrange_for_e2_and_e1(event_loop: &EventLoop<AppUser
     release_e1_e2(app);
     assert_eq!(
         app.play.play_ending.as_ref().unwrap().pre_start_abort_arrange.as_ref(),
-        Some(&settled_again)
+        Some(&(settled_again.clone(), sha))
     );
     assert!(!route_key(app, KeyCode::KeyQ, true, false));
     assert_retry_started(app);
     let options = &app.play.pending_play_start.as_ref().unwrap().options;
     assert_eq!(options.arrange, settled_again.arrange);
+    assert_eq!(options.retry_chart_sha256, None);
     assert!(options.arrange_pattern.is_none(), "E1 re-rolls the pattern");
     fixture.cleanup();
 }

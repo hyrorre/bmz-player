@@ -288,6 +288,10 @@ impl WinitApp {
         self.play.pre_start_rearrange_requested = false;
         self.play.decide_sound_stopped_for_chart_start = false;
         self.play.active_play = None;
+        // Discard the previous result before it can be published during retry loading.
+        if let Some(events) = &mut self.integrations.playback {
+            events.cancel();
+        }
         self.clear_play_control_holds();
         // begin_decide_for_chart_with_snapshot で先行ロードした stagefile / backbmp は保持する。
         // boot / retry など Decide を通らない経路でも、この呼び出しで補完する。
@@ -644,6 +648,9 @@ impl WinitApp {
         self.play.last_play_snapshot = Some(snapshot);
         self.play.play_lane_target = lane_target;
         self.play.active_play = Some(active_play);
+        if let Some(events) = &mut self.integrations.playback {
+            events.cancel();
+        }
         self.publish_helper_play();
         if self.integrations.applied_obs_config.rules.is_some() {
             // Course stages/practice attempts may replace Play without another screen.

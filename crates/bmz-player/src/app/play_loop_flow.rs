@@ -470,6 +470,7 @@ impl WinitApp {
             self.play.presentation.extra_ready_hold_us =
                 if cycle_us > 0 && direct_viewer_start { wait_us } else { wait_us - skin_us };
             self.play.play_ready_sound_started_at = Some(now);
+            self.prepare_playback_events();
             if cycle_us > 0
                 // Practice already compensates its start position for its fixed rate.
                 && self.play.practice_session.is_none()
@@ -587,8 +588,9 @@ impl WinitApp {
             .as_ref()
             .map(|start| start.chart_id)
             .or(self.play.last_started_chart_id);
-        let applied_arrange =
-            chart_id.and_then(|chart_id| self.play_preload_applied_arrange(chart_id));
+        let applied_arrange = chart_id
+            .and_then(|chart_id| self.play_preload_applied_arrange(chart_id))
+            .map(|(arrange, _)| arrange.clone());
         if let Some(snapshot) = &mut self.play.last_play_snapshot {
             snapshot.play_elapsed_time = play_elapsed_time;
             snapshot.ready_elapsed_time = ready_elapsed_time;
@@ -641,19 +643,24 @@ impl WinitApp {
             })
     }
 
-    pub(super) fn play_preload_applied_arrange(&self, chart_id: i64) -> Option<AppliedArrange> {
+    fn play_preload_applied_arrange(&self, chart_id: i64) -> Option<(&AppliedArrange, &[u8; 32])> {
         self.play
             .preloaded_play_session
             .as_ref()
             .filter(|preloaded| preloaded.chart_id == chart_id)
-            .map(|preloaded| preloaded.preloaded.applied_arrange.clone())
+            .map(|preloaded| {
+                let play = &preloaded.preloaded;
+                (&play.applied_arrange, &play.chart.identity.file_sha256)
+            })
             .or_else(|| {
                 self.play
                     .pending_play_preload
                     .as_ref()
                     .filter(|pending| pending.chart_id == chart_id)
                     .and_then(|pending| {
-                        pending.prepared_chart.get().map(|chart| chart.applied_arrange.clone())
+                        pending.prepared_chart.get().map(|chart| {
+                            (&chart.applied_arrange, &chart.chart.identity.file_sha256)
+                        })
                     })
             })
     }
@@ -867,17 +874,21 @@ impl WinitApp {
                 tracing::warn!(%error, "failed to pause play audio during exit");
             }
             // Save the settled arrangement before the preload that holds it is discarded.
-            let settled_arrange =
-                self.play.active_play.as_ref().map(|a| &a.running.applied_arrange);
-            let saved_arrange = retry_arrange_source(
-                settled_arrange,
-                self.play
-                    .last_started_chart_id
-                    .or_else(|| self.play.pending_play_start.as_ref().map(|s| s.chart_id))
-                    .and_then(|chart_id| self.play_preload_applied_arrange(chart_id))
-                    .as_ref(),
-            )
-            .cloned();
+            let saved_arrange = self
+                .play
+                .active_play
+                .as_ref()
+                .map(|active| {
+                    let play = &active.running;
+                    (&play.applied_arrange, &play.session.chart.identity.file_sha256)
+                })
+                .or_else(|| {
+                    self.play
+                        .last_started_chart_id
+                        .or_else(|| self.play.pending_play_start.as_ref().map(|s| s.chart_id))
+                        .and_then(|chart_id| self.play_preload_applied_arrange(chart_id))
+                })
+                .map(|(arrange, sha)| (arrange.clone(), *sha));
             let replay_playback = self.replay_playback_in_progress();
             self.invalidate_play_preload();
             self.play.pre_start_rearrange_requested = false;
