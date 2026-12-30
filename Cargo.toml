@@ -2,6 +2,7 @@
 members = [
     "crates/bmz-core",
     "crates/bmz-chart",
+    "crates/bmz-audio-contract",
     "crates/bmz-audio",
     "crates/bmz-gameplay",
     "crates/bmz-render",

@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError, Weak};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use bmz_audio_contract::PlaybackAudioSink;
 use bmz_core::ids::{NoteId, SoundId};
 
 use crate::engine::AudioEngine;
@@ -688,6 +689,20 @@ impl AudioScheduler for AudioEngineHandle {
     }
 }
 
+impl PlaybackAudioSink for AudioEngineHandle {
+    fn try_schedule_all(&self, sounds: Vec<ScheduledSound>) -> Result<(), Vec<ScheduledSound>> {
+        AudioEngineHandle::try_schedule_all(self, sounds)
+    }
+
+    fn set_note_volume(&self, id: NoteId, volume: f32) -> bool {
+        AudioEngineHandle::set_note_volume(self, id, volume)
+    }
+
+    fn stop_playback(&self) {
+        AudioEngineHandle::stop_playback(self);
+    }
+}
+
 impl CommandedAudioEngine {
     pub fn render_stereo(&mut self, output_start_frame: u64, output: &mut [f32]) -> bool {
         self.render_stereo_at(output_start_frame, output, None)
@@ -915,7 +930,6 @@ fn update_atomic_max(atomic: &AtomicU64, value: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clock::OutputBufferTime;
     use crate::queue::RestartPolicy;
     use crate::sample::DecodedSample;
     use std::time::{Duration, Instant};
@@ -931,7 +945,7 @@ mod tests {
         start: Instant,
         pcm: &mut [f32],
     ) {
-        let time = OutputBufferTime::for_frames(start, pcm.len() / 2, 48_000);
+        let time = crate::output_buffer_time(start, pcm.len() / 2, 48_000);
         assert!(processor.render_stereo_at(frame, pcm, Some(time)));
     }
 

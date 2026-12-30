@@ -169,8 +169,11 @@ impl GameplaySoundOutput {
                     | SoundType::GuideSePoor
                     | SoundType::GuideSeMiss
             ) {
-                let mut sound =
-                    bmz_audio::queue::ScheduledSound::immediate(id, volume.clamp(0., 1.), 0.);
+                let mut sound = bmz_audio_contract::queue::ScheduledSound::immediate(
+                    id,
+                    volume.clamp(0., 1.),
+                    0.,
+                );
                 sound.bus = bmz_core::audio_mixer::Bus::Key;
                 self.engine.schedule_sound(sound);
             } else {

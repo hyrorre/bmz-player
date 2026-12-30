@@ -10,11 +10,12 @@ thiserror.workspace = true
 serde.workspace = true
 tracing.workspace = true
 
+bmz-audio-contract = { path = "../bmz-audio-contract" }
 bmz-core = { path = "../bmz-core" }
 bmz-chart = { path = "../bmz-chart" }
-bmz-audio = { path = "../bmz-audio" }
 
 [dev-dependencies]
+bmz-audio = { path = "../bmz-audio" }
 tempfile = "3"
 serde_json.workspace = true
 tracing-subscriber.workspace = true

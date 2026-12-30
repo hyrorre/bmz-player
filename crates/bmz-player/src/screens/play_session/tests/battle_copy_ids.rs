@@ -112,7 +112,7 @@ struct Outcome {
 
 /// Updates the session every `step` µs from 0, and at `until`.
 fn run(session: &mut GameSession, until: i64, step: i64) -> Outcome {
-    let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+    let mut audio = bmz_audio_contract::queue::ScheduledSoundQueue::new();
     let mut outcome = Outcome::default();
     let mut now = 0;
     loop {
@@ -600,7 +600,7 @@ fn a_replay_of_a_battle_with_a_branch_gives_the_recorded_result() {
     };
 
     let mut live = load(battle_options(Battle::Double));
-    let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+    let mut audio = bmz_audio_contract::queue::ScheduledSoundQueue::new();
     let mut recorded = Outcome::default();
     let mut advance = |session: &mut GameSession, time: i64, outcome: &mut Outcome| {
         session.audio_clock.pause_at(TimeUs(time));

@@ -411,11 +411,7 @@ mod tests {
                     sound.start_time = Some(playback + Duration::from_millis(3));
                     engine.schedule(sound);
                     let mut pcm = vec![0.0; (sample_rate / 100) as usize * 2];
-                    let time = crate::clock::OutputBufferTime::for_frames(
-                        playback,
-                        pcm.len() / 2,
-                        sample_rate,
-                    );
+                    let time = crate::output_buffer_time(playback, pcm.len() / 2, sample_rate);
                     engine.render_stereo_at(frame, &mut pcm, Some(time));
                     let onset =
                         pcm.as_chunks::<2>().0.iter().position(|sample| sample[0] != 0.0).unwrap();
@@ -450,7 +446,7 @@ mod tests {
             engine.schedule(sound);
             let mut pcm = [0.0; 2];
             let start = base + Duration::from_millis(10);
-            let time = crate::clock::OutputBufferTime::for_frames(start, 1, 48_000);
+            let time = crate::output_buffer_time(start, 1, 48_000);
             engine.render_stereo_at(10_000, &mut pcm, Some(time));
             assert_eq!(pcm[0], if catch_up { 0.48 } else { 0.0 });
         }
@@ -477,12 +473,12 @@ mod tests {
         });
         let mut pcm = [0.0; 192];
         let start = base + Duration::from_millis(500);
-        let time = crate::clock::OutputBufferTime::for_frames(start, 96, 48_000);
+        let time = crate::output_buffer_time(start, 96, 48_000);
         engine.render_stereo_at(24_000, &mut pcm, Some(time));
         assert!(pcm.iter().all(|value| *value == 0.0));
         engine.set_playback_paused_at(false, 48_000, base + Duration::from_secs(1));
         let start = base + Duration::from_millis(1_039);
-        let time = crate::clock::OutputBufferTime::for_frames(start, 96, 48_000);
+        let time = crate::output_buffer_time(start, 96, 48_000);
         engine.render_stereo_at(49_872, &mut pcm, Some(time));
         assert_eq!(pcm.iter().position(|value| *value != 0.0), Some(48 * 2));
         assert!(engine.is_idle());

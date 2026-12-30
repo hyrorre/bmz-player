@@ -1,6 +1,6 @@
 use super::conditional::{advance, imported};
 use super::*;
-use bmz_audio::queue::ScheduledSoundQueue;
+use bmz_audio_contract::queue::ScheduledSoundQueue;
 
 #[test]
 fn free_zone_replaces_inner_judgements_with_one_score_and_display_event() {

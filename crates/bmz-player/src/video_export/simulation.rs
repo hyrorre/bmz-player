@@ -3,7 +3,7 @@ use crate::{
     screens::play_snapshot::*,
     system_sound::{SoundSetCatalog, SoundType},
 };
-use bmz_audio::{
+use bmz_audio_contract::{
     clock::AudioClock,
     queue::{ScheduledSound, ScheduledSoundQueue},
 };

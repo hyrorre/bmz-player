@@ -155,7 +155,7 @@ pub fn scale_judge_windows_for_playback_rate(
     windows: JudgeWindows,
     playback_rate_percent: u16,
 ) -> JudgeWindows {
-    let rate = bmz_audio::clock::clamp_playback_rate_percent(playback_rate_percent);
+    let rate = bmz_audio_contract::clock::clamp_playback_rate_percent(playback_rate_percent);
     JudgeWindows {
         note: scale_judge_window_for_playback_rate(windows.note, rate),
         scratch: scale_judge_window_for_playback_rate(windows.scratch, rate),

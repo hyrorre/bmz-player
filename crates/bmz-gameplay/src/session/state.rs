@@ -1,4 +1,4 @@
-use bmz_audio::loudness::MAX_PLAY_GAIN;
+use bmz_audio_contract::MAX_PLAY_GAIN;
 
 use super::*;
 

@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use bmz_audio::clock::AudioClock;
-use bmz_audio::queue::{AudioScheduler, RestartPolicy, ScheduledSound};
+use bmz_audio_contract::clock::AudioClock;
+use bmz_audio_contract::queue::{AudioScheduler, RestartPolicy, ScheduledSound};
 use bmz_chart::model::{LongNoteMode, NoteEvent, NoteKind, PlayableChart};
 use bmz_chart::timing::TimingMap;
 use bmz_core::ids::{NoteId, SoundId};

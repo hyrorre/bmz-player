@@ -1,7 +1,7 @@
 use super::*;
 use crate::config::profile_config::ProfileConfig;
 use crate::screens::play_session::{PlaySessionOptions, build_game_session};
-use bmz_audio::clock::AudioClock;
+use bmz_audio_contract::clock::AudioClock;
 use bmz_chart::model::{LongNotePair, LongNoteStyle, ScrollEvent, SpeedEvent, TimingEvent};
 use bmz_core::lane::KeyMode;
 use bmz_gameplay::judge::model::{ActiveLongNote, LongNoteEndRef};

@@ -4,10 +4,10 @@ use bmz_audio::backend::cpal::{
     CpalBackend, CpalCommandedOutputSource, CpalHostId, CpalOutputConfig, CpalOutputDiagnostics,
     CpalOutputSourceKind, CpalSharedOutput,
 };
-use bmz_audio::clock::AudioClock;
 use bmz_audio::command::{AudioCommandQueueDiagnostics, AudioEngineHandle};
 use bmz_audio::engine::AudioEngine;
 use bmz_audio::loader::LoadedSampleReport;
+use bmz_audio_contract::clock::AudioClock;
 use bmz_chart::model::BgaAssetId;
 use bmz_core::time::TimeUs;
 use bmz_gameplay::session::ReplaySeekCache;

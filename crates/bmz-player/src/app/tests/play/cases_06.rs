@@ -74,7 +74,8 @@ fn session_at(
     let frame = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
         (now_us.max(0) as u64) * 48_000 / 1_000_000,
     ));
-    session.audio_clock = bmz_audio::clock::AudioClock::with_position(48_000, 0, 0, frame, true);
+    session.audio_clock =
+        bmz_audio_contract::clock::AudioClock::with_position(48_000, 0, 0, frame, true);
     session
 }
 
@@ -460,7 +461,7 @@ fn main_bpm_cover_changes_distinguish_fixed_and_current_scroll() {
         // ノーツのある SCROLL 2 区間から、SCROLL 3 区間へ移動する。
         let frame = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(96_000));
         session.audio_clock =
-            bmz_audio::clock::AudioClock::with_position(48_000, 0, 0, frame, true);
+            bmz_audio_contract::clock::AudioClock::with_position(48_000, 0, 0, frame, true);
         let now = session.audio_clock.now();
         assert_eq!(now, TimeUs(2_000_000));
         assert_close(
@@ -503,7 +504,7 @@ fn main_bpm_constant_toggle_updates_basis_and_preserves_lr2_display_hispeed() {
             if running {
                 let frame = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
                 session.audio_clock =
-                    bmz_audio::clock::AudioClock::with_position(48_000, 0, 0, frame, true);
+                    bmz_audio_contract::clock::AudioClock::with_position(48_000, 0, 0, frame, true);
             }
             for (constant, expected_bpm) in [(false, 240.0), (true, 120.0), (false, 240.0)] {
                 if session.constant_enabled != constant {

@@ -3,7 +3,7 @@ use crate::config::key_config::{KeyBindingSlot, restore_key_mode_defaults};
 use crate::config::profile_config::PLAY_MODE_CONFIG_MODES;
 use crate::input::shared::SharedInputBackend;
 use crate::storage::replay::{ReplayFile, load_replay, save_replay};
-use bmz_audio::queue::ScheduledSoundQueue;
+use bmz_audio_contract::queue::ScheduledSoundQueue;
 use bmz_core::input::InputDeviceKind;
 use bmz_gameplay::session::advance_session_frame;
 

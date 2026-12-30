@@ -86,7 +86,8 @@ fn floating_hispeed_recalculation_uses_current_bpm_after_chart_start() {
             ..Default::default()
         },
     );
-    session.audio_clock = bmz_audio::clock::AudioClock::with_position(48_000, 0, 0, frame, true);
+    session.audio_clock =
+        bmz_audio_contract::clock::AudioClock::with_position(48_000, 0, 0, frame, true);
 
     apply_lane_cover_step_to_session(&mut session, &mut PlayLaneTarget::Lift, -0.25, false);
 
@@ -119,7 +120,8 @@ fn lane_cover_change_uses_hsfix_base_when_hispeed_auto_adjust_is_off() {
             ..Default::default()
         },
     );
-    session.audio_clock = bmz_audio::clock::AudioClock::with_position(48_000, 0, 0, frame, true);
+    session.audio_clock =
+        bmz_audio_contract::clock::AudioClock::with_position(48_000, 0, 0, frame, true);
 
     apply_lane_cover_step_to_session(&mut session, &mut PlayLaneTarget::Lift, -0.25, false);
 
@@ -255,8 +257,13 @@ fn chart_play_start_boundary_waits_until_running_clock_reaches_zero() {
 
     assert!(!chart_play_has_started(&session));
 
-    session.audio_clock =
-        bmz_audio::clock::AudioClock::with_position(48_000, 0, -1_000_000, frame.clone(), true);
+    session.audio_clock = bmz_audio_contract::clock::AudioClock::with_position(
+        48_000,
+        0,
+        -1_000_000,
+        frame.clone(),
+        true,
+    );
     assert!(!chart_play_has_started(&session));
 
     frame.store(48_000, std::sync::atomic::Ordering::Relaxed);
@@ -373,7 +380,8 @@ fn disabled_cover_trigger_recalculates_with_current_bpm() {
             ..Default::default()
         },
     );
-    session.audio_clock = bmz_audio::clock::AudioClock::with_position(48_000, 0, 0, frame, true);
+    session.audio_clock =
+        bmz_audio_contract::clock::AudioClock::with_position(48_000, 0, 0, frame, true);
     session.hispeed = 1.0;
     let mut lane_target = PlayLaneTarget::Lift;
 
@@ -737,7 +745,7 @@ fn analog_lane_cover_zero_delta_recalculates_floating_at_current_bpm() {
         },
     );
     session.audio_clock =
-        bmz_audio::clock::AudioClock::with_position(48_000, 0, 0, frame.clone(), true);
+        bmz_audio_contract::clock::AudioClock::with_position(48_000, 0, 0, frame.clone(), true);
     // BPM 240の区間 (2秒時点) まで進める。
     frame.store(96_000, std::sync::atomic::Ordering::Relaxed);
     let before = session.hispeed;

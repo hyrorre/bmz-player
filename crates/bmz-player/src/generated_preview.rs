@@ -8,8 +8,8 @@ use bmz_audio::loader::{
     LoadedSampleStatus, ParallelSampleDecode, SampleLoader, load_chart_samples,
     load_chart_samples_parallel_with_progress,
 };
-use bmz_audio::queue::{RestartPolicy, ScheduledSound};
 use bmz_audio::sample::DecodedSample;
+use bmz_audio_contract::queue::{RestartPolicy, ScheduledSound};
 use bmz_chart::model::{NoteKind, PlayableChart};
 use bmz_chart::sound_asset::sound_candidates_with;
 use bmz_chart::volume::{chart_channel_volume_factor, chart_volume_at_time};

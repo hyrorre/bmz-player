@@ -1,4 +1,4 @@
-use bmz_audio::clock::AudioClock;
+use bmz_audio_contract::clock::AudioClock;
 use bmz_chart::model::PlayableChart;
 use bmz_core::key_mode::PlayKeyModes;
 use bmz_gameplay::judge::model::JudgementEvent;

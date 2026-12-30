@@ -174,7 +174,7 @@ fn double_battle_as_replay_leaves_both_scratches_unscored_on_the_replay_clock() 
                 },
             );
             session.audio_clock.set_playback_rate_percent(viewing_rate);
-            let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+            let mut audio = bmz_audio_contract::queue::ScheduledSoundQueue::new();
             // A delayed frame crosses both key inputs and both scratch notes.
             session.audio_clock.pause_at(TimeUs(1_400_000));
             bmz_gameplay::session::advance_session_frame(&mut session, &mut audio);
