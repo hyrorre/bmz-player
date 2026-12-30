@@ -1144,20 +1144,20 @@ fn sqlite_sources(db: &Path) -> Result<Vec<PathBuf>> {
 
 /// 中断中に旧版や同期ソフトが保存したファイルを消さない。記録上のパスは照合にだけ使う。
 fn remove_unchanged_source(state: &MigrationState, path: &Path) -> Result<()> {
-    remove_unchanged_source_with(state, path, || {})
+    remove_unchanged_source_with(state, path, None, || {})
 }
 
 fn remove_unchanged_source_with(
     state: &MigrationState,
     path: &Path,
+    published: Option<&snapshot::PublishedCopy>,
     after_verification: impl FnOnce(),
 ) -> Result<()> {
     reject_link(path)?;
     if !path_exists(path)? {
         return Ok(());
     }
-    let sqlite = path.extension().is_some_and(|ext| ext == "db");
-    if !snapshot::remove_verified(state, path, sqlite, after_verification)? {
+    if !snapshot::remove_verified(state, path, published, after_verification)? {
         crate::stdio::stderr_line(format_args!(
             "Warning: kept new, changed or read-only legacy data at {}",
             path.display()
@@ -1178,7 +1178,7 @@ fn remove_snapshot_sources(state: &MigrationState, destination: &Path) -> Result
         }
         // Keep the verified destination open until Windows has marked all
         // matching sources for deletion. Never rely on the migration ID alone.
-        let _guard = match snapshot::lock_published_copy(state, destination, path) {
+        let guard = match snapshot::lock_published_copy(state, destination, path) {
             Ok(Some(file)) => file,
             Ok(None) => {
                 crate::stdio::stderr_line(format_args!(
@@ -1195,7 +1195,7 @@ fn remove_snapshot_sources(state: &MigrationState, destination: &Path) -> Result
                 return Ok(());
             }
         };
-        remove_unchanged_source(state, path)
+        remove_unchanged_source_with(state, path, Some(&guard), || {})
     };
     remove(&appdata_dir.join("config.toml"))?;
     remove(&appdata_dir.join("library.db"))?;
@@ -3109,7 +3109,7 @@ roots = ["{external_norm}/ext-skin"]
         // before cleanup gets a chance to probe for open handles.
         let mut attempted = false;
         let mut committed = false;
-        remove_unchanged_source_with(&state, &db, || {
+        remove_unchanged_source_with(&state, &db, None, || {
             attempted = true;
             if let Ok(writer) = Connection::open(&db) {
                 writer.execute("UPDATE items SET v='2' WHERE k='a'", []).unwrap();
@@ -3129,6 +3129,37 @@ roots = ["{external_norm}/ext-skin"]
     }
 
     #[test]
+    fn cleanup_keeps_legacy_database_when_a_published_sidecar_appears_late() {
+        for suffix in SQLITE_COMPANION_SUFFIXES {
+            let (_temp, root) = temporary_path_root("published-sidecar");
+            let install = root.join("installed");
+            let appdata = root.join("appdata");
+            std::fs::create_dir_all(&install).unwrap();
+            populate_bulk_appdata(&appdata);
+            interrupt_before_switch(&install, &appdata);
+            let layout = Layout::new(&install);
+            let state = layout.read_state().unwrap();
+            std::fs::rename(&layout.staging_data, &layout.adjacent).unwrap();
+            let db = appdata.join("library.db");
+            let original = std::fs::read(&db).unwrap();
+            let companion = sqlite_companion_path(&layout.adjacent.join("library.db"), suffix);
+            let guard = snapshot::lock_published_copy(&state, &layout.adjacent, &db)
+                .unwrap()
+                .expect("unchanged destination");
+            // A sync client can restore a separate file even while the
+            // destination database itself is locked against writes.
+            remove_unchanged_source_with(&state, &db, Some(&guard), || {
+                std::fs::write(&companion, b"synced during source verification").unwrap();
+            })
+            .unwrap();
+            drop(guard);
+            assert!(db.is_file(), "deleted original despite new {suffix}");
+            assert_eq!(std::fs::read(&db).unwrap(), original);
+            assert_eq!(std::fs::read(companion).unwrap(), b"synced during source verification");
+        }
+    }
+
+    #[test]
     fn cleanup_keeps_the_entire_group_when_a_sidecar_appears_during_verification() {
         let (_temp, root) = temporary_path_root("new-sidecar");
         let appdata = root.join("appdata");
@@ -3140,7 +3171,7 @@ roots = ["{external_norm}/ext-skin"]
         );
         let original = std::fs::read(&db).unwrap();
         let journal = sqlite_companion_path(&db, "-journal");
-        remove_unchanged_source_with(&state, &db, || {
+        remove_unchanged_source_with(&state, &db, None, || {
             std::fs::write(&journal, b"restored during migration").unwrap();
         })
         .unwrap();
@@ -3372,22 +3403,28 @@ roots = ["{external_norm}/ext-skin"]
 
     #[test]
     fn legacy_commit_without_snapshot_hashes_never_removes_unverified_sources() {
-        let (_temp, root) = temporary_path_root("resume-legacy-state");
-        let install_root = root.join("installed");
-        let appdata = root.join("appdata");
-        std::fs::create_dir_all(&install_root).unwrap();
-        populate_bulk_appdata(&appdata);
-        interrupt_before_switch(&install_root, &appdata);
-        let layout = Layout::new(&install_root);
-        let mut state = layout.read_state().unwrap();
-        state.snapshot_hashes.clear();
-        layout.write_state(&state).unwrap();
+        for missing_destination in [false, true] {
+            let (_temp, root) = temporary_path_root("resume-legacy-state");
+            let install_root = root.join("installed");
+            let appdata = root.join("appdata");
+            std::fs::create_dir_all(&install_root).unwrap();
+            populate_bulk_appdata(&appdata);
+            interrupt_before_switch(&install_root, &appdata);
+            let layout = Layout::new(&install_root);
+            let mut state = layout.read_state().unwrap();
+            if missing_destination {
+                state.destination_hashes.clear();
+            } else {
+                state.snapshot_hashes.clear();
+            }
+            layout.write_state(&state).unwrap();
 
-        assert_eq!(resume(&install_root, &appdata).unwrap(), MigrationOutcome::Migrated);
-        assert_eq!(std::fs::read(appdata.join("config.toml")).unwrap(), b"version = 1\n");
-        assert!(appdata.join("library.db").is_file());
-        assert!(!appdata.join(MARKER_FILE).exists());
-        assert_bulk_data_in(&layout.adjacent);
+            assert_eq!(resume(&install_root, &appdata).unwrap(), MigrationOutcome::Migrated);
+            assert_eq!(std::fs::read(appdata.join("config.toml")).unwrap(), b"version = 1\n");
+            assert!(appdata.join("library.db").is_file());
+            assert!(!appdata.join(MARKER_FILE).exists());
+            assert_bulk_data_in(&layout.adjacent);
+        }
     }
 
     #[test]

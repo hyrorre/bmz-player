@@ -80,13 +80,18 @@ pub(super) fn rescue_unpaired_copies(layout: &Layout, state: &MigrationState) ->
     Ok(())
 }
 
+pub(super) struct PublishedCopy {
+    _lock: File,
+    path: PathBuf,
+}
+
 /// Check the rebased file, not the original bytes. A ready SQLite snapshot
 /// is self-contained, so a new WAL or rollback journal is also a change.
 pub(super) fn lock_published_copy(
     state: &MigrationState,
     destination: &Path,
     source: &Path,
-) -> Result<Option<File>> {
+) -> Result<Option<PublishedCopy>> {
     let relative = source.strip_prefix(&state.appdata)?;
     let Some(expected) = state.destination_hashes.get(relative) else {
         return Ok(None);
@@ -106,7 +111,7 @@ pub(super) fn lock_published_copy(
     {
         return Ok(None);
     }
-    Ok(Some(file))
+    Ok(Some(PublishedCopy { _lock: file, path }))
 }
 
 pub(super) fn discard_interrupted_copy(staging: &Path) -> Result<()> {
@@ -216,9 +221,10 @@ pub(super) fn sqlite_database(
 pub(super) fn remove_verified(
     state: &MigrationState,
     path: &Path,
-    sqlite: bool,
+    published: Option<&PublishedCopy>,
     after_verification: impl FnOnce(),
 ) -> Result<bool> {
+    let sqlite = path.extension().is_some_and(|ext| ext == "db");
     let sources = if sqlite { sqlite_sources(path)? } else { vec![path.to_owned()] };
     if sqlite {
         for suffix in SQLITE_COMPANION_SUFFIXES {
@@ -270,6 +276,14 @@ pub(super) fn remove_verified(
         if copy_and_hash(&mut File::open(source)?, io::sink())? != *hash {
             return Ok(false);
         }
+    }
+    // The destination lock protects the main file only. A sync may have
+    // added a WAL, SHM or journal during the (potentially long) source scan.
+    if sqlite
+        && let Some(copy) = published
+        && sqlite_sources(&copy.path)?.len() != 1
+    {
+        return Ok(false);
     }
     // Mark and close the database last, after all companions.
     files.reverse();
