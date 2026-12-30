@@ -429,8 +429,11 @@ impl GaugeState {
     }
 
     pub fn current_closes_play_on_zero(&self) -> bool {
-        self.current().value <= self.current().definition.min
-            && self.auto_shift_mode == GaugeAutoShiftMode::Off
+        self.current().value <= self.current().definition.min && self.can_close_play_on_zero()
+    }
+
+    pub(crate) fn can_close_play_on_zero(&self) -> bool {
+        self.auto_shift_mode == GaugeAutoShiftMode::Off
             && gauge_closes_play_on_zero(self.current().definition.gauge_type)
     }
 

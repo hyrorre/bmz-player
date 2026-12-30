@@ -276,6 +276,179 @@ fn auto_keysounds_share_a_single_track_even_without_scheduling_ahead() {
     }
 }
 
+fn double_failure_game(
+    mode: KeyMode,
+    rule: RuleMode,
+    lane: Lane,
+    second_tap: i64,
+) -> (GameSession, ScheduledSoundQueue) {
+    use bmz_chart::model::{JudgeRankKind, JudgeRankSpec};
+    let (game, _, audio) =
+        prepare_with_chart(mode, GaugeTypeConfig::Hazard, GaugeTypeConfig::Hazard, rule, |chart| {
+            chart.metadata.judge_rank_spec =
+                Some(JudgeRankSpec { kind: JudgeRankKind::BmsRank, value: 2 });
+            chart.lane_notes[Lane::Key1.index()].pop();
+            chart.lane_notes[lane.index()].push(note(2, lane, second_tap));
+        });
+    (game, audio)
+}
+
+fn queue_second_tap(game: &mut GameSession, right: bool, lane: Lane, time: i64) {
+    use bmz_core::input::{InputEvent, InputSource};
+    let player = if right { game.local_player_mut().unwrap() } else { game };
+    player.conditional.pending_inputs.push(InputEvent {
+        lane,
+        kind: InputKind::Press,
+        time: TimeUs(time),
+        source: InputSource::Human,
+        device_kind: Default::default(),
+        scratch_direction: None,
+    });
+}
+
+#[test]
+fn local_battle_double_failure_cuts_off_the_same_inputs_across_wake_intervals() {
+    for (rule, before) in [(RuleMode::Lr2, 1_200_000), (RuleMode::Beatoraja, 1_210_000)] {
+        for right in [false, true] {
+            for split in [false, true] {
+                let (mut game, mut audio) =
+                    double_failure_game(KeyMode::K7, rule, Lane::Key1, 1_200_000);
+                advance(&mut game, &mut audio, 0);
+                assert_eq!(advance(&mut game, &mut audio, before).state, PlayState::Playing);
+                queue_second_tap(&mut game, right, Lane::Key1, before + 2_000);
+                if split {
+                    assert_eq!(
+                        advance(&mut game, &mut audio, before + 1_000).state,
+                        PlayState::Failed
+                    );
+                }
+                let frame = advance(&mut game, &mut audio, before + 2_000);
+                assert_eq!(frame.state, PlayState::Failed);
+                for player in [&game, game.local_player().unwrap()] {
+                    assert_eq!(player.score.ex_score(), 0, "{rule:?} {right} {split}");
+                    assert_eq!(player.score.past_notes, 1);
+                    assert!(player.scoring_closed_at.unwrap() <= TimeUs(before + 1_000));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn local_battle_counts_the_whole_closing_lr2_poll_but_no_later_beatoraja_press() {
+    for (rule, time, ex) in [(RuleMode::Lr2, 1_201_500, 2), (RuleMode::Beatoraja, 1_210_500, 0)] {
+        let (mut game, mut audio) = double_failure_game(KeyMode::K7, rule, Lane::Key2, time);
+        advance(&mut game, &mut audio, 1_200_000);
+        for right in [false, true] {
+            queue_second_tap(&mut game, right, Lane::Key2, time);
+        }
+        assert_eq!(advance(&mut game, &mut audio, 1_212_000).state, PlayState::Failed);
+        for side in [&game, game.local_player().unwrap()] {
+            assert_eq!(side.score.ex_score(), ex, "{rule:?}");
+        }
+    }
+}
+
+#[test]
+fn local_battle_double_failure_respects_each_sides_input_delivery_grace() {
+    for rule in [RuleMode::Lr2, RuleMode::Beatoraja] {
+        for right in [false, true] {
+            for split in [false, true] {
+                let (mut game, mut audio) =
+                    double_failure_game(KeyMode::K7, rule, Lane::Key2, 1_240_000);
+                let delayed = if right { &mut game } else { game.local_player_mut().unwrap() };
+                delayed.offsets.input_offset_us = -50_000;
+                advance(&mut game, &mut audio, 1_200_000);
+                // One gauge is already empty at 1240 ms. The other side's miss is
+                // pending until 1254 ms (LR2) or just after 1263 ms (beatoraja).
+                queue_second_tap(&mut game, right, Lane::Key2, 1_240_000);
+                if split {
+                    assert_eq!(advance(&mut game, &mut audio, 1_240_000).state, PlayState::Playing);
+                }
+                assert_eq!(advance(&mut game, &mut audio, 1_270_000).state, PlayState::Failed);
+                let player = if right { game.local_player().unwrap() } else { &game };
+                assert_eq!(player.score.ex_score(), 2, "{rule:?} {right} {split}");
+            }
+        }
+    }
+}
+
+#[test]
+fn local_battle_double_failure_orders_received_inputs_within_delivery_grace() {
+    // The first miss at RANK 2 uses the SP windows, including FIVEKEYS.
+    for (mode, rule, miss) in [
+        (KeyMode::K5, RuleMode::Lr2, 1_201_000),
+        (KeyMode::K7, RuleMode::Lr2, 1_201_000),
+        (KeyMode::K5, RuleMode::Beatoraja, 1_112_501),
+        (KeyMode::K7, RuleMode::Beatoraja, 1_210_001),
+    ] {
+        let tap = miss + 52_000;
+        for right in [false, true] {
+            // With -50 ms, the second miss is due 53 ms later. A received
+            // edge can bring it forward to the edge's physical timestamp.
+            for (arrival, expected_ex) in [(miss + 51_000, 0), (miss + 53_000, 2)] {
+                for split in [false, true] {
+                    let (mut game, mut audio) = double_failure_game(mode, rule, Lane::Key2, tap);
+                    let delayed = if right { &mut game } else { game.local_player_mut().unwrap() };
+                    delayed.offsets.input_offset_us = -50_000;
+                    advance(&mut game, &mut audio, 0);
+                    advance(&mut game, &mut audio, miss + 49_000);
+                    let mut inputs = [
+                        (tap, right, Lane::Key2, tap),
+                        (arrival, !right, Lane::Key3, arrival - 50_000),
+                    ];
+                    inputs.sort_by_key(|input| input.0);
+                    for (at, side, lane, time) in inputs {
+                        queue_second_tap(&mut game, side, lane, time);
+                        if split {
+                            advance(&mut game, &mut audio, at);
+                        }
+                    }
+                    let frame = advance(&mut game, &mut audio, miss + 53_000);
+                    assert_eq!(frame.state, PlayState::Failed);
+                    let player = if right { game.local_player().unwrap() } else { &game };
+                    assert_eq!(
+                        player.score.ex_score(),
+                        expected_ex,
+                        "{mode:?} {rule:?} {right} {split}"
+                    );
+                    assert_eq!(game.battle_settled_at(), Some(TimeUs(arrival)));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn local_battle_keeps_press_results_when_merging_both_skin_event_streams() {
+    use bmz_gameplay::session::SkinRuntimeEventKind;
+    for rule in [RuleMode::Beatoraja, RuleMode::Lr2] {
+        let (mut game, input, mut audio) = prepare_with_chart(
+            KeyMode::K7,
+            GaugeTypeConfig::Normal,
+            GaugeTypeConfig::Normal,
+            rule,
+            |_| {},
+        );
+        advance(&mut game, &mut audio, 0);
+        for right in [false, true] {
+            key(&input, right, false, InputKind::Press);
+        }
+        let frame = advance(&mut game, &mut audio, 1_005_000);
+        assert!(frame.skin_events.windows(2).all(|pair| pair[0].sequence < pair[1].sequence));
+        let presses: Vec<_> = frame
+            .skin_events
+            .iter()
+            .filter_map(|event| {
+                let SkinRuntimeEventKind::Input(input) = &event.kind else { return None };
+                Some((input.lane, event.press_judgement))
+            })
+            .collect();
+        let hit = Some((bmz_core::judge::Judge::PGreat, bmz_core::judge::TimingSide::Slow));
+        assert_eq!(presses, [(Lane::Key1, hit), (Lane::Key8, hit)], "{rule:?}");
+    }
+}
+
 #[test]
 fn either_side_keeps_scoring_after_failing_without_losing_the_shared_bgm() {
     for rule in RuleMode::ALL {

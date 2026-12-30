@@ -144,17 +144,51 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
     if DEVICE_INPUT && session.opponent.local.is_some() {
         return super::local_battle::advance_local_battle(session, audio, times);
     }
-    advance_player::<DEVICE_INPUT>(session, audio, times, None)
+    let mut update = begin_player::<DEVICE_INPUT>(session, audio, times);
+    update.score_through(session, audio, times.audio_now, update.score_now);
+    finish_player(session, audio, times, update, true)
 }
 
-pub(super) fn advance_player<const DEVICE_INPUT: bool>(
+/// Device collection and presentation run once per wake, even when the two
+/// local judges need several shared scoring boundaries in between.
+pub(super) struct PlayerUpdate {
+    playing: bool,
+    scoring_was_open: bool,
+    pub(super) score_now: TimeUs,
+    cutoff: Option<TimeUs>,
+    judgements: Vec<JudgementEvent>,
+}
+
+impl PlayerUpdate {
+    pub(super) fn score_through(
+        &mut self,
+        session: &mut GameSession,
+        audio: &mut dyn AudioScheduler,
+        audio_now: TimeUs,
+        score_now: TimeUs,
+    ) {
+        if !self.playing || session.scoring_closed_at.is_some() {
+            return;
+        }
+        advance_scoring(
+            session,
+            audio_now,
+            score_now,
+            self.cutoff,
+            ScoringTarget::Primary {
+                audio: Some(audio),
+                output: ScoringOutput::Playback(&mut self.judgements),
+                idle: None,
+            },
+        );
+    }
+}
+
+pub(super) fn begin_player<const DEVICE_INPUT: bool>(
     session: &mut GameSession,
     audio: &mut dyn AudioScheduler,
     times: FrameTimes,
-    // None for solo/ghost play. Local players can outlive each other and
-    // must both respect the shared music scheduler.
-    local_bgm_done: Option<bool>,
-) -> SessionFrame {
+) -> PlayerUpdate {
     let scoring_was_open = session.scoring_closed_at.is_none();
     for comparison in &mut session.comparisons {
         comparison.frame_judgements.clear();
@@ -168,9 +202,8 @@ pub(super) fn advance_player<const DEVICE_INPUT: bool>(
     update_scratch_angle_phase_for_frame(
         session,
         times.audio_now,
-        !DEVICE_INPUT && local_bgm_done.is_none(),
+        !DEVICE_INPUT && !session.opponent.local_secondary,
     );
-    let mut judgements = Vec::new();
 
     if session.state == PlayState::Ready && times.audio_now.0 < 0 {
         if DEVICE_INPUT {
@@ -191,7 +224,14 @@ pub(super) fn advance_player<const DEVICE_INPUT: bool>(
     }
 
     session.apply_mid_frame_play_end_request(false);
-    if session.state == PlayState::Playing {
+    let mut update = PlayerUpdate {
+        playing: session.state == PlayState::Playing,
+        scoring_was_open,
+        score_now: times.audio_now,
+        cutoff: None,
+        judgements: Vec::new(),
+    };
+    if update.playing {
         let full_replay = session.replay_player.is_some() && session.replay_lane_mask.is_none();
         let cutoff =
             session.recorded_replay_end().map(|end| end.scored_through.unwrap_or(end.ended_at));
@@ -203,25 +243,27 @@ pub(super) fn advance_player<const DEVICE_INPUT: bool>(
             }
         }
         let score_now = primary_score_time(session, times.audio_now);
-        let score_now = cutoff.map_or(score_now, |end| end.min(score_now));
+        update.score_now = cutoff.map_or(score_now, |end| end.min(score_now));
+        update.cutoff = cutoff;
 
         if session.scoring_closed_at.is_some() {
             // 採点確定後も、キー表示・キー音・skin入力イベントは従来どおり進める。
             present_inputs_after_scoring_closed(session, times.audio_now);
-            comparison::after_primary_settlement(session, score_now, cutoff);
-        } else {
-            advance_scoring(
-                session,
-                times.audio_now,
-                score_now,
-                cutoff,
-                ScoringTarget::Primary {
-                    audio: Some(audio),
-                    output: ScoringOutput::Playback(&mut judgements),
-                    idle: None,
-                },
-            );
+            comparison::after_primary_settlement(session, update.score_now, cutoff);
         }
+    }
+    update
+}
+
+pub(super) fn finish_player(
+    session: &mut GameSession,
+    audio: &mut dyn AudioScheduler,
+    times: FrameTimes,
+    update: PlayerUpdate,
+    shared_bgm_done: bool,
+) -> SessionFrame {
+    let PlayerUpdate { playing, scoring_was_open, score_now, cutoff, judgements } = update;
+    if playing {
         update_failed_state_from_gauge(session);
         session.apply_mid_frame_play_end_request(false);
         if !session.play_end_reached() && session.chart.metadata.conditional.is_some() {
@@ -260,7 +302,7 @@ pub(super) fn advance_player<const DEVICE_INPUT: bool>(
         let finish_clock =
             if session.scoring_closed_at.is_some() { times.audio_now } else { score_now };
         if session.state == PlayState::Playing
-            && local_bgm_done.unwrap_or(true)
+            && shared_bgm_done
             && playback_deadline_passed(session, finish_clock)
         {
             if session.judge.is_exhausted(&session.chart) {
@@ -298,12 +340,10 @@ pub(super) fn advance_player<const DEVICE_INPUT: bool>(
         if let Some(rival) = &mut session.opponent.independent {
             super::conditional::finalize_defaults(&rival.chart, &mut rival.conditional, end);
         }
-        // The other side may still be playing after this side's final note.
-        if local_bgm_done.is_some() {
-            apply_auto_key_release(session, times.audio_now);
-            update_recent_inputs(session, &[], times.audio_now);
-            update_recent_judgements(session, &[], times.audio_now);
-        }
+        // The ending still renders key beams and judgement history.
+        apply_auto_key_release(session, times.audio_now);
+        update_recent_inputs(session, &[], times.audio_now);
+        update_recent_judgements(session, &[], times.audio_now);
     }
     let mine_hits = std::mem::take(&mut session.pending_mine_hits);
     let keysound_volumes = std::mem::take(&mut session.pending_keysound_volumes);

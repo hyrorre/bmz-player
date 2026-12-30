@@ -712,6 +712,28 @@ fn local_battle_stop_at_zero_also_ends_the_empty_ready_side() {
 }
 
 #[test]
+fn solo_autoplay_releases_keys_and_expires_history_during_the_ending() {
+    let mut chart = with_trailing_invisible(tap_chart(TimeUs(1_000_000)));
+    chart.lane_notes[Lane::Key1.index()][1].kind = NoteKind::Tap;
+    chart.total_notes = 2;
+    let mut game = session_with_autoplay(chart);
+    let mut audio = TestAudio::default();
+    advance_at(&mut game, &mut audio, 1_000_000);
+    let lane = Lane::Key1.index();
+    let release = game.lane_auto_release_at[lane].unwrap();
+    assert!(!game.recent_display_judgements.is_empty());
+    advance_at(&mut game, &mut audio, 1_042_000);
+    assert!(game.request_manual_stop());
+    let frame = advance_at(&mut game, &mut audio, 2_500_000);
+    assert_eq!(frame.state, PlayState::Failed);
+    assert_eq!(game.lane_keyon_started_at[lane], None);
+    assert_eq!(game.lane_keyoff_started_at[lane], Some(release));
+    assert_eq!(game.lane_auto_release_at[lane], None);
+    assert!(game.recent_inputs.is_empty());
+    assert!(game.recent_display_judgements.is_empty());
+}
+
+#[test]
 fn local_battle_timer_waits_for_natural_settlement_of_the_last_player() {
     for stop in [true, false] {
         let player = |time| dx_human_session(with_trailing_invisible(tap_chart(TimeUs(time))), 0).0;

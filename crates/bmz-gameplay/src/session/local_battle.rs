@@ -111,6 +111,133 @@ impl AudioScheduler for SecondAudio<'_> {
     }
 }
 
+// A device wake can span multiple polls. An LR2 poll includes all edges in
+// its millisecond. Other rules must settle passage *before* a later press,
+// even when the two events are less than one millisecond apart.
+fn next_boundary(player: &GameSession, after: TimeUs, limit: TimeUs) -> TimeUs {
+    if player.judge.is_legacy() {
+        let next = after.0.saturating_add(1).max(0);
+        return limit.min(TimeUs(next.saturating_add(999 - next % 1000)));
+    }
+    // Plain tap charts can jump straight to a press, a miss or a held mine.
+    // Other timelines also have automatic edges or hold ticks between inputs.
+    let mut until = if player.chart.long_notes.is_empty()
+        && player.chart.judge_rank_events.is_empty()
+        && !super::input::uses_ordered_inputs(player)
+        && player.autoplay.is_none()
+    {
+        limit
+    } else {
+        limit.min(TimeUs(after.0.saturating_add(1_000)))
+    };
+    for input in player.conditional.pending_inputs.iter() {
+        if input.time > after && input.time <= until {
+            until = TimeUs(input.time.0.saturating_sub(1).max(after.0.saturating_add(1)));
+        }
+    }
+    for due in [
+        player.judge.next_miss_due(&player.chart),
+        player.judge.next_held_mine_due(&player.chart, &player.lane_keyon_started_at),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if due > after {
+            until = until.min(due);
+        }
+    }
+    until
+}
+
+#[derive(Clone, Copy)]
+struct BattleStep {
+    audio_at: TimeUs,
+    score_through: TimeUs,
+}
+
+impl BattleStep {
+    fn next(player: &GameSession, after: TimeUs, end: TimeUs, now: TimeUs) -> Self {
+        let score_through = next_boundary(player, after, end);
+        let tick = if player.judge.is_legacy() {
+            score_through.0.saturating_sub(score_through.0.rem_euclid(1_000))
+        } else {
+            score_through.0
+        };
+        // A negative offset delays passive passage until the delivery grace
+        // expires. An edge can advance the judge through its adjusted time, but
+        // only at the physical stroke, never retroactively over the whole wake.
+        let delay = player.input_scoring_delay_us();
+        let mut audio_at = tick.saturating_add(delay).min(now.0);
+        if delay > 0 {
+            for input in player.conditional.pending_inputs.iter() {
+                if input.time.0 >= tick && input.time <= end {
+                    audio_at =
+                        audio_at.min(input.time.0.saturating_sub(player.offsets.input_offset_us));
+                }
+            }
+        }
+        Self { audio_at: TimeUs(audio_at), score_through }
+    }
+
+    fn first(player: &GameSession, end: TimeUs, now: TimeUs) -> Option<Self> {
+        (player.state == PlayState::Playing && player.scoring_closed_at.is_none()).then(|| {
+            Self::next(player, player.conditional.processed_time.unwrap_or(TimeUs(-1)), end, now)
+        })
+    }
+
+    fn advance(
+        self,
+        player: &mut GameSession,
+        audio: &mut dyn AudioScheduler,
+        update: &mut super::frame::PlayerUpdate,
+        now: TimeUs,
+    ) -> Option<Self> {
+        update.score_through(player, audio, self.audio_at, self.score_through);
+        (self.score_through < update.score_now)
+            .then(|| Self::next(player, self.score_through, update.score_now, now))
+    }
+}
+
+fn score_both(
+    session: &mut GameSession,
+    output: &mut SecondAudio<'_>,
+    first: &mut super::frame::PlayerUpdate,
+    second: &mut super::frame::PlayerUpdate,
+    now: TimeUs,
+) {
+    let other = session.local_player().unwrap();
+    // Most battles cannot end early. Keep their normal one-pass scoring.
+    if !session.gauge.can_close_play_on_zero()
+        || !other.gauge.can_close_play_on_zero()
+        || session.play_state() != PlayState::Playing
+    {
+        first.score_through(session, output.output, now, first.score_now);
+        second.score_through(session.local_player_mut().unwrap(), output, now, second.score_now);
+        return;
+    }
+
+    let mut left = BattleStep::first(session, first.score_now, now);
+    let mut right = BattleStep::first(other, second.score_now, now);
+    while let Some(at) = left.into_iter().chain(right).map(|step| step.audio_at).min() {
+        if let Some(step) = left.filter(|step| step.audio_at == at) {
+            left = step.advance(session, output.output, first, now);
+        }
+        if let Some(step) = right.filter(|step| step.audio_at == at) {
+            right = step.advance(session.local_player_mut().unwrap(), output, second, now);
+        }
+        if session.gauge.current_closes_play_on_zero()
+            && session.local_player().unwrap().gauge.current_closes_play_on_zero()
+        {
+            session.state = PlayState::Failed;
+            session.scoring_closed_at.get_or_insert(at);
+            let other = session.local_player_mut().unwrap();
+            other.state = PlayState::Failed;
+            other.scoring_closed_at.get_or_insert(at);
+            break;
+        }
+    }
+}
+
 pub(super) fn advance_local_battle(
     session: &mut GameSession,
     audio: &mut dyn AudioScheduler,
@@ -136,26 +263,24 @@ pub(super) fn advance_local_battle(
         super::frame::sync_input_timestamp_anchor(session);
         super::input::collect_player_inputs(session);
     }
-    let mut frame = super::frame::advance_player::<true>(session, audio, times, Some(true));
-    let shared_bgm_done = session.bgm_scheduler.is_done(&session.chart);
-    let other = session.opponent.local.as_mut().unwrap();
+    let mut first = super::frame::begin_player::<true>(session, audio, times);
     let mut output = SecondAudio { output: audio, auto_keysound: session.audio_mix.auto_keysound };
-    let mut second = super::frame::advance_player::<false>(
-        &mut other.session,
+    let mut second = super::frame::begin_player::<false>(
+        session.local_player_mut().unwrap(),
         &mut output,
         times,
-        Some(shared_bgm_done),
     );
-    // Check once, after both judges (including the last LR2 poll). Never
-    // freeze a single side's EX, LN holds, or keysounds when its lamp fails.
-    if session.gauge.current_closes_play_on_zero()
-        && other.session.gauge.current_closes_play_on_zero()
-    {
-        session.state = PlayState::Failed;
-        other.session.state = PlayState::Failed;
-        session.scoring_closed_at.get_or_insert(times.audio_now);
-        other.session.scoring_closed_at.get_or_insert(times.audio_now);
-    } else if session.apply_play_end_request(true) {
+    score_both(session, &mut output, &mut first, &mut second, times.audio_now);
+    let mut frame = super::frame::finish_player(session, output.output, times, first, true);
+    let shared_bgm_done = session.bgm_scheduler.is_done(&session.chart);
+    let mut second = super::frame::finish_player(
+        session.local_player_mut().unwrap(),
+        &mut output,
+        times,
+        second,
+        shared_bgm_done,
+    );
+    if session.apply_play_end_request(true) {
         session.scoring_closed_at.get_or_insert(times.audio_now);
         session.local_player_mut().unwrap().scoring_closed_at.get_or_insert(times.audio_now);
     }
@@ -172,7 +297,7 @@ pub(super) fn advance_local_battle(
             SkinRuntimeEventKind::Judgement(judgement) => &mut judgement.lane,
         };
         *lane = second_player_lane(*lane);
-        super::judgement::push_skin_runtime_event(session, kind);
+        super::judgement::enqueue_skin_event(session, kind, event.press_judgement);
     }
     frame.skin_events.append(&mut session.pending_skin_events);
     frame.state = session.play_state();
