@@ -13,6 +13,28 @@ pub(super) fn path_key(path: &Path) -> String {
     to_folder_key(&path_to_string(path))
 }
 
+// Keep directory aliases registered by a scan. Only a link immediately
+// followed by ".." must be resolved to know which parent it refers to.
+fn without_parent_components(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+
+    if !path.components().any(|part| part == Component::ParentDir) {
+        return None;
+    }
+    let mut resolved = PathBuf::new();
+    for part in std::path::absolute(path).ok()?.components() {
+        if part == Component::ParentDir {
+            if resolved.symlink_metadata().ok()?.is_symlink() {
+                resolved = resolved.canonicalize().ok()?;
+            }
+            resolved.pop();
+        } else {
+            resolved.push(part);
+        }
+    }
+    Some(resolved)
+}
+
 pub(super) fn chart_file_path_candidates(path: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut push = |value: String| {
@@ -23,20 +45,21 @@ pub(super) fn chart_file_path_candidates(path: &Path) -> Vec<String> {
     push(path_key(path));
     use crate::chart_source::ChartLocator;
     if let Ok(locator) = ChartLocator::parse(path) {
-        // Collapse parent traversal before following a final file symlink.
-        // A scan registers the alias itself, including its chart extension.
+        let with_entry = |container| match &locator {
+            ChartLocator::File(_) => container,
+            ChartLocator::Archive { entry, .. } => {
+                ChartLocator::Archive { container, entry: entry.clone() }.to_path_buf()
+            }
+        };
         let path = locator.container_path();
+        if let Some(alias) = without_parent_components(path) {
+            push(path_key(&with_entry(alias)));
+        }
+        // The final file may itself be a link with a different chart extension.
         if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
             && let Ok(parent) = parent.canonicalize()
         {
-            let path = parent.join(name);
-            let alias = match &locator {
-                ChartLocator::File(_) => path,
-                ChartLocator::Archive { entry, .. } => {
-                    ChartLocator::Archive { container: path, entry: entry.clone() }.to_path_buf()
-                }
-            };
-            push(path_key(&alias));
+            push(path_key(&with_entry(parent.join(name))));
         }
         if let Ok(canonical) = locator.canonicalize() {
             push(path_key(&canonical.to_path_buf()));

@@ -1588,6 +1588,40 @@ fn replay_slot_resolves_parent_components_without_losing_a_registered_symlink() 
 
 #[test]
 #[cfg(unix)]
+fn replay_slot_preserves_directory_aliases_on_both_sides_of_parent_components() {
+    use crate::storage::{import::import_chart_file, library_db::LibraryDatabase};
+    use bmz_gameplay::rule::RuleMode;
+    use std::os::unix::fs::symlink;
+
+    let (fixture, profile, row) = registered_random_slot();
+    let root = &fixture.root;
+    fs::create_dir_all(root.join("real/sub")).unwrap();
+    fs::copy(&fixture.options.chart, root.join("real/chart.bms")).unwrap();
+    symlink(root.join("real"), root.join("z")).unwrap();
+    symlink(root.join("real/sub"), root.join("jump")).unwrap();
+    let mut db = LibraryDatabase::open(&fixture.paths.library_db).unwrap();
+    let alias = import_chart_file(&mut db, &root.join("z/chart.bms"), None, Some(4096), 1).unwrap();
+    assert_ne!(row.chart_id, alias.chart_id);
+    let real = import_chart_file(&mut db, &root.join("real/chart.bms"), None, Some(0), 2).unwrap();
+    drop(db);
+    for chart in ["z/chart.bms", "real/../z/chart.bms", "z/sub/../chart.bms"] {
+        let path = crate::chart_asset::export_chart_path(&root.join(chart)).unwrap();
+        let selection =
+            prepare::registered_slot_selection(&fixture.paths, &path, row.sha256, &profile)
+                .unwrap()
+                .unwrap();
+        assert_eq!(selection.key.rule_mode, RuleMode::Dx, "{chart}");
+    }
+    // Traversing the link itself must follow its target before going up.
+    let db = LibraryDatabase::open(&fixture.paths.library_db).unwrap();
+    assert_eq!(
+        db.chart_id_by_chart_file_path(&root.join("jump/../chart.bms")).unwrap(),
+        Some(real.chart_id)
+    );
+}
+
+#[test]
+#[cfg(unix)]
 fn video_export_uses_the_format_and_directory_of_a_chart_symlink() {
     use crate::storage::{import::import_chart_file, library_db::LibraryDatabase};
     use bmz_core::key_mode::SourceKeyMode;
