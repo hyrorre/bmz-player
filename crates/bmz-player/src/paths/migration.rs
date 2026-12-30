@@ -1109,6 +1109,21 @@ fn remove_file_if_exists(path: &Path) -> Result<()> {
     }
 }
 
+// A previous copy may have stopped before clearing the read-only attribute.
+// Only the staging tree contains disposable snapshots, never the source.
+fn remove_staged_snapshot(path: &Path) -> Result<()> {
+    reject_link(path)?;
+    #[cfg(windows)]
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.is_file()
+        && meta.permissions().readonly()
+        && super::file_link_count(path)? == 1
+    {
+        make_copy_writable(path)?;
+    }
+    remove_file_if_exists(path)
+}
+
 /// SQLiteの本体が同一でも、WALだけに新しい書き込みがある場合がある。
 fn sqlite_sources(db: &Path) -> Result<Vec<PathBuf>> {
     let mut sources = vec![db.to_owned()];
@@ -1314,9 +1329,15 @@ fn copy_small_file_with(
     // The Windows byte count is derived from progress notifications, which
     // some implementations omit. Verify the contents before rebasing paths.
     let expected = hash_file(src)?;
+    remove_staged_snapshot(dst)?;
     copy(src, dst)
         .with_context(|| format!("failed to copy {} to {}", src.display(), dst.display()))?;
     ensure!(hash_file(dst)? == expected, "copied settings differ from {}", src.display());
+    make_copy_writable(dst)?;
+    Ok(expected)
+}
+
+fn make_copy_writable(dst: &Path) -> Result<()> {
     let mut permissions = std::fs::metadata(dst)?.permissions();
     if permissions.readonly() {
         #[cfg(unix)]
@@ -1333,7 +1354,7 @@ fn copy_small_file_with(
         std::fs::set_permissions(dst, permissions)
             .with_context(|| format!("failed to make {} writable", dst.display()))?;
     }
-    Ok(expected)
+    Ok(())
 }
 
 /// On Windows, verify no other process (including older BMZ versions unaware of
@@ -3963,6 +3984,77 @@ roots = ["{external_norm}/ext-skin"]
             assert!(std::fs::metadata(&library).unwrap().permissions().readonly());
             assert_eq!(item_value(&library), "library");
             set_read_only(&library, false);
+        }
+    }
+
+    #[test]
+    fn refreshing_a_staged_hard_link_keeps_the_source_read_only() {
+        let (_temp, root) = temporary_path_root("settings-hard-link");
+        let src = root.join("config.toml");
+        let dst = root.join("data/config.toml");
+        std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        std::fs::write(&src, b"version = 1").unwrap();
+        std::fs::hard_link(&src, &dst).unwrap();
+        set_read_only(&src, true);
+        // Some Windows filesystems cannot unlink a read-only hard link.
+        if copy_small_file(&src, &dst).is_ok() {
+            std::fs::write(&dst, b"version = 2").unwrap();
+        }
+        assert_eq!(std::fs::read(&src).unwrap(), b"version = 1");
+        assert!(std::fs::metadata(&src).unwrap().permissions().readonly());
+        set_read_only(&src, false);
+    }
+
+    #[test]
+    fn moving_replaces_interrupted_read_only_setting_copies() {
+        check_interrupted_read_only_settings(Phase::Moving);
+    }
+
+    #[test]
+    fn rolling_back_discards_only_the_read_only_setting_copies() {
+        check_interrupted_read_only_settings(Phase::RollingBack);
+    }
+
+    fn check_interrupted_read_only_settings(phase: Phase) {
+        let (_temp, root) = temporary_path_root("interrupted-read-only-settings");
+        let install = root.join("installed");
+        let appdata = root.join("appdata");
+        let layout = Layout::new(&install);
+        let mut state = MigrationState::new(&appdata, None, None);
+        state.phase = phase;
+        let settings = ["config.toml", "profiles/default/profile.toml"];
+        // The previous run stopped between CopyFile and making the copies writable.
+        for dir in [&appdata, &layout.staging_data] {
+            std::fs::create_dir_all(dir.join("profiles/default")).unwrap();
+            for name in settings {
+                let path = dir.join(name);
+                let bytes = if dir == &appdata { "version = 1\n" } else { "partial" };
+                std::fs::write(&path, bytes).unwrap();
+                set_read_only(&path, true);
+            }
+        }
+        layout.write_state(&state).unwrap();
+        write_marker(&appdata, &marker_for(&layout, &state)).unwrap();
+        let outcome = resume(&install, &appdata);
+        if phase == Phase::Moving {
+            assert_eq!(outcome.unwrap(), MigrationOutcome::Migrated);
+            for name in settings {
+                let path = layout.adjacent.join(name);
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), "version = 1\n");
+                assert!(!std::fs::metadata(&path).unwrap().permissions().readonly());
+            }
+        } else {
+            assert!(matches!(outcome, Err(MigrationError::Failed(_))), "{outcome:?}");
+            assert!(!layout.adjacent.exists());
+        }
+        assert!(!layout.staging.exists());
+        for name in settings {
+            let source = appdata.join(name);
+            if phase == Phase::RollingBack || source.exists() {
+                assert_eq!(std::fs::read_to_string(&source).unwrap(), "version = 1\n");
+                assert!(std::fs::metadata(&source).unwrap().permissions().readonly());
+                set_read_only(&source, false);
+            }
         }
     }
 

@@ -15,7 +15,7 @@ use crate::paths::rebase::{
     PathRebaser, RebaseReport, SkinRefs, absolute, open_writable_db, rebase_collection_db,
     rebase_config_toml, rebase_library_db, rebase_profile_toml, verify_sqlite_integrity,
 };
-use crate::paths::{SQLITE_COMPANION_SUFFIXES, sqlite_companion_path};
+use crate::paths::{SQLITE_COMPANION_SUFFIXES, file_link_count, sqlite_companion_path};
 
 pub fn run_data_command(cmd: &DataCommand) -> Result<()> {
     match cmd {
@@ -189,35 +189,6 @@ fn check_db_for_update(db: &Path) -> Result<()> {
     }
     open_writable_db(db)?;
     Ok(())
-}
-
-#[cfg(unix)]
-fn file_link_count(path: &Path) -> std::io::Result<u64> {
-    use std::os::unix::fs::MetadataExt;
-    Ok(std::fs::symlink_metadata(path)?.nlink())
-}
-
-#[cfg(windows)]
-fn file_link_count(path: &Path) -> std::io::Result<u64> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx,
-    };
-    let file = std::fs::File::open(path)?;
-    let mut info = FILE_STANDARD_INFO::default();
-    // SAFETY: file stays open and info is the writable structure for FileStandardInfo.
-    let ok = unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle(),
-            FileStandardInfo,
-            (&raw mut info).cast(),
-            size_of::<FILE_STANDARD_INFO>() as u32,
-        )
-    };
-    if ok == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(u64::from(info.NumberOfLinks))
 }
 
 fn target_names(targets: &[&Target]) -> String {

@@ -617,8 +617,7 @@ impl<'a> Mover<'a> {
                 EntryRole::Snapshot => {
                     // 巻き戻しでは、ステージング側の複製を捨てる。元は移動元に残っている。
                     if self.direction == Direction::Rollback {
-                        fs::remove_file(&src)
-                            .with_context(|| format!("failed to remove {}", src.display()))?;
+                        super::remove_staged_snapshot(&src)?;
                     }
                 }
                 EntryRole::Partial => {

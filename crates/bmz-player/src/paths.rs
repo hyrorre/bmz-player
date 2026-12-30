@@ -28,6 +28,35 @@ pub(crate) fn sqlite_companion_path(db_path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
+#[cfg(unix)]
+pub(crate) fn file_link_count(path: &Path) -> std::io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(std::fs::symlink_metadata(path)?.nlink())
+}
+
+#[cfg(windows)]
+pub(crate) fn file_link_count(path: &Path) -> std::io::Result<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx,
+    };
+    let file = std::fs::File::open(path)?;
+    let mut info = FILE_STANDARD_INFO::default();
+    // SAFETY: file stays open and info is the writable structure for FileStandardInfo.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStandardInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_STANDARD_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(u64::from(info.NumberOfLinks))
+}
+
 /// symlink_metadata で得た情報から、Windows のジャンクション等もリンクとして扱う。
 pub(crate) fn is_link_or_reparse_point(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
