@@ -1,6 +1,6 @@
 use super::*;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use egui::widget_style::WidgetState;
 
@@ -235,27 +235,32 @@ fn build_picker_groups(
     untagged: &str,
 ) -> Vec<PickerGroup> {
     let mut groups: Vec<PickerGroup> = Vec::new();
+    let mut group_indices: HashMap<String, usize> = HashMap::new();
+    let mut subgroup_indices: Vec<HashMap<String, usize>> = Vec::new();
     for &index in visible {
         let entry = &entries[index];
         let tag1 = entry.tag1_or(untagged).to_owned();
         let tag2 = entry.tag2_or(untagged).to_owned();
-        let group_index = match groups.iter().position(|group| group.tag1 == tag1) {
-            Some(position) => position,
+        let group_index = match group_indices.get(&tag1) {
+            Some(&position) => position,
             None => {
+                let position = groups.len();
+                group_indices.insert(tag1.clone(), position);
+                subgroup_indices.push(HashMap::new());
                 groups.push(PickerGroup { tag1, subgroups: Vec::new() });
-                groups.len() - 1
+                position
             }
         };
-        let group = &mut groups[group_index];
-        let subgroup_index = match group.subgroups.iter().position(|subgroup| subgroup.tag2 == tag2)
-        {
-            Some(position) => position,
+        let subgroup_index = match subgroup_indices[group_index].get(&tag2) {
+            Some(&position) => position,
             None => {
-                group.subgroups.push(PickerSubgroup { tag2, indices: Vec::new() });
-                group.subgroups.len() - 1
+                let position = groups[group_index].subgroups.len();
+                subgroup_indices[group_index].insert(tag2.clone(), position);
+                groups[group_index].subgroups.push(PickerSubgroup { tag2, indices: Vec::new() });
+                position
             }
         };
-        group.subgroups[subgroup_index].indices.push(index);
+        groups[group_index].subgroups[subgroup_index].indices.push(index);
     }
     groups
 }
