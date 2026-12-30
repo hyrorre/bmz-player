@@ -759,10 +759,15 @@ fn rollback_message(root: &Path, journal: &Journal, summary: &str) -> String {
 }
 
 /// The journal only knows the user's entries at planning time. After undoing
-/// the recorded moves, check everything that would be discarded with stage/.
+/// the recorded moves, recover additions and edits from the new tree.
 fn recover_changes(root: &Path, work: &Path, stage: &Path, journal: &Journal) -> Result<()> {
     let recovered = recovery_directory(root, journal);
     reject_link(&recovered)?;
+    let staging = work.join(STAGE);
+    if !staging.try_exists()? {
+        // Interrupted between saving the remaining tree and removing active.json.
+        return Ok(());
+    }
     let manifest = rollback_manifest(work, stage, journal).ok();
     let mut dirs = manifest.as_ref().map(BuildManifest::directories).unwrap_or_default();
     dirs.extend(journal.carry.iter().flat_map(|path| super::ancestors(path)));
@@ -797,19 +802,33 @@ fn recover_changes(root: &Path, work: &Path, stage: &Path, journal: &Journal) ->
                     continue;
                 }
             }
-            // Edited package files, collisions and anything we could not check stay
-            // outside both the restored package and the disposable staging tree.
-            ensure!(
-                available_destination(&recovered, &relative)?,
-                "recovery conflict: {}",
-                relative.display()
-            );
-            let target = recovered.join(relative);
-            move_user_entry(&item.path(), &target)?;
-            sync_user_entry_move(&item.path(), &target)?;
+            // Moving a read-only directory between parents can fail even when
+            // both parents are writable. Leave it in the tree saved below.
+            let target = recovered.join(&relative);
+            if available_destination(&recovered, &relative)?
+                && move_user_entry(&item.path(), &target).is_ok()
+            {
+                sync_user_entry_move(&item.path(), &target)?;
+            }
         }
     }
-    Ok(())
+    // A process can still be using a directory as its cwd or have a package
+    // file open for writing. Even a second scan cannot rule out a later save.
+    // Keep the inodes together, outside every job that an old player may prune.
+    for index in 0_u64.. {
+        let name = if index == 0 { "remaining".to_owned() } else { format!("remaining-{index}") };
+        let target = recovered.join(name);
+        match move_user_entry(&staging, &target) {
+            Ok(()) => return sync_user_entry_move(&staging, &target),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("cannot save {} in {}", staging.display(), target.display())
+                });
+            }
+        }
+    }
+    unreachable!()
 }
 
 /// Finishes an interrupted update: undoes it, or completes its cleanup if it had been
@@ -870,11 +889,14 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
             }
             continue;
         }
-        // The staged entry is gone only once it was installed; the old one is in the backup
-        // by then, unless the old package did not have it.
-        if swap.install && !exists(&staged) && exists(&live) && (!swap.existed || exists(&saved)) {
-            fs::create_dir_all(&stage)?;
-            durable_rename(&live, &staged)?;
+        // A live entry can also be a user addition at the path of an old
+        // top-level file that the new version no longer ships.
+        if !exists(&staged) && exists(&live) && (exists(&saved) || (swap.install && !swap.existed))
+        {
+            move_user_entry(&live, &staged).with_context(|| {
+                format!("cannot move {} to {}", live.display(), staged.display())
+            })?;
+            sync_user_entry_move(&live, &staged)?;
         }
         if swap.existed && exists(&saved) {
             ensure!(!exists(&live), "cannot restore {}: it exists", live.display());

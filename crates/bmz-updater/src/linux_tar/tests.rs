@@ -223,6 +223,83 @@ fn rollback_saves_an_extra_file_if_the_old_directory_is_read_only() {
 }
 
 #[test]
+fn rollback_preserves_saves_through_open_descriptors_even_after_the_tree_was_checked() {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = interrupt_during_check(&fixture);
+    let resources = fs::File::open(root.join("resources")).unwrap();
+    let notes = fs::File::options().write(true).open(root.join("README.md")).unwrap();
+    let held = PathBuf::from(format!("/proc/self/fd/{}", resources.as_raw_fd()));
+    let journal = root.join("updater/active.json");
+    let original = fs::read(&journal).unwrap();
+    assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    // Recreate a stop after saving the tree and before clearing the journal.
+    fs::create_dir_all(&work.path).unwrap();
+    fs::write(&journal, original).unwrap();
+    assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    drop(work.lease);
+    prune_stale_jobs(root).unwrap();
+
+    // A program can keep the directory as its working directory or keep
+    // editing the same file even after the helper finishes recovery.
+    fs::write(held.join("new-notes.txt"), b"late addition").unwrap();
+    notes.set_len(0).unwrap();
+    (&notes).write_all(b"late edit").unwrap();
+    notes.sync_all().unwrap();
+    let kept = recovery_dir(&work.path).join("remaining").join(package_dir_name("1.1.0"));
+    assert_eq!(read(&kept, "resources/new-notes.txt"), b"late addition");
+    assert_eq!(read(&kept, "README.md"), b"late edit");
+    assert_eq!(read(root, "README.md"), b"old readme");
+}
+
+#[test]
+fn rollback_saves_a_recreated_top_level_file_retired_by_the_new_release() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let mut old = OLD.to_vec();
+    old.push(("LICENSE", Item::File(b"old license")));
+    fs::write(root.join("LICENSE"), b"old license").unwrap();
+    fs::write(root.join(MANIFEST), manifest_json("1.0.0", &old).to_string()).unwrap();
+    let work = interrupt_during_check(&fixture);
+    assert!(!root.join("LICENSE").exists());
+    fs::write(root.join("LICENSE"), b"user addition").unwrap();
+
+    assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    assert_eq!(read(root, "LICENSE"), b"old license");
+    assert_eq!(read(&recovery_dir(&work.path), "LICENSE"), b"user addition");
+    assert!(!pending_update(root).unwrap());
+}
+
+#[test]
+fn rollback_keeps_read_only_additions_with_their_original_permissions() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = interrupt_during_check(&fixture);
+    let extra = "resources/skins/readonly";
+    let skin = root.join(extra);
+    fs::create_dir(&skin).unwrap();
+    fs::write(skin.join("skin.json"), b"read only skin").unwrap();
+    fs::set_permissions(&skin, fs::Permissions::from_mode(0o555)).unwrap();
+    let privileged = writable(&skin);
+
+    assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    assert!(!pending_update(root).unwrap());
+    assert_eq!(read(root, "resources/skins/mine/skin.json"), b"user skin");
+    let kept = if privileged {
+        skin
+    } else {
+        recovery_dir(&work.path).join("remaining").join(package_dir_name("1.1.0")).join(extra)
+    };
+    assert_eq!(fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o555);
+    assert_eq!(read(&kept, "skin.json"), b"read only skin");
+    fs::set_permissions(&kept, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(recover(root).unwrap(), None);
+}
+
+#[test]
 fn rollback_preserves_a_carried_skin_renamed_during_the_interruption() {
     let fixture = fixture();
     let root = &fixture.root;
