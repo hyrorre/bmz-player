@@ -1069,6 +1069,7 @@ fn apply_rival_score_replication(
     }
     options.arrange_pattern = None;
     options.random_trainer_seed = None;
+    options.mirrored_copy = false;
 
     let mut copied_chart = false;
     if replication.copies_chart()
@@ -1090,6 +1091,7 @@ fn apply_rival_score_replication(
         }
     }
     if replication == ChartReplicationModeConfig::RivalChartMirror {
+        options.mirrored_copy = true;
         mirror_replicated_chart(options, key_mode, copied_chart);
     }
 }
@@ -1120,6 +1122,7 @@ fn apply_battle_target_replication(
     options.random_trainer_seed = None;
     options.lr2_seed = None;
     options.mirror_lr2_arrangement = false;
+    options.mirrored_copy = false;
 
     if !replication.copies_chart() {
         return;
@@ -1179,6 +1182,7 @@ fn apply_battle_target_replication(
         );
     }
     if replication == ChartReplicationModeConfig::RivalChartMirror {
+        options.mirrored_copy = true;
         // A recorded branch can change the number of keys even without an LR2 seed.
         if options.lr2_seed.is_some() || (lr2_chart.is_some() && copied_chart) {
             options.mirror_lr2_arrangement = true;
@@ -3381,13 +3385,12 @@ mod openlr2_battle_placement_tests {
         let mut network_db = NetworkDatabase::from_connection(network);
         let mut session = crate::screens::play_finish::fixture_finished_session();
         session.chart = std::sync::Arc::clone(&played.chart);
-        if !auto_save {
-            let notes = bmz_gameplay::score::scored_note_count(&session.chart);
-            session.scored_total_notes = notes;
-            session.score.judges.fast_pgreat = notes;
-            session.score.past_notes = notes;
-            session.score.ghost = vec![0; notes as usize];
-        }
+        // An LR2 play without a GOOD or better is not saved.
+        let notes = bmz_gameplay::score::scored_note_count(&session.chart);
+        session.scored_total_notes = notes;
+        session.score.judges.fast_pgreat = notes;
+        session.score.past_notes = notes;
+        session.score.ghost = vec![0; notes as usize];
         session.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
         session.replay_recorder.record(bmz_core::input::InputEvent {
             lane: Lane::Key1,

@@ -255,29 +255,67 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                     continue;
                 }
             };
+        // A queued LR2 rule score goes only to a server that said, at this login, that it takes
+        // them. A lookup that fails here is handled below like a failed send.
+        let mut lookup_error = None;
+        if job.kind == IrJobKind::Score
+            && crate::ir::bms_ir::is_bms_ir_config(provider)
+            && serde_json::from_str::<IrScoreSubmission>(&job.payload_json)
+                .is_ok_and(|payload| payload.rule.rule_mode == "Lr2")
+        {
+            let accepted = async {
+                crate::ir::bms_ir::BmsIrClient::new(&provider.base_url)?
+                    .ranking_capabilities(&credentials.account_id, &credentials.access_token)
+                    .await
+                    .map(|capabilities| capabilities.lr2_rule_submit)
+            }
+            .await;
+            match accepted {
+                Ok(true) => {}
+                Ok(false) => {
+                    let message = crate::ir::bms_ir::LR2_NOT_ACCEPTED;
+                    if mark_job_rejected(network_db, &job, None, job_now, message)? {
+                        report.record_failure(
+                            job.id,
+                            IrSyncFailureClass::Job,
+                            format!("job {}: {message}", job.id),
+                        );
+                    } else {
+                        record_skipped_lost_lease(&job, &mut report);
+                    }
+                    continue;
+                }
+                Err(error) => lookup_error = Some(error),
+            }
+        }
         if should_skip_deleted_claimed_job(network_db, &job, active_lease, job_now, &mut report)? {
             continue;
         }
         let include_ranking = job.kind == IrJobKind::Score
             && score_submission_includes_ranking(ir_config, &job.provider);
-        let submitted = submit_ir_job(
-            profile_root,
-            provider,
-            &job,
-            replay_paths.get(&job.id).and_then(Option::as_deref),
-            credentials,
-            include_ranking,
-            PreSendDeleteCheck::new(
-                network_db,
-                &job,
-                profile_root,
-                score_db_path,
-                now,
-                sync_started,
-                &mut active_lease,
-            ),
-        )
-        .await;
+        let submitted = match lookup_error {
+            Some(error) => Err(error),
+            None => {
+                submit_ir_job(
+                    profile_root,
+                    provider,
+                    &job,
+                    replay_paths.get(&job.id).and_then(Option::as_deref),
+                    credentials,
+                    include_ranking,
+                    PreSendDeleteCheck::new(
+                        network_db,
+                        &job,
+                        profile_root,
+                        score_db_path,
+                        now,
+                        sync_started,
+                        &mut active_lease,
+                    ),
+                )
+                .await
+            }
+        };
         match submitted {
             Ok(SubmittedIrJob::SkippedBeforeSend(state)) => {
                 record_skipped_deleted_claimed_job(

@@ -18,6 +18,7 @@ use super::types::{IrJudgePayload, IrOwnScoreHistoryEntry};
 
 pub const DEFAULT_DOWNLOAD_SCORES_LIMIT: u32 = 200;
 pub const IR_SCORE_DOWNLOAD_SOURCE: &str = "bmz_ir";
+const LR2_SKIPPED: &str = "LR2 rule scores skipped";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IrScoreDownloadOptions {
@@ -43,6 +44,8 @@ pub struct IrScoreDownloadReport {
     pub linked_existing: u32,
     pub skipped_existing: u32,
     pub failed: u32,
+    /// LR2 rule records, which are not imported.
+    pub skipped_lr2: u32,
     pub limit_reached: bool,
     /// 中断要求により途中で止めた場合に true。取り込み済みの分は保存されている。
     pub cancelled: bool,
@@ -222,6 +225,13 @@ fn import_ir_score_entries_up_to(
         }
         consumed += 1;
         report.scanned += 1;
+        // The import knows neither the LR2 seed scheme nor the LR2 history layout.
+        if entry.rule_mode == "Lr2" {
+            report.skipped_lr2 += 1;
+            report.messages.retain(|message| !message.ends_with(LR2_SKIPPED));
+            report.messages.push(format!("{} {LR2_SKIPPED}", report.skipped_lr2));
+            continue;
+        }
         // BMS-IR has no BMZ scoring marker on its history API.
         if bmz_official
             && super::payload::is_legacy_battle_as(

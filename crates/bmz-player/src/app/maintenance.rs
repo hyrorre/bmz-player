@@ -34,6 +34,10 @@ impl WinitApp {
             }
             crate::update::sparkle::pause();
         }
+        if let Some(worker) = &self.jobs.ir_sync {
+            let lr2 = self.boot.profile_config.play.rule_mode == bmz_gameplay::rule::RuleMode::Lr2;
+            worker.lr2_rule.send_if_modified(|current| std::mem::replace(current, lr2) != lr2);
+        }
         self.jobs.maintenance_select_tx.send_if_modified(|allowed| {
             let next = self.select_maintenance_allowed();
             if *allowed == next {
