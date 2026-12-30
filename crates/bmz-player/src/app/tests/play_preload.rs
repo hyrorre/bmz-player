@@ -57,6 +57,78 @@ fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
 }
 
 #[test]
+fn same_arrange_retry_updates_score_eligibility_when_judge_assists_change() {
+    let data = ProfileTestDir::new();
+    let (boot, path, _) = super::boot_chart::registered_charts(&data);
+    let chart_id = boot.library_db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
+    let mut cache = PlayMediaCache {
+        chart_id,
+        prepared_chart: None,
+        chart_normalization_gain: 0.75,
+        bga_frames: Default::default(),
+        bga_animations: Default::default(),
+        bga_assets: Vec::new(),
+        video_bga_decoders: Default::default(),
+    };
+    // Change both the toggle and the rates while the toggle stays on.
+    let attempts = [
+        (false, 400, true),
+        (true, 400, false),
+        (true, 400, false),
+        (true, 100, true),
+        (true, 400, false),
+        (false, 400, true),
+    ];
+    for (index, (enabled, rate, save)) in attempts.into_iter().enumerate() {
+        let mut start = PlayStartOptions::default();
+        start.assist.expand_judge = enabled;
+        start.assist.key_pgreat_rate = rate;
+        start.assist.key_great_rate = rate;
+        start.assist.scratch_pgreat_rate = rate;
+        start.assist.scratch_great_rate = rate;
+        let previous = cache.prepared_chart.clone();
+        if let Some(chart) = &previous {
+            apply_same_arrange_retry(&mut start, &chart.applied_arrange);
+        } else {
+            start.arrange = ArrangeOption::Random;
+            start.arrange_seed = Some(42);
+        }
+        let options = play_session_options_from_start(&boot.app_config, start.clone());
+        let source = cache.retry_preload_source(
+            ResultRetryMode::SameArrange,
+            &start,
+            (options.ln_policy_setting, options.rule_mode),
+            &boot.app_paths.library_db,
+        );
+        let pending = PendingPlayPreload::spawn(
+            index as u64,
+            chart_id,
+            options,
+            &boot.profile_config,
+            source,
+            Arc::default(),
+            None,
+        );
+        let loaded = pending.rx.recv_timeout(Duration::from_secs(10)).unwrap().result.unwrap();
+        let chart = loaded.preloaded.prepared_chart();
+        let session = prepare_winit_play_session_from_preloaded(&boot.profile_config, loaded)
+            .prepared
+            .session;
+        let effective = if enabled { rate } else { 100 };
+        assert_eq!(session.judge.core.window_rates.keys, [effective, effective, 100]);
+        assert_eq!(session.assist.score_update_enabled(), save, "attempt {index}");
+        assert_eq!(chart.applied_arrange.arrange, ArrangeOption::Random);
+        assert_eq!(chart.applied_arrange.seed, Some(42));
+        if let Some(previous) = previous {
+            assert_eq!(chart.applied_arrange.pattern, previous.applied_arrange.pattern);
+            let unchanged = attempts[index - 1] == attempts[index];
+            assert_eq!(Arc::ptr_eq(&chart.chart, &previous.chart), unchanged);
+        }
+        cache.prepared_chart = Some(chart);
+    }
+}
+
+#[test]
 fn replay_preload_prepares_presses_even_when_hidden_and_preserves_the_cursor() {
     use bmz_core::{input::InputKind, lane::Lane, replay::ReplayEvent, time::TimeUs};
     use bmz_gameplay::replay::ReplayPlayer;

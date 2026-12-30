@@ -441,6 +441,11 @@ migration v41は、これらを履歴に残したまま集計から外します�
 重要なのは「設定値」ではなく「実際に効果が出たか」です。たとえば固定BPM譜面の
 BPM GUIDE、Mineの無い譜面のNO MINE、100%以下のEXPAND JUDGEはスコアを無効化しません。
 
+単曲のリザルトでEXPAND JUDGEのオン・オフや倍率、AUTO SCRATCHなどを変更した場合は、
+R・KEY7で同じ配置にリトライしても、変更後の実効レベルで数値スコアの保存と
+[ローカルAPIの演奏通知](local-chart-api.md#対象と共有範囲)の可否を判定します。
+配置のシードと、[記録済みのSCROLL・LONGNOTE・MINE](#bmzで記録した判定ルールと譜面変更)は引き継ぎます。
+
 ## 配置オプション
 
 BMZは`apply_chart_assists`の結果へ、実際に適用された1P/2P配置のアシストレベルを

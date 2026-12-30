@@ -1072,6 +1072,7 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
         chart_length_ms,
         applied_arrange: imported.applied_arrange,
         score_key: imported.score_key,
+        assist_options: options.assist,
         assist_runtime: imported.assist_runtime,
         score_save_disabled: imported.score_save_disabled,
         opponent_chart,
@@ -1168,6 +1169,7 @@ fn load_prepared_play_chart(
         render_snapshot_cache: prepared_chart.render_snapshot_cache,
         applied_arrange: prepared_chart.applied_arrange,
         score_key: prepared_chart.score_key,
+        assist_options: prepared_chart.assist_options,
         assist_runtime: prepared_chart.assist_runtime,
         score_save_disabled: prepared_chart.score_save_disabled,
         opponent_chart: prepared_chart.opponent_chart,
@@ -1214,6 +1216,7 @@ pub(crate) fn load_play_session_reloading_audio_with_progress(
         render_snapshot_cache,
         applied_arrange,
         score_key,
+        assist_options,
         assist_runtime,
         score_save_disabled,
         opponent_chart,
@@ -1247,6 +1250,7 @@ pub(crate) fn load_play_session_reloading_audio_with_progress(
         render_snapshot_cache,
         applied_arrange,
         score_key,
+        assist_options,
         assist_runtime,
         score_save_disabled,
         opponent_chart,
@@ -2636,6 +2640,7 @@ pub fn build_practice_prepared_from_preloaded(
         Some(crate::skin_extension::long_note_mode_index(session.chart.metadata.long_note_mode));
     PreparedPlaySession {
         session,
+        assist_options: preloaded.assist_options,
         seek_options: None,
         skin_attempt,
         source_ln_profile: preloaded.source_ln_profile,
@@ -2776,6 +2781,7 @@ pub fn build_prepared_play_session_from_preloaded(
         Some(crate::skin_extension::long_note_mode_index(session.chart.metadata.long_note_mode));
     PreparedPlaySession {
         session,
+        assist_options: preloaded.assist_options,
         seek_options,
         skin_attempt,
         source_ln_profile: preloaded.source_ln_profile,

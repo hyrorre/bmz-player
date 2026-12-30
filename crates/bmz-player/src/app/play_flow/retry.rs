@@ -19,6 +19,41 @@ fn take_replay_retry(
     retry.take()
 }
 
+impl PlayMediaCache {
+    pub(super) fn retry_preload_source(
+        &mut self,
+        mode: ResultRetryMode,
+        options: &PlayStartOptions,
+        (setting, rule): (LnPolicySetting, RuleMode),
+        library_db_path: &Path,
+    ) -> PlayPreloadSource {
+        let reusable = self.prepared_chart.as_ref().is_some_and(|chart| {
+            chart.assist_options == options.assist
+                && chart.score_key.rule_mode == rule
+                && chart.score_key.ln_policy
+                    == crate::ln_policy::course_score_ln_policy(
+                        setting,
+                        options.ln_mode_override,
+                        chart.source_ln_profile,
+                    )
+        });
+        if retry_preload_kind(mode, reusable) == RetryPreloadKind::CachedChartWithFreshAudio
+            && let Some(chart) = &self.prepared_chart
+        {
+            return PlayPreloadSource::Cached {
+                chart: Box::new(chart.clone()),
+                normalization_gain: self.chart_normalization_gain,
+            };
+        }
+        self.prepared_chart = None;
+        PlayPreloadSource::Import {
+            library_db_path: library_db_path.to_owned(),
+            viewer_library: None,
+            verified_chart_bytes: None,
+        }
+    }
+}
+
 impl WinitApp {
     pub(super) fn retry_last_chart_with_mode(&mut self, mode: ResultRetryMode) {
         let Some(chart_id) = self.play.last_started_chart_id else {
@@ -221,36 +256,9 @@ impl WinitApp {
         mut cache: PlayMediaCache,
         mode: ResultRetryMode,
     ) {
-        let (setting, rule) =
-            self.play_scoring_settings(&options, self.key_mode_for_chart(chart_id));
-        let reusable = cache.prepared_chart.as_ref().is_some_and(|chart| {
-            chart.score_key.rule_mode == rule
-                && chart.score_key.ln_policy
-                    == crate::ln_policy::course_score_ln_policy(
-                        setting,
-                        options.ln_mode_override,
-                        chart.source_ln_profile,
-                    )
-        });
-        let kind = retry_preload_kind(mode, reusable);
-        let prepared = cache
-            .prepared_chart
-            .as_ref()
-            .filter(|_| kind == RetryPreloadKind::CachedChartWithFreshAudio);
-        let source = match prepared {
-            Some(chart) => PlayPreloadSource::Cached {
-                chart: Box::new(chart.clone()),
-                normalization_gain: cache.chart_normalization_gain,
-            },
-            None => {
-                cache.prepared_chart = None;
-                PlayPreloadSource::Import {
-                    library_db_path: self.boot.app_paths.library_db.clone(),
-                    viewer_library: None,
-                    verified_chart_bytes: None,
-                }
-            }
-        };
+        let scoring = self.play_scoring_settings(&options, self.key_mode_for_chart(chart_id));
+        let source =
+            cache.retry_preload_source(mode, &options, scoring, &self.boot.app_paths.library_db);
         self.apply_reused_bga_preload(
             chart_id,
             cache.bga_frames.clone(),
