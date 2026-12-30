@@ -139,7 +139,7 @@ fn v42_recognizes_existing_lr2_imports_and_keeps_native_plays_separate() {
     );
 }
 
-fn sample_score(
+pub(crate) fn sample_score(
     course_hash: &str,
     ex_score: u32,
     clear: &str,

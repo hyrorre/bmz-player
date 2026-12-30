@@ -1,7 +1,8 @@
 use super::*;
 
 pub(super) struct EnqueueIrCourseJobRequest<'a> {
-    pub(super) course_id: i64,
+    pub(super) stored: &'a crate::storage::library_db::StoredCourse,
+    pub(super) identity: &'a crate::ir::course_payload::IrCourseIdentity,
     pub(super) course_score_id: i64,
     pub(super) course_result: &'a crate::screens::course_session::CourseResultSummary,
     pub(super) device_type: Option<bmz_core::input::InputDeviceKind>,
@@ -9,6 +10,28 @@ pub(super) struct EnqueueIrCourseJobRequest<'a> {
     pub(super) played_at: i64,
     pub(super) arrange: &'a str,
     pub(super) random_seed: Option<i64>,
+}
+
+/// A reimport can change the definition or revoke release while a course is
+/// running. Only the original definition may be submitted for this attempt.
+pub(super) fn course_still_released(
+    library: &crate::storage::library_db::LibraryDatabase,
+    started: &crate::storage::library_db::StoredCourse,
+    identity: &crate::ir::course_payload::IrCourseIdentity,
+) -> bool {
+    if !started.definition.release {
+        return false;
+    }
+    let Ok(Some(current)) = library.course_by_id(started.id) else {
+        return false;
+    };
+    current.definition.release
+        && current.source == started.source
+        && current.definition.key == started.definition.key
+        && current.definition.title == started.definition.title
+        && current.definition.kind == started.definition.kind
+        && crate::ir::course_payload::course_identity_from_stored(library, &current)
+            .is_some_and(|found| found.course_hash == identity.course_hash)
 }
 
 impl WinitApp {
@@ -25,14 +48,8 @@ impl WinitApp {
         &self,
         result: &crate::screens::course_session::CourseResultSummary,
     ) -> Vec<bmz_chart::kaleid::KaleidProvenance> {
-        let Some((_, identity)) = self.course_identity_with_stored(result.course_id) else {
-            return Vec::new();
-        };
-        identity
-            .chart_sha256s
-            .iter()
-            .enumerate()
-            .map(|(index, _hash)| {
+        (0..result.total_entries)
+            .map(|index| {
                 if let Some(summary) = result.entry_summaries.get(index) {
                     return self
                         .boot
@@ -143,7 +160,8 @@ impl WinitApp {
         request: EnqueueIrCourseJobRequest<'_>,
     ) -> Vec<crate::screens::result_ir::ResultIrIneligibleProvider> {
         let EnqueueIrCourseJobRequest {
-            course_id,
+            stored,
+            identity,
             course_score_id,
             course_result,
             device_type,
@@ -152,6 +170,7 @@ impl WinitApp {
             arrange,
             random_seed,
         } = request;
+        let course_id = stored.id;
         let rule_mode = course_result.rule_mode;
         if rule_mode == bmz_gameplay::rule::RuleMode::Lr2 {
             return Vec::new();
@@ -188,11 +207,7 @@ impl WinitApp {
         if enabled.is_empty() {
             return ineligible;
         }
-        let Some((stored, identity)) = self.course_identity_with_stored(course_id) else {
-            tracing::info!(course_id, "course has unresolved charts; skipping IR submission");
-            return ineligible;
-        };
-        if !stored.definition.release {
+        if !course_still_released(&self.boot.library_db, stored, identity) {
             tracing::info!(course_id, "course IR submission is disabled");
             for provider in &enabled {
                 record_ineligible(

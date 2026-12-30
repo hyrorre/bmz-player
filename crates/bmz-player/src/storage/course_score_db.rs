@@ -1207,4 +1207,4 @@ fn clear_type_from_name(name: &str) -> Option<ClearType> {
 
 #[cfg(test)]
 #[path = "course_score_db/tests.rs"]
-mod tests;
+pub(crate) mod tests;

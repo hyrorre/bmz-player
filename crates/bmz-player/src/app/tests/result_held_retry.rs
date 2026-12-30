@@ -908,6 +908,88 @@ fn result_replay_digits_and_skin_save_with_auto_save_off() {
 
 #[test]
 #[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn course_reimport_during_play_cannot_replace_the_shorter_course_replay() {
+    use crate::app::tests::{course_sources::course_definition, course_transitions::active_course};
+    use crate::config::profile_config::ReplaySlotRule;
+    use crate::storage::{course_score_db::tests::sample_score, replay};
+
+    with_result_app(|mut app, chart_id, path| {
+        enter_result(&mut app, chart_id);
+        app.boot.profile_config.replay.auto_save = true;
+        app.boot.profile_config.replay.slot_rules = [ReplaySlotRule::Always; 4];
+        let [first, second, last] = [100, 200, 300]
+            .map(|at| finish_with_replay_config(&mut app, path, at, FinishResultMode::CourseStage));
+        let sha = first.result.chart_sha256;
+        let short = course_definition(chart_id, sha);
+        let id = app.boot.library_db.upsert_course("test", &short, 0, 1).unwrap();
+        let (_, short_identity) = app.course_identity_with_stored(id).unwrap();
+        let short_hash = short_identity.course_hash;
+        let mut old = sample_score(&short_hash, 0, "NoPlay", 1);
+        old.chart_sha256s_json = short_identity.chart_sha256s_json;
+        old.charts.resize(2, old.charts[0].clone());
+        old.replays.resize(2, old.replays[0].clone());
+        let mut originals = Vec::new();
+        for i in 0..2 {
+            let name = replay::imported_course_replay_file_name(
+                &short_hash,
+                old.ln_policy,
+                old.rule_mode,
+                0,
+                i,
+            );
+            old.charts[i].position = i as i64;
+            old.charts[i].chart_sha256 = sha;
+            old.replays[i].position = i as i64;
+            old.replays[i].chart_sha256 = sha;
+            old.replays[i].replay_path = format!("replay/course-import-123456789abc/{name}");
+            let file = app.boot.profile_paths.root_dir.join(&old.replays[i].replay_path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"original replay").unwrap();
+            originals.push(file);
+        }
+        let imported = app
+            .boot
+            .score_db
+            .insert_imported_course_replay(&old, 0, "source.brd", "original", None)
+            .unwrap();
+        let mut started = short.clone();
+        started.entries.push(short.entries[0].clone());
+        assert_eq!(app.boot.library_db.upsert_course("test", &started, 0, 2).unwrap(), id);
+        let (_, identity) = app.course_identity_with_stored(id).unwrap();
+        assert_ne!(short_hash, identity.course_hash);
+        let mut course = active_course(id, &started, 2);
+        course.entry_results[0].finished = first;
+        course.entry_results[1].finished = second;
+        app.play.active_course = Some(course);
+
+        // Reimporting the same source and key keeps the library ID.
+        assert_eq!(app.boot.library_db.upsert_course("test", &short, 0, 3).unwrap(), id);
+        app.prepare_terminal_course_finish(chart_id, &last);
+        app.advance_course_after_finish(last);
+        app.finish_course_after_intermediate_result();
+        assert!(originals.iter().all(|path| path.is_file()), "deleted shorter course recordings");
+        assert_eq!(app.result.finished_course_hash.as_ref(), Some(&identity.course_hash));
+        let result = app.result.finished_course.as_ref().unwrap();
+        let score = result.course_score_id.unwrap();
+        assert_eq!(result.saved_replay_slots, [true; 4]);
+        assert_eq!(app.boot.score_db.list_course_score_charts(score).unwrap().len(), 3);
+        assert_eq!(app.boot.score_db.list_course_replays(score).unwrap().len(), 3);
+        assert!(app.save_finished_course_replay_slot(0));
+        let slot = app
+            .boot
+            .score_db
+            .course_replay_slot(&short_hash, old.ln_policy, old.rule_mode, 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(slot.course_score_id, imported);
+        for file in originals {
+            assert_eq!(std::fs::read(file).unwrap(), b"original replay");
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
 fn course_result_reports_an_automatic_replay_failure_only_on_the_final_screen() {
     use crate::app::tests::{course_sources::course_definition, course_transitions::active_course};
     use crate::config::profile_config::ReplaySlotRule;
@@ -915,9 +997,16 @@ fn course_result_reports_an_automatic_replay_failure_only_on_the_final_screen() 
     with_result_app(|mut app, chart_id, path| {
         let text = Localizer::new(app.boot.profile_config.ui.locale());
         let message = text.text("toast-result-replay-save-failed");
-        for (i, case) in ["intact", "disabled", "rule skipped", "missing file", "missing history"]
-            .into_iter()
-            .enumerate()
+        for (i, case) in [
+            "intact",
+            "disabled",
+            "rule skipped",
+            "missing file",
+            "missing history",
+            "write failure",
+        ]
+        .into_iter()
+        .enumerate()
         {
             enter_result(&mut app, chart_id);
             app.boot.profile_config.replay.auto_save = case != "disabled";
@@ -930,9 +1019,16 @@ fn course_result_reports_an_automatic_replay_failure_only_on_the_final_screen() 
             let base = (i as i64 + 1) * 100;
             let first =
                 finish_with_replay_config(&mut app, path, base, FinishResultMode::CourseStage);
+            let dir = app.boot.profile_paths.replay_dir.clone();
+            if case == "write failure" {
+                app.boot.profile_paths.replay_dir = dir.join("not-a-directory");
+                std::fs::write(&app.boot.profile_paths.replay_dir, b"blocked").unwrap();
+            }
             let last =
                 finish_with_replay_config(&mut app, path, base + 1, FinishResultMode::CourseStage);
-            assert!(!first.stored.replay_save_failed && !last.stored.replay_save_failed);
+            app.boot.profile_paths.replay_dir = dir;
+            assert!(!first.stored.replay_save_failed);
+            assert_eq!(last.stored.replay_save_failed, case == "write failure");
             if case == "missing file" {
                 std::fs::remove_file(
                     app.boot.profile_paths.root_dir.join(&first.stored.replay_path),
@@ -954,6 +1050,7 @@ fn course_result_reports_an_automatic_replay_failure_only_on_the_final_screen() 
             course.entry_results[0].finished = first;
             app.play.active_course = Some(course);
             app.smoke.left_overlay_toast = None;
+            app.notify_replay_save_failure(last.stored.replay_save_failed);
             app.prepare_terminal_course_finish(chart_id, &last);
             assert!(app.result.prepared_course_finish.is_some());
             app.advance_course_after_finish(last);
@@ -964,7 +1061,8 @@ fn course_result_reports_an_automatic_replay_failure_only_on_the_final_screen() 
             assert!(result.course_score_id.is_some());
             assert_eq!(result.saved_replay_slots, [case == "intact"; 4], "{case}");
             let toast = app.smoke.left_overlay_toast.take().map(|t| t.message);
-            assert_eq!(toast, case.starts_with("missing").then(|| message.clone()), "{case}");
+            let failed = case.starts_with("missing") || case == "write failure";
+            assert_eq!(toast, failed.then(|| message.clone()), "{case}");
             app.result.finished_course = None;
             assert!(app.result.prepared_course_finish.is_none());
         }

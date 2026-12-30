@@ -24,6 +24,42 @@ pub(super) fn course_definition(chart_id: i64, sha256: [u8; 32]) -> CourseDefini
 }
 
 #[test]
+fn ir_submission_requires_the_same_released_course_after_reimport() {
+    use crate::app::course_flow_ir::course_still_released;
+    use crate::ir::course_payload::course_identity_from_stored;
+    use bmz_core::course::CourseJudgeConstraint;
+
+    let data = ProfileTestDir::new();
+    let (mut boot, path, _) = super::boot_chart::registered_charts(&data);
+    let db = &mut boot.library_db;
+    let chart = db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
+    let sha = db.chart_sha256_by_chart_id(chart).unwrap().unwrap();
+    let definition = course_definition(chart, sha);
+    let id = db.upsert_course("test", &definition, 0, 1).unwrap();
+    let started = db.course_by_id(id).unwrap().unwrap();
+    let identity = course_identity_from_stored(db, &started).unwrap();
+    assert!(course_still_released(db, &started, &identity));
+
+    let mut private = definition.clone();
+    private.release = false;
+    let mut shorter = definition.clone();
+    shorter.entries.pop();
+    let mut changed = definition.clone();
+    changed.constraints.judge = CourseJudgeConstraint::NoGood;
+    let mut replaced = definition.clone();
+    replaced.entries[1].sha256 = Some(hash_to_hex(&[42; 32]));
+    replaced.entries[1].chart_id = None;
+    for edit in [shorter, changed, replaced, private] {
+        assert_eq!(db.upsert_course("test", &edit, 0, 2).unwrap(), id);
+        assert!(!course_still_released(db, &started, &identity), "{edit:?}");
+    }
+    let started_private = db.course_by_id(id).unwrap().unwrap();
+    assert_eq!(db.upsert_course("test", &definition, 0, 3).unwrap(), id);
+    assert!(course_still_released(db, &started, &identity));
+    assert!(!course_still_released(db, &started_private, &identity));
+}
+
+#[test]
 fn course_sources_resolve_changed_copies_before_metadata_and_preload() {
     let data = ProfileTestDir::new();
     let (mut boot, path, copy) = super::boot_chart::registered_charts(&data);
