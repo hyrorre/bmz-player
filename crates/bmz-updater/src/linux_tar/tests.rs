@@ -68,6 +68,8 @@ fn archive(source: &Path, top: &str, output: &Path) -> PathBuf {
     let mut builder =
         tar::Builder::new(flate2::write::GzEncoder::new(file, flate2::Compression::fast()));
     builder.follow_symlinks(false);
+    // Match the release tarball even on file systems that delay block allocation.
+    builder.sparse(false);
     builder.append_dir_all(top, source.join(top)).unwrap();
     builder.into_inner().unwrap().finish().unwrap();
     output.to_path_buf()
@@ -192,6 +194,32 @@ fn rollback_restores_files_added_after_the_new_package_was_installed() {
     assert_eq!(read(root, "share/notes.txt"), b"notes");
     assert!(!root.join("share/doc.txt").exists());
     assert!(!work.path.exists());
+}
+
+#[test]
+fn rollback_saves_an_extra_file_if_the_old_directory_is_read_only() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let parent = root.join("resources/skins/default");
+    let permissions = fs::metadata(&parent).unwrap().permissions();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+    if writable(&parent) {
+        // A privileged process can still write here.
+        fs::set_permissions(&parent, permissions).unwrap();
+        return;
+    }
+    let work = interrupt_during_check(&fixture);
+    let extra = "resources/skins/default/extra.txt";
+    fs::write(root.join(extra), b"created by the new version").unwrap();
+
+    let result = recover(root);
+    fs::set_permissions(&parent, permissions).unwrap();
+    assert_eq!(result.unwrap(), Some(Recovered::RolledBack));
+    assert!(!pending_update(root).unwrap());
+    assert!(!work.path.exists());
+    assert!(!root.join(extra).exists());
+    assert_eq!(read(&recovery_dir(&work.path), extra), b"created by the new version");
+    assert_eq!(recover(root).unwrap(), None);
 }
 
 #[test]
@@ -414,6 +442,7 @@ fn extract_copies_hard_links() {
         File::create(temp.path().join("links.tar.gz")).unwrap(),
         flate2::Compression::fast(),
     ));
+    builder.sparse(false);
     let mut directory = tar::Header::new_gnu();
     directory.set_entry_type(tar::EntryType::Directory);
     directory.set_mode(0o755);

@@ -120,6 +120,7 @@ fn tarball_starting(dir: &Path, version: &str, start: bool) -> PathBuf {
         flate2::Compression::fast(),
     ));
     builder.follow_symlinks(false);
+    builder.sparse(false);
     builder.append_dir_all(&top, source.join(&top)).unwrap();
     builder.into_inner().unwrap().finish().unwrap();
     output

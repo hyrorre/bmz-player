@@ -661,11 +661,18 @@ fn restore_user_entry(staged: &Path, live: &Path) -> Result<()> {
         }
         Err(error) => return Err(error.into()),
     }
-    let parent = live.parent().context("missing parent")?;
-    fs::create_dir_all(parent)?;
-    rename_no_replace(staged, live)?;
+    move_user_entry(staged, live)?;
+    sync_user_entry_move(staged, live)
+}
+
+fn move_user_entry(staged: &Path, live: &Path) -> io::Result<()> {
+    fs::create_dir_all(live.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    rename_no_replace(staged, live)
+}
+
+fn sync_user_entry_move(staged: &Path, live: &Path) -> Result<()> {
     File::open(staged.parent().context("missing staged parent")?)?.sync_all()?;
-    File::open(parent)?.sync_all()?;
+    File::open(live.parent().context("missing parent")?)?.sync_all()?;
     Ok(())
 }
 
@@ -771,9 +778,13 @@ fn recover_changes(root: &Path, work: &Path, stage: &Path, journal: &Journal) ->
                     }
                 } else if !dirs.contains(path)
                     && !parent.as_os_str().is_empty()
-                    && available_destination(root, &relative)?
+                    && available_destination(root, &relative).unwrap_or(false)
+                    && move_user_entry(&item.path(), &root.join(&relative)).is_ok()
                 {
-                    restore_user_entry(&item.path(), &root.join(&relative))?;
+                    // An extra file can fall back to recovery if the old directory
+                    // is read-only or a collision appears during the rename. Once
+                    // moved, propagate any sync error instead of trying to move it twice.
+                    sync_user_entry_move(&item.path(), &root.join(&relative))?;
                     continue;
                 }
             }
