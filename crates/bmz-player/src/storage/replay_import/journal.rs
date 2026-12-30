@@ -2,9 +2,10 @@
 //! Only collect names recorded by a finished importer, never arbitrary files
 //! discovered by walking the user's replay directory.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Seek, Write};
+use std::path::Path;
 
 use anyhow::{Result, ensure};
 
@@ -22,10 +23,7 @@ const HEADER: &str = "BMZ replay slot import 1";
 pub(super) struct Journal(Option<tempfile::NamedTempFile>);
 
 impl Journal {
-    pub(super) fn record(&mut self, paths: &ProfilePaths, path: &str) -> Result<()> {
-        if !valid_path(path) {
-            return Ok(());
-        }
+    fn log(&mut self, paths: &ProfilePaths) -> io::Result<&mut File> {
         if self.0.is_none() {
             let mut file = tempfile::Builder::new()
                 .prefix(PREFIX)
@@ -34,27 +32,93 @@ impl Journal {
                 .tempfile_in(&paths.root_dir)?;
             file.as_file().try_lock()?;
             writeln!(file, "{HEADER}")?;
+            // A failed database write or TempPath cleanup can return early.
+            // Remove the log only after confirming that cleanup succeeded.
+            file.disable_cleanup(true);
             self.0 = Some(file);
         }
-        writeln!(self.0.as_mut().unwrap(), "{path}")?;
+        Ok(self.0.as_mut().unwrap().as_file_mut())
+    }
+
+    pub(super) fn reserve(&mut self, paths: &ProfilePaths, candidate: &Path) -> io::Result<File> {
+        let name = candidate.file_name().and_then(|n| n.to_str()).ok_or(ErrorKind::InvalidInput)?;
+        let relative = format!("replay/{name}");
+        if !valid_path(&relative) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        match fs::symlink_metadata(candidate) {
+            Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            Err(_) => {}
+        }
+        // A hard stop can occur even before the first byte of the replay.
+        // Publish the name first, retract it if someone else won creation.
+        let log = self.log(paths)?;
+        let start = log.stream_position()?;
+        writeln!(log, "{relative}")?;
+        match File::create_new(candidate) {
+            Ok(file) => Ok(file),
+            Err(error) => {
+                log.set_len(start)?;
+                log.seek(io::SeekFrom::Start(start))?;
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) fn record(&mut self, paths: &ProfilePaths, path: &str) -> Result<()> {
+        if valid_path(path) {
+            writeln!(self.log(paths)?, "{path}")?;
+        } else if legacy_slot(path) {
+            // A fixed name can be reused by an older player. An unverified
+            // original is never a candidate for deferred deletion.
+            match legacy_hash(&paths.root_dir.join(path)) {
+                Ok(Some(hash)) => writeln!(self.log(paths)?, "{path}\t{hash}")?,
+                Ok(None) => {}
+                Err(error) => tracing::warn!(%error, path, "kept unverifiable legacy replay"),
+            }
+        }
         Ok(())
     }
 
-    pub(super) fn defer(mut self) {
-        if let Some(file) = &mut self.0 {
-            file.disable_cleanup(true);
+    pub(super) fn finish(&mut self, db: &ScoreDatabase, paths: &ProfilePaths) {
+        if let Some(mut file) = self.0.take() {
+            match collect(db, paths, file.as_file_mut()) {
+                Ok(()) => file.disable_cleanup(false),
+                Err(error) => tracing::debug!(%error, "replay cleanup deferred"),
+            }
         }
     }
 }
 
-// Reconstruct the exact single-component name. Neither an arbitrary path
-// in a journal nor a legacy fixed name is ever authority for deletion.
+fn legacy_hash(path: &Path) -> Result<Option<String>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(Some(bmz_updater::manifest::hash_file(path)?)),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn legacy_slot(path: &str) -> bool {
+    let Some(name) = path.strip_prefix("replay/") else { return false };
+    if let Some(stem) = name.strip_suffix(".toml") {
+        return slot_name(&format!("{stem}.bmzreplay"));
+    }
+    slot_name(name)
+}
+
+// Reconstruct the exact single-component name, never join arbitrary log entries.
 fn valid_path(path: &str) -> bool {
     let Some((id, file)) = path.strip_prefix("replay/slot-import-").and_then(|s| s.split_once('-'))
     else {
         return false;
     };
-    if !valid_id(id) || !file.is_ascii() {
+    valid_id(id) && slot_name(file)
+}
+
+fn slot_name(file: &str) -> bool {
+    if !file.is_ascii() {
         return false;
     }
     let Some((hash, rest)) = file.split_once('-') else { return false };
@@ -95,29 +159,49 @@ pub(super) fn recover(db: &ScoreDatabase, paths: &ProfilePaths) -> Result<()> {
     Ok(())
 }
 
-fn recover_one(db: &ScoreDatabase, paths: &ProfilePaths, path: &std::path::Path) -> Result<()> {
-    let file = File::options().read(true).write(true).open(path)?;
+fn recover_one(db: &ScoreDatabase, paths: &ProfilePaths, path: &Path) -> Result<()> {
+    let mut file = File::options().read(true).write(true).open(path)?;
     match file.try_lock() {
         Ok(()) => {}
         Err(fs::TryLockError::WouldBlock) => return Ok(()),
         Err(error) => return Err(error.into()),
     }
-    let mut lines = BufReader::new(&file).lines();
+    collect(db, paths, &mut file)?;
+    fs::remove_file(path)?;
+    Ok(())
+}
+
+fn collect(db: &ScoreDatabase, paths: &ProfilePaths, file: &mut File) -> Result<()> {
+    file.rewind()?;
+    let mut lines = BufReader::new(file).lines();
     ensure!(lines.next().transpose()?.as_deref() == Some(HEADER), "invalid import journal");
     let mut candidates = HashSet::new();
+    let mut legacy = HashMap::new();
     for line in lines {
         let line = line?;
         if valid_path(&line) {
             candidates.insert(line);
+        } else if let Some((name, hash)) = line.split_once('\t')
+            && legacy_slot(name)
+            && hex_to_hash::<32>(hash).is_ok()
+        {
+            legacy.insert(name.to_owned(), hash.to_owned());
+            candidates.insert(name.to_owned());
         }
     }
+    let mut result = Ok(());
     for relative in db.unreferenced_replay_paths(candidates)? {
-        match fs::remove_file(paths.root_dir.join(relative)) {
+        let path = paths.root_dir.join(&relative);
+        if let Some(hash) = legacy.get(&relative)
+            && legacy_hash(&path)?.as_ref() != Some(hash)
+        {
+            continue;
+        }
+        match fs::remove_file(path) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+            Err(error) => result = Err(error.into()),
         }
     }
-    fs::remove_file(path)?;
-    Ok(())
+    result
 }
