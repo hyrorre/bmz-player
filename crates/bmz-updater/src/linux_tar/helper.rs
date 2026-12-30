@@ -240,12 +240,6 @@ pub fn apply_command(path: &Path) -> i32 {
                         applied.from, applied.to, applied.kept
                     ),
                 );
-                if let Some(warning) = &applied.warning {
-                    write_log(job, &format!("Cleanup after the update failed: {warning}\n"));
-                }
-            }
-            if let Some(warning) = applied.warning {
-                locks::write_notice(root, &notice(NoticeKind::Cleanup, warning));
             }
             reporter.send(Report::Outcome(Outcome::Updated));
             (applied.to, applied.job)
@@ -389,7 +383,7 @@ pub fn recover_command(root: &Path) -> i32 {
     }
 }
 
-fn write_log(directory: &Path, text: &str) {
+pub(super) fn write_log(directory: &Path, text: &str) {
     let _ = fs::OpenOptions::new()
         .create(true)
         .append(true)

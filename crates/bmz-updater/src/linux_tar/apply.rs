@@ -280,6 +280,12 @@ impl InstalledEntry {
             File::options().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW).open(path)?;
         Ok(Self { metadata: file.metadata()?, pin: Some(file), remaining: None })
     }
+
+    fn matches(&self, now: &fs::Metadata) -> bool {
+        self.metadata.file_type() == now.file_type()
+            && self.metadata.dev() == now.dev()
+            && self.metadata.ino() == now.ino()
+    }
 }
 
 impl Plan {
@@ -294,13 +300,11 @@ fn check_installed_entry(
     installed: &BTreeMap<String, InstalledEntry>,
 ) -> Result<()> {
     let path = root.join(name);
-    let before = &installed.get(name).context("entry missing from the update plan")?.metadata;
+    let before = installed.get(name).context("entry missing from the update plan")?;
     let now = fs::symlink_metadata(&path)
         .with_context(|| format!("cannot inspect {} again", path.display()))?;
     ensure!(
-        before.file_type() == now.file_type()
-            && before.dev() == now.dev()
-            && before.ino() == now.ino(),
+        before.matches(&now),
         "{} was replaced during the update; check the folder and retry",
         path.display()
     );
@@ -773,11 +777,18 @@ fn finalize(
         }
     }
     let _ = checkpoint(0);
+    // Both the normal helper and --recover finish here. Publish the warning
+    // while active.json still makes an interrupted cleanup retryable.
+    let mut reported = 0;
     if exists(&backup) && !recorded {
         // Until something in the job records it, the journal in updater/ keeps every job from
         // being pruned, and the next start finishes this cleanup again.
         problems.push("the update journal stays until the result can be recorded".into());
     } else {
+        if !problems.is_empty() {
+            report_cleanup(root, work, journal, &problems);
+            reported = problems.len();
+        }
         let removed = remove_if_exists(&active_path(root));
         note(&mut problems, "remove the update journal", removed);
     }
@@ -787,6 +798,9 @@ fn finalize(
     } else if let Err(error) = fs::remove_dir_all(work) {
         problems.push(format!("remove the work directory: {error}"));
     }
+    if problems.len() != reported {
+        report_cleanup(root, work, journal, &problems);
+    }
     Applied {
         from: journal.from.clone(),
         to: journal.to.clone(),
@@ -794,6 +808,28 @@ fn finalize(
         job: exists(work).then(|| work.to_path_buf()),
         warning: (!problems.is_empty()).then(|| problems.join("; ")),
     }
+}
+
+fn report_cleanup(root: &Path, work: &Path, journal: &Journal, problems: &[String]) {
+    let mut notice = super::Notice {
+        kind: super::NoticeKind::Cleanup,
+        from: journal.from.clone(),
+        to: journal.to.clone(),
+        message: problems.join("; "),
+    };
+    super::helper::write_log(
+        work,
+        &format!("Cleanup after the update failed: {}\n", notice.message),
+    );
+    if !notice.fits() {
+        notice.message = format!(
+            "{} cleanup errors. See {}/{}/result.json or update.log in the same folder.",
+            problems.len(),
+            crate::WORK_DIR,
+            journal.directory
+        );
+    }
+    super::locks::write_notice(root, &notice);
 }
 
 fn read_journal(root: &Path) -> Result<Journal> {
@@ -868,8 +904,42 @@ fn restore_carried_entry(staged: &Path, live: &Path) -> Result<()> {
 }
 
 fn move_user_entry(staged: &Path, live: &Path) -> io::Result<()> {
-    fs::create_dir_all(live.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-    rename_no_replace(staged, live)
+    let parent = live.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut missing = Vec::new();
+    for dir in parent.ancestors() {
+        match fs::symlink_metadata(dir) {
+            Ok(meta) if meta.is_dir() => break,
+            Ok(_) => return Err(io::ErrorKind::NotADirectory.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(dir),
+            Err(error) => return Err(error),
+        }
+    }
+    let mut created = Vec::new();
+    let result = (|| {
+        for dir in missing.into_iter().rev() {
+            match fs::create_dir(dir) {
+                Ok(()) => created.push((dir, InstalledEntry::open(dir)?)),
+                Err(error)
+                    if error.kind() == io::ErrorKind::AlreadyExists
+                        && fs::symlink_metadata(dir)?.is_dir() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        rename_no_replace(staged, live)
+    })();
+    if result.is_err() {
+        // An empty package directory left in the old release looks like a
+        // user addition and blocks the next update. Never prune existing,
+        // replaced, or newly populated folders.
+        for (dir, original) in created.into_iter().rev() {
+            if !fs::symlink_metadata(dir).is_ok_and(|now| original.matches(&now))
+                || fs::remove_dir(dir).is_err()
+            {
+                break;
+            }
+        }
+    }
+    result
 }
 
 fn sync_user_entry_move(staged: &Path, live: &Path) -> Result<()> {

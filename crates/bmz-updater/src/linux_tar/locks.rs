@@ -15,6 +15,7 @@ use std::{fs::File, path::Path};
 
 const NOTICE: &str = "updater/notice.json";
 const FALLBACK: &str = "updater/notice-fallback.json";
+const MAX_NOTICE_BYTES: usize = 64 * 1024;
 
 pub(super) struct Locks {
     pub update: File,
@@ -134,6 +135,13 @@ pub struct Notice {
     pub message: String,
 }
 
+impl Notice {
+    pub(super) fn fits(&self) -> bool {
+        // Include JSON escaping and the version fields, as in atomic_json.
+        serde_json::to_vec(self).is_ok_and(|bytes| bytes.len() <= MAX_NOTICE_BYTES)
+    }
+}
+
 pub(super) fn write_notice(root: &Path, notice: &Notice) {
     use std::io::Write;
 
@@ -172,6 +180,6 @@ pub fn take_notice(root: &Path) -> Option<Notice> {
             // Another instance already took this notice.
             return None;
         }
-        (bytes.len() <= 64 * 1024).then(|| serde_json::from_slice(&bytes).ok()).flatten()
+        (bytes.len() <= MAX_NOTICE_BYTES).then(|| serde_json::from_slice(&bytes).ok()).flatten()
     })
 }

@@ -405,6 +405,39 @@ fn rollback_saves_a_recreated_top_level_file_retired_by_the_new_release() {
 }
 
 #[test]
+fn failed_restoration_does_not_leave_empty_package_parents_blocking_retry() {
+    for parent in ["share", "resources/skins/modern/preset"] {
+        let mut fixture = fixture();
+        let root = &fixture.root;
+        let mut files = NEW.to_vec();
+        files.push(("resources/skins/modern/preset/default.json", Item::File(b"bundled")));
+        fixture.archive = tarball(&fixture._temp.path().join("with-preset"), "1.1.0", &files);
+        let work = interrupt_during_check(&fixture);
+        let extra = Path::new(parent).join("mine");
+        let skin = root.join(&extra);
+        fs::create_dir(&skin).unwrap();
+        fs::write(skin.join("skin.json"), b"saved").unwrap();
+        fs::set_permissions(&skin, fs::Permissions::from_mode(0o555)).unwrap();
+        let privileged = writable(&skin);
+        assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+        if privileged {
+            fs::set_permissions(&skin, fs::Permissions::from_mode(0o755)).unwrap();
+            continue;
+        }
+        let rescued =
+            recovery_dir(&work.path).join("remaining").join(package_dir_name("1.1.0")).join(&extra);
+        fs::set_permissions(&rescued, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(read(&rescued, "skin.json"), b"saved");
+        assert!(!root.join(parent).exists(), "left an empty {parent}");
+        assert!(root.join("resources/skins").is_dir());
+        let retry = prepared(&fixture);
+        apply(root, &retry.path, ok_check, |_| Ok(())).unwrap();
+        assert_eq!(BuildManifest::read(root).unwrap().version, "1.1.0");
+        assert_eq!(read(&rescued, "skin.json"), b"saved");
+    }
+}
+
+#[test]
 fn rollback_keeps_read_only_additions_with_their_original_permissions() {
     let fixture = fixture();
     let root = &fixture.root;
@@ -1381,6 +1414,67 @@ fn a_staged_tree_changed_after_the_download_is_not_applied() {
         assert_eq!(snapshot(&fixture.root), before, "{name}");
         assert!(!pending_update(&fixture.root).unwrap(), "{name}");
     }
+}
+
+#[test]
+fn interrupted_cleanup_reports_its_warning_on_the_next_graphical_start() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = prepared(&fixture);
+    let stopped = std::panic::catch_unwind(|| {
+        apply(root, &work.path, ok_check, |_| {
+            if apply::pending_complete(root)? == Some(true) {
+                fs::remove_file(work.path.join("backup").join(MANIFEST))?;
+                panic!("stopped after commit");
+            }
+            Ok(())
+        })
+    });
+    assert!(stopped.is_err());
+    assert!(matches!(recover(root).unwrap(), Some(Recovered::Completed { warning: Some(_) })));
+    assert!(!pending_update(root).unwrap());
+    drop(startup_deferred(root, "1.1.0", false).unwrap());
+    let notice = take_notice(root).expect("missing cleanup notice");
+    assert_eq!(notice.kind, NoticeKind::Cleanup);
+    assert!(notice.message.contains("old build manifest"));
+    assert_eq!(take_notice(root), None);
+}
+
+#[test]
+fn a_large_cleanup_warning_fits_the_notice_and_preserves_every_error() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let names: Vec<_> =
+        (0..800).map(|i| format!("resources/skins/default/image-{i:04}.png")).collect();
+    let files: Vec<_> = OLD
+        .iter()
+        .copied()
+        .chain(names.iter().map(|name| (name.as_str(), Item::File(b"old"))))
+        .collect();
+    fs::remove_file(root.join("lib/libfoo.so")).unwrap();
+    write_package(root, "1.0.0", &files);
+    let dir = root.join("resources/skins/default");
+    let work = prepared(&fixture);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    if writable(&dir) {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    fs::create_dir(root.join("updater/notice.new")).unwrap();
+    let applied = apply(root, &work.path, ok_check, |_| Ok(())).unwrap();
+    let saved = work.path.join("backup/resources/skins/default");
+    fs::set_permissions(saved, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(applied.warning.unwrap().len() > 64 * 1024);
+    let details: serde_json::Value =
+        serde_json::from_slice(&read(&work.path, "result.json")).unwrap();
+    let count = details["cleanup_errors"].as_array().unwrap().len();
+    assert!(count >= names.len());
+    let notice = take_notice(root).expect("missing or oversized cleanup notice");
+    assert_eq!(notice.kind, NoticeKind::Cleanup);
+    assert!(notice.message.contains(&count.to_string()), "{}", notice.message);
+    assert!(notice.message.contains("result.json"));
+    assert!(notice.message.contains(work.path.file_name().unwrap().to_str().unwrap()));
+    assert_eq!(take_notice(root), None);
 }
 
 #[test]
