@@ -62,7 +62,11 @@ pub(super) fn sqlite_database(
     // resuming a move cannot publish them or roll them back into AppData.
     // A previous attempt may already have produced a full-sized destination.
     // The original is still in AppData until all databases have succeeded.
-    super::remove_file_if_exists(dst)?;
+    // A crash during path rebasing can leave a hot journal or WAL next
+    // to the previous snapshot. It belongs to that database alone.
+    for file in sqlite_sources(dst)? {
+        super::remove_file_if_exists(&file)?;
+    }
     let tmp = tempfile::Builder::new().prefix(SCRATCH).rand_bytes(0).tempdir_in(staging)?;
     let local = |path: &Path| -> Result<PathBuf> {
         Ok(tmp.path().join(path.file_name().context("missing SQLite file name")?))
@@ -107,6 +111,7 @@ pub(super) fn sqlite_database(
     })?;
     drop(conn);
     verify_sqlite_integrity(&output)?;
+    ensure!(sqlite_sources(dst)?.len() == 1, "SQLite companion appeared at {}", dst.display());
     std::fs::rename(&output, dst)?;
     tmp.close()?;
     Ok(hashes)

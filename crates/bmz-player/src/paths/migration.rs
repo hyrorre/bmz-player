@@ -2886,6 +2886,73 @@ roots = ["{external_norm}/ext-skin"]
     }
 
     #[test]
+    fn resumed_snapshots_never_apply_a_previous_rebase_journal_to_the_new_copy() {
+        for relative in ["library.db", "profiles/default/collection.db"] {
+            let (_temp, root) = temporary_path_root("snapshot-stale-journal");
+            let appdata = root.join("appdata");
+            let layout = Layout::new(&root.join("installed"));
+            let src = appdata.join(relative);
+            let dst = layout.staging_data.join(relative);
+            std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(&layout.staging_data).unwrap();
+            let mut state = MigrationState::new(&appdata, None, None);
+            Connection::open(&src)
+                .unwrap()
+                .execute_batch(
+                    "CREATE TABLE items(v INTEGER, padding BLOB);
+                 WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<300)
+                 INSERT INTO items SELECT 2, zeroblob(512) FROM n;",
+                )
+                .unwrap();
+            prepare_snapshots(&layout, &mut state, &mut ()).unwrap();
+            // Simulate a crash during the transaction that rebases paths.
+            let writer = Connection::open(&dst).unwrap();
+            writer
+                .execute_batch(
+                    "PRAGMA journal_mode=DELETE; PRAGMA cache_size=1;
+                 BEGIN IMMEDIATE; UPDATE items SET v=3;",
+                )
+                .unwrap();
+            let sidecar = sqlite_companion_path(&dst, "-journal");
+            let dirty = std::fs::read(&dst).unwrap();
+            let journal = std::fs::read(&sidecar).unwrap();
+            assert!(journal.len() > 512);
+            drop(writer);
+            std::fs::write(&dst, dirty).unwrap();
+            std::fs::write(&sidecar, journal).unwrap();
+            // The original changes before the next launch. A hot journal from
+            // the old copy must not roll back these freshly captured pages.
+            Connection::open(&src).unwrap().execute("UPDATE items SET v=4", []).unwrap();
+            prepare_snapshots(&layout, &mut state, &mut ()).unwrap();
+            let count: i64 = Connection::open(&dst)
+                .unwrap()
+                .query_row("SELECT count(*) FROM items WHERE v=4", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(count, 300, "{relative}");
+            assert!(!sidecar.exists());
+        }
+    }
+
+    #[test]
+    fn stale_wal_and_index_are_discarded_before_creating_a_new_snapshot() {
+        let (_temp, root) = temporary_path_root("snapshot-stale-wal");
+        let appdata = root.join("appdata");
+        let src = appdata.join("library.db");
+        let dst = root.join("library.db");
+        create_wal_sqlite_db(&src, "items", &[("a", "latest")]);
+        for suffix in ["-wal", "-shm"] {
+            std::fs::write(sqlite_companion_path(&dst, suffix), b"previous attempt").unwrap();
+        }
+        snapshot::sqlite_database(&appdata, &src, &dst, &root, || {
+            for suffix in ["-wal", "-shm"] {
+                assert!(!sqlite_companion_path(&dst, suffix).exists(), "{suffix}");
+            }
+        })
+        .unwrap();
+        assert_eq!(item_value(&dst), "latest");
+    }
+
+    #[test]
     fn sqlite_snapshot_recovers_a_restored_hot_journal_only_on_the_copy() {
         let (_temp, root) = temporary_path_root("snapshot-hot-journal");
         let appdata = root.join("appdata");
