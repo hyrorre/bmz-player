@@ -38,6 +38,33 @@ Features
 - [oraja_helper integration](docs/oraja-helper.md) via Windows named pipe
 - [ローカル連携 API](docs/local-chart-api.md)（譜面照会・演奏通知・登録済みの単曲の選択と開始制御）
 
+<details>
+<summary><a name="local-api-performance"></a>ローカル連携 API の演奏性能（2026-12-31 計測）</summary>
+
+選曲・開始制御の追加前後を Linux の Release ビルドで比較しました。
+Vulkan のソフトウェア描画（llvmpipe）と仮想音声出力を使い、無音の譜面で BGA を無効にしました。
+下表は API を無効にした通常起動での中央値です。
+
+| 条件 | 追加前（`7b7b33861`） | 追加後（`63c9fe202`） |
+| --- | ---: | ---: |
+| 標準スキン、480 × 270、120 FPS 制限 | 120.0 FPS | 120.0 FPS |
+| 同条件での入力キューの待ち時間 p99 | 0.180 ms | 0.172 ms |
+| 標準スキン、480 × 270、FPS 制限なし | 361.0 FPS | 363.9 FPS |
+| Rmz、1280 × 720、FPS 制限なし | 63.7 FPS | 63.6 FPS |
+
+全 66 回のうち、模擬入力を送った 50 回では計 61,600 件の入力に取りこぼしはありませんでした。
+残りの 16 回は高密度譜面の自動演奏です。
+
+演奏中に毎秒 16 回 `lookup` を送る条件でも、再描画間隔の p99 を比較しました。数値は各回の差の中央値です。
+
+- 外部ツールから開始した演奏に照会を加えると、6 回とも間隔が延びました（+0.221 ms）。
+- 両版をコマンドラインから起動して同じ頻度で照会し、追加後のみ開始制御を有効にすると、6 回中 4 回で間隔が延びました（+0.197 ms）。
+
+実機での表示や発音の遅延、複数端末での同期精度は未計測です。
+選曲・読み込み時間や開始通知の遅れは[計測条件と結果](notes/2026/2026-12-29-local-start-control.md#2026-12-31-の性能再計測)にまとめています。
+
+</details>
+
 > [!CAUTION]
 > Don't use this application to play non-permitted copyrighted contents.
 
