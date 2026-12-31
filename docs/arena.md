@@ -391,10 +391,12 @@ Close Code はログ用で、本体はどれも切断として扱います: 4000
 | `app/arena_flow/battle.rs` | 対戦の状態と判断（決定と戻るの読み替え、操作制限の条件、READY の時刻、判定の送信単位）。画面に依りません |
 | `app/arena_flow/select.rs` | 選曲画面との接続（提案と準備OK、操作制限、提案された譜面へのカーソル移動） |
 | `app/arena_flow/play.rs` | 開始手順と演奏との接続（`PrepareStart` から `PlayStart`、READY の門、判定と結果の送信） |
-| `app/start_control/timing.rs` | [ローカル連携 API](local-chart-api.md#待機開始許可取り消し) と共通の READY の実時間と開始予定時刻の計算 |
 | `app/arena_flow/convert.rs` | 本体の値から通信の型への変換 |
 | `screens/play_session/preload/arena_options.rs` | 提案と承諾で送るオプションの予定値と、`PlayStart` に載せる適用値 |
 | `ui/arena_panel.rs` | 「アリーナ」ページ。表示して、要求された操作を返すだけです |
+
+READY に必要な実時間と開始予定時刻は、[ローカル連携 API](local-chart-api.md#待機開始許可取り消し) と
+共通の `app/start_control/timing.rs` で計算します。
 
 - **入室**　選曲画面でだけ、部屋の作成（定員2人、選曲する人と曲数を指定）と部屋IDでの参加ができます。左上の行の人数は、作った部屋では `人数/定員`、部屋IDで参加した部屋では人数だけを出します（定員は本体に伝わりません）。入室の応答が届いたときに選曲画面でなければ、席を返して取り消します。
 - **状態の通知**　`Status` は値が変わったときだけ、250ミリ秒以上の間隔を空けて送ります。いまの設定（FREQ、アシスト、キーモード変換の `PlayExtras`）も載せます。値は通常プレイの開始に使うものと同じで、譜面には依りません。`can_start` は選曲画面で待っている間だけ `true` です（ロード中などは `Busy`、選曲画面でなければ `NotInSelect`）。
