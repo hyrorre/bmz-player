@@ -326,7 +326,10 @@ fn load_with_cache(
     } else {
         request.mode
     };
-    let jump = matches!(request.action, SelectListAction::EnterDifficulty { .. });
+    let jump = matches!(
+        request.action,
+        SelectListAction::EnterDifficulty { .. } | SelectListAction::ShowChart { .. }
+    );
     let virtual_folders = VirtualFolderCatalog::load(&request.profile_paths.root_dir)
         .map_err(|error| format!("{error:#}"));
     let mut collections = SelectCollectionCache::default();

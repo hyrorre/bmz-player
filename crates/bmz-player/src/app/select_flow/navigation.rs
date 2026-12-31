@@ -685,6 +685,7 @@ impl WinitApp {
 
     pub(super) fn enter_or_play_selected(&mut self) {
         match self.select.select_items.get(self.select.selected_index).cloned() {
+            _ if self.arena_select_locked() => {}
             Some(SelectItem::Folder { path, .. }) => {
                 self.enter_select_folder(path);
             }
@@ -692,7 +693,9 @@ impl WinitApp {
                 if self.select.course_builder.is_some() {
                     self.add_chart_to_select_course(&row);
                 } else if row.in_library() && self.arena_blocks_ordinary_play() {
-                    self.show_arena_battle_unavailable();
+                    if let Some(chart) = row.chart.as_ref() {
+                        self.arena_decide_chart(chart);
+                    }
                 } else if row.in_library() {
                     let policy = self.chart_play_source_policy_for_select(Some(&row));
                     self.start_chart_with_policy(

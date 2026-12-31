@@ -134,7 +134,7 @@ The rule sets the timing windows, gauges, and score calculation together. Scores
 | beatoraja | The same rules as beatoraja (the default) |
 | LR2oraja | Rules close to LR2. Behaves the same as LR2oraja Endless Dream |
 | DX | The same rules as DX MODE in LR2oraja Endless Dream |
-| LR2 | Judging close to LR2 itself (matched to OpenLR2). Scores and replays are saved only on this computer and are not sent to any IR |
+| LR2 | Judging close to LR2 itself (matched to OpenLR2). Scores and replays are saved on this computer. Scores go to BMS-IR only, and only while it accepts them: single-song plays that meet its conditions. No other IR gets them |
 
 Under **F1 → Play → Scoring rules**, you can select several rules, including LR2. After playing a single song manually or watching its replay, press **F7** on the results screen to switch rules.
 All rules use the chart loaded for the primary rule. Comparison scores are never saved.
@@ -166,6 +166,9 @@ You can choose a rank goal such as AAA, a top IR score, a rival's score, and mor
 | AUTOPLAY | Plays automatically. Scores are not saved |
 | AUTOPLAY BATTLE | Plays automatically on the battle screen. Scores are not saved |
 | [G-BATTLE](09-features.md#g-battle) | Play against a saved replay or an IR score |
+
+If you start a play with AUTOPLAY or AUTOPLAY BATTLE selected, the mode returns to NORMAL when you come back to song select. PRACTICE and G-BATTLE stay selected.
+If your skin has AUTO or PRACTICE buttons on song select, they apply to that one start only and do not change this setting.
 
 ## When scores are not saved
 

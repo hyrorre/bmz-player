@@ -1,3 +1,4 @@
+use super::arena_flow::battle::real_duration_us;
 use super::*;
 use crate::audio::RunningPlaySession;
 use crate::screens::play_finish::{FinishResultMode, FinishSessionResultOnceRequest};
@@ -131,6 +132,12 @@ impl WinitApp {
 
         let advance_outcome =
             consume_running_play_snapshot(&mut active_play.running, play_elapsed_time);
+        if let Ok(frame) = &advance_outcome {
+            self.arena_observe_play(&frame.render_snapshot);
+        }
+        let Some(active_play) = &mut self.play.active_play else {
+            return;
+        };
         match advance_outcome {
             Ok(frame)
                 if !matches!(
@@ -292,6 +299,7 @@ impl WinitApp {
                 self.play.active_play = None;
                 self.clear_play_meta_image_state();
                 self.play.last_play_snapshot = None;
+                self.reset_autoplay_session_mode_on_select();
             }
         }
         self.sync_profile_visual_offset_from_active_play();
@@ -415,15 +423,25 @@ impl WinitApp {
         let now = Instant::now();
         if shows_ready_presentation && self.play.play_ready_sound_started_at.is_none() {
             self.sync_play_control_holds_from_pressed_controls();
-            if play_ready_blocked_by_control_holds(self.play.play_e1_held, self.play.play_e2_held) {
+            // An arena play that told the room it is at READY starts when the room says: the
+            // lane cover can still be moved, but it no longer holds READY back.
+            let holds_wait = !self.arena_start_ready_sent();
+            if holds_wait
+                && play_ready_blocked_by_control_holds(
+                    self.play.play_e1_held,
+                    self.play.play_e2_held,
+                )
+            {
                 self.play.play_ready_last_control_hold_at = Some(now);
                 self.update_pending_play_snapshot_timers();
                 return;
             }
-            if play_ready_blocked_by_recent_control_hold(
-                self.play.play_ready_last_control_hold_at,
-                now,
-            ) {
+            if holds_wait
+                && play_ready_blocked_by_recent_control_hold(
+                    self.play.play_ready_last_control_hold_at,
+                    now,
+                )
+            {
                 self.update_pending_play_snapshot_timers();
                 return;
             }
@@ -454,22 +472,60 @@ impl WinitApp {
                     return;
                 }
             }
+            let skin_us = -self.play_skin_playstart_offset().0;
+            let ready_cycle_us = |app: &Self| {
+                if shows_ready_presentation {
+                    app.play.presentation.playback.images.ready_us()
+                } else {
+                    0
+                }
+            };
+            // An arena play begins READY only when the room releases it. Nothing of READY is
+            // drawn before: the first draw starts the clock of an animated STAGEFILE.
+            // In a room READY is measured in real time, so that both sides reach the chart's
+            // time 0 together: without an animation the countdown runs at the play's rate.
+            let rate = self
+                .play
+                .active_play
+                .as_ref()
+                .map_or(100, |active| active.running.playback_rate_percent);
+            let cycle_us = ready_cycle_us(self);
+            let ready_length = if cycle_us > 0 {
+                crate::play_presentation::ready_wait_us(skin_us, cycle_us)
+            } else {
+                real_duration_us(skin_us, rate)
+            };
+            if !self.arena_ready_may_begin(Duration::from_micros(ready_length.max(0) as u64)) {
+                self.update_pending_play_snapshot_timers();
+                return;
+            }
             self.draw_play_presentation(true);
             let now = Instant::now();
-            let cycle_us = if shows_ready_presentation {
-                self.play.presentation.playback.images.ready_us()
-            } else {
-                0
-            };
-            let skin_us = -self.play_skin_playstart_offset().0;
-            let wait_us = crate::play_presentation::ready_wait_us(skin_us, cycle_us);
+            let cycle_us = ready_cycle_us(self);
+            let mut wait_us = crate::play_presentation::ready_wait_us(skin_us, cycle_us);
+            // The real time the countdown takes within READY.
+            let mut countdown_us = skin_us;
+            if let Some(deadline) = self.arena_chart_zero_deadline() {
+                if cycle_us <= 0 {
+                    countdown_us = real_duration_us(skin_us, rate);
+                    wait_us = countdown_us;
+                }
+                // READY ends at the deadline, however long it would be and however late this is.
+                let left_us = i64::try_from(deadline.saturating_duration_since(now).as_micros())
+                    .unwrap_or(i64::MAX);
+                self.play.presentation.ready_cut_short = left_us < wait_us;
+                wait_us = wait_us.min(left_us);
+                countdown_us = countdown_us.min(wait_us);
+                self.play.presentation.chart_zero_deadline = Some(deadline);
+            }
             // An explicit Viewer position starts immediately at that position;
             // unlike normal/Practice playback it has no built-in READY countdown.
             let direct_viewer_start =
                 self.viewer_mode && self.play.practice_chart_zero_time.is_some();
             self.play.presentation.extra_ready_hold_us =
-                if cycle_us > 0 && direct_viewer_start { wait_us } else { wait_us - skin_us };
+                if cycle_us > 0 && direct_viewer_start { wait_us } else { wait_us - countdown_us };
             self.play.play_ready_sound_started_at = Some(now);
+            self.prepare_playback_events();
             if cycle_us > 0
                 // Practice already compensates its start position for its fixed rate.
                 && self.play.practice_session.is_none()
@@ -491,11 +547,22 @@ impl WinitApp {
         }) {
             return;
         }
-        let chart_zero_time = self
+        let mut chart_zero_time = self
             .play
             .practice_chart_zero_time
             .take()
             .unwrap_or_else(|| self.play_skin_playstart_offset());
+        // The chart time left until the deadline, at the rate the clock runs at now.
+        if let Some(deadline) = self.play.presentation.chart_zero_deadline
+            && let Some(active) = &self.play.active_play
+        {
+            let left_us =
+                i64::try_from(deadline.saturating_duration_since(Instant::now()).as_micros())
+                    .unwrap_or(i64::MAX);
+            let lead_us =
+                left_us.saturating_mul(i64::from(active.running.playback_rate_percent)) / 100;
+            chart_zero_time = TimeUs(chart_zero_time.0.max(-lead_us));
+        }
         let play_elapsed_time = self.play_elapsed_time();
         let Some(active_play) = &mut self.play.active_play else {
             return;
@@ -559,6 +626,8 @@ impl WinitApp {
             tracing::error!(%error, "failed to start gameplay runtime");
             self.abort_pending_play_start();
             self.show_play_load_error(&format!("{error:#}"));
+        } else {
+            self.arena_play_started();
         }
     }
 
@@ -587,8 +656,9 @@ impl WinitApp {
             .as_ref()
             .map(|start| start.chart_id)
             .or(self.play.last_started_chart_id);
-        let applied_arrange =
-            chart_id.and_then(|chart_id| self.play_preload_applied_arrange(chart_id));
+        let applied_arrange = chart_id
+            .and_then(|chart_id| self.play_preload_applied_arrange(chart_id))
+            .map(|(arrange, _)| arrange.clone());
         if let Some(snapshot) = &mut self.play.last_play_snapshot {
             snapshot.play_elapsed_time = play_elapsed_time;
             snapshot.ready_elapsed_time = ready_elapsed_time;
@@ -641,19 +711,24 @@ impl WinitApp {
             })
     }
 
-    pub(super) fn play_preload_applied_arrange(&self, chart_id: i64) -> Option<AppliedArrange> {
+    fn play_preload_applied_arrange(&self, chart_id: i64) -> Option<(&AppliedArrange, &[u8; 32])> {
         self.play
             .preloaded_play_session
             .as_ref()
             .filter(|preloaded| preloaded.chart_id == chart_id)
-            .map(|preloaded| preloaded.preloaded.applied_arrange.clone())
+            .map(|preloaded| {
+                let play = &preloaded.preloaded;
+                (&play.applied_arrange, &play.chart.identity.file_sha256)
+            })
             .or_else(|| {
                 self.play
                     .pending_play_preload
                     .as_ref()
                     .filter(|pending| pending.chart_id == chart_id)
                     .and_then(|pending| {
-                        pending.prepared_chart.get().map(|chart| chart.applied_arrange.clone())
+                        pending.prepared_chart.get().map(|chart| {
+                            (&chart.applied_arrange, &chart.chart.identity.file_sha256)
+                        })
                     })
             })
     }
@@ -867,17 +942,21 @@ impl WinitApp {
                 tracing::warn!(%error, "failed to pause play audio during exit");
             }
             // Save the settled arrangement before the preload that holds it is discarded.
-            let settled_arrange =
-                self.play.active_play.as_ref().map(|a| &a.running.applied_arrange);
-            let saved_arrange = retry_arrange_source(
-                settled_arrange,
-                self.play
-                    .last_started_chart_id
-                    .or_else(|| self.play.pending_play_start.as_ref().map(|s| s.chart_id))
-                    .and_then(|chart_id| self.play_preload_applied_arrange(chart_id))
-                    .as_ref(),
-            )
-            .cloned();
+            let saved_arrange = self
+                .play
+                .active_play
+                .as_ref()
+                .map(|active| {
+                    let play = &active.running;
+                    (&play.applied_arrange, &play.session.chart.identity.file_sha256)
+                })
+                .or_else(|| {
+                    self.play
+                        .last_started_chart_id
+                        .or_else(|| self.play.pending_play_start.as_ref().map(|s| s.chart_id))
+                        .and_then(|chart_id| self.play_preload_applied_arrange(chart_id))
+                })
+                .map(|(arrange, sha)| (arrange.clone(), *sha));
             let replay_playback = self.replay_playback_in_progress();
             self.invalidate_play_preload();
             self.play.pre_start_rearrange_requested = false;

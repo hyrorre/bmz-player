@@ -820,6 +820,8 @@ Workerの更新前にD1のmigration `0018_score_cleanup_consistency.sql`と`0019
 - プロフィールでは、切り替わりの選択肢を閲覧中のタイムゾーンの00:00〜23:30で表示し、その日のUTCとの差でJST基準の分に換算して保存します。保存値はタイムゾーン名を持たないため、夏時間のある地域では季節によって現地の切り替わりが1時間ずれます。切り替わりが閲覧者の現地日付で別の日になる場合は、成果日から何日前・何日後かを時刻に添えます。
 - 日次成果の日付は区間の名前として表示し、閲覧者のタイムゾーンでは変換しません。切り替わり時刻は、その日の区間の開始を閲覧者のタイムゾーンで、タイムゾーンの略称付きで表示します。
 - 難易度表は、運用側のallowlistを6時間ごとにD1へ世代単位で同期します。公開IDは [難易度表の定義](../bmz-ir-web/server/constants/difficulty_tables.ts) の `id` に `stella` や `satellite` のような短い値を指定します。公開IDを変更しても、取得元URLに紐付く既存の同期世代を利用します。日次API、譜面の一覧・詳細APIではMD5を優先し、SHA-256をfallbackとして`difficulty_labels`を返します。
+- 難易度表の一覧と譜面のラベルでは、Stella → Satellite → Supernova → Solar → [Starlight](https://stellabms.xyz/sr/table.html)（`starlight`）の順に並びます。
+  同期に成功した表はallowlistの順に表示優先度を更新します。取得に失敗した表は前回の同期世代と優先度を維持します。
 - `GET /api/v1/difficulty-tables`は、現在の同期世代に収録譜面がある難易度表の`id`、`name`、`symbol`、`levels`を返します。レベルには難易度表の定義順を使います。従来のハッシュIDを持つ表では、互換用に`legacy_id`も返します。分析の`table`と譜面一覧の`difficulty_table`には公開IDと従来のハッシュIDの両方を使えます。
 - 譜面一覧APIでは`difficulty_table`（`difficulty_labels[].table_id`）のみを指定すると、その表のバッジが付く公開譜面を全レベルから返します。`difficulty_level`（`difficulty_labels[].level`）を指定すると、そのレベルに絞り込みます。タイトル検索の`q`と組み合わせられます。
 - `GET /api/v1/analysis`は同期済みの難易度表の譜面をレベルごとに集計します。`player`を省略するとログイン中の本人、`table`を省略すると同期済みの優先順で先頭の表です。`mode=lamp`（既定値）は譜面ごとの最高クリア、`mode=score`は採点対象ノーツ数に基づく最高スコアランクです。どちらも通常のランキングと同じ`double_option=off`を対象にし、LN・RULEの区分をまたいで最高値を使います。該当する記録がない公開譜面とIR未登録譜面は、両方のモードで`NO PLAY`に集計します。非公開・ブロック済みの譜面は集計から除外します。
@@ -1202,6 +1204,8 @@ payloadと署名は次のとおりです。
   - `/score` で全ルール取得を指定できないため、対応時と機能確認前は送信後に `/ranking` を取得します。取得条件の違う送信応答の順位や `previous_rank` は使いません。
   - 選曲の単曲・コースランキングで一時的な通信障害やサーバーエラーが続いた場合は、取得失敗から10秒以上経って再選択すると再取得します。HTTP 429・503でより長い待ち時間が指定された場合は最大300秒まで待ちます。カーソルを置いたままのときや、曲フォルダの通信禁止・非対応ルールの場合は再試行しません。
   - 単曲の全体ランキングとライバルの取得中にWebの集計条件が変わった場合、全体と条件が異なるライバル情報は使いません。上と同じ待ち時間が経ってから再選択すると、全体とライバルをまとめて取得し直します。
+  - `capabilities.lr2_rule_submit` が `true` の場合だけ、[範囲内のLR2ルールのスコア](score-persistence.md#lr2ルールのスコア)を送ります。`capabilities.lr2_rule_ranking` は読むだけで、LR2のランキングはまだ照会しません。LR2ルールではランキングを照会しないため、使用中のルールがLR2の間は、送信処理とは別のタスクがログインしてcapabilityを確認します。認証エラーは認証情報が変わるまで再試行せず、それ以外の失敗は30秒から最長1時間まで間隔を倍にして再試行します（`Retry-After`が長ければそれに従います）。送信の直前に使うのもこのログインの値です。`/login`が429、または`Retry-After`付きの応答を返した場合は、接続先とアカウントごとの待機期限を事前確認、送信、ランキング取得で共有し、期限まではどれも`/login`を送りません（`Retry-After`の無い429は60秒）。期限前に送信の番が来たLR2のジョブは、同じ429を受けた場合と同じ扱いで期限まで延期します。設定画面やCLIから手動で行うログインは期限前でも送り、成功すると待機を解除します。失敗した場合は、今の期限と新しい期限の遅い方を残します。確認の前に終わったプレイは送りません。
+  - LR2ルールの記録の本体は `bmz-lr2rule` で、`BMZ (LR2)` と表示します（`bmz-lr2` はLR2orajaルールのBMZです）。自己スコアの同期では、LR2ルールの行を取り込みません。
 - プライマリIRがBMS-IRの場合、選曲の数字キー`7`または対応スキンのライバル選択から、登録済みの相手を1人選べます。選択中の相手のベストを比較とプレイ目標に使います。`NONE`では通常のランプを表示します。DXルールはライバル選択の対象外です。
 - [G-BATTLE](controls.md#g-battle)では、単曲ランキングで `score_id` があり、`record.ghost_available` が `true` の行を決定したときだけ、`POST /api/bmz-player/v1/ghost` でゴーストを取得します。カーソル移動時や登録ライバルのベスト同期時には取得しません。
   - 旧IRの記録（`score_id` が `old-ir:` で始まる行）では、対応を確認したログインのまま、選んだ行を取得したときの `chart_sha256`、`rule_mode`、`ln_policy`、`double_option` を送ります。`chart_md5`、`all_rules`、`total_notes` も元の要求に含めた場合だけ送ります。異なるルールの記録を選んだ場合や `all_rules.applied` が `false` の場合も元の指定を使います。新IRの記録では認証情報と `score_id` だけを送ります。
@@ -1221,6 +1225,7 @@ payloadと署名は次のとおりです。
   - 読み込み完了後のDecide・Play・リザルトでは、分岐と配置を反映した自分の採点数を使います。通常プレイのAUTO SCRATCHなど、アシストが実際に効いたときは省略します。起動時の `--auto-scratch on` も、譜面を読み込んでからプレイ目標を決めます。
   - 7Kから6K・8Kへの変換を適用するときは、選曲時も読み込み後も省略します。配置できないノーツがBGMに移ることがあり、問い合わせる元の7K譜面と採点数が異なるためです。
 - 送信の対象は、Beatoraja / LR2orajaのルール、実際のLN / CN / HCN、Off / Flip / Battle / Battle ASの、4 / 5 / 6 / 7 / 8 / 9 / 10 / 14 / 24 / 48Kです。BattleとBattle ASは別の区分、G-BATTLEは通常の区分を使います。4 / 6 / 8KもBMS-IRの正規のキーモードとして送ります。
+- LR2ルールのスコアの `play_options` には、`freq_semitones`（整数の半音値）、`constant_used`（採点中にCONSTANTを一度でもONにしたか）、`g_battle`、`gauge_auto_shift`（`Off` / `Continue` / `HardToGroove` / `BestClear` / `SelectToUnder`）を加えます。seedは`seed_scheme: "lr2"`とLR2のseed（10進数の文字列）で、配置にseedがなければ両方を省きます。`seed`は送りません。`freq_semitones`が0でない、または`constant_used`が`true`の送信内容は、キュー登録時と送信直前の確認で拒否します。
 - DX、full autoplay、リプレイ再生、プラクティス、実効アシスト、リプレイファイルの送受信、local backfillは対象外です。
 - クリアは`Failed` / `Easy` / `Normal` / `Hard` / `ExHard` / `FullCombo` / `Perfect` / `Max`と、`gauge`が`AssistEasy`の`LightAssistEasy`を送ります。後者はASSIST EASYゲージ（GASの最終ゲージを含む）のクリアで、実効アシストのプレイはqueueに入りません。実効Assistのランプである`AssistEasy`は送りません。ランプを`Easy`などへ置き換えて送ることもしません。
 - コース中の単曲のスコアには`course_stage=true`を付け、保存時と同じくNoPlay / FullCombo / Perfect / Maxへ丸めたランプを送ります。ゲージ枯渇や手動中断でNoPlayとなった曲も、送信するBP・CBと`UpdateScore`の比較値にはその曲の未処理ノーツを含めます。最後のコース / 段位のscoreは別のjobとして送ります。
@@ -1249,7 +1254,7 @@ bmz-player ir ranking <SHA256> --ln-policy ForceLn
 ```
 
 `ir ranking` はライブラリに登録済みの譜面なら元譜面のキー数、未登録なら7Kの主ルールを使います。
-主ルールがLR2の場合はローカル専用のため、ランキングを取得しません。
+主ルールがLR2の場合は、IRのランキングを取得しません。
 
 ## 開発環境と実装の入口
 

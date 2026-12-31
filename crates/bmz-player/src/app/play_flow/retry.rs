@@ -19,8 +19,50 @@ fn take_replay_retry(
     retry.take()
 }
 
+impl PlayMediaCache {
+    pub(super) fn retry_preload_source(
+        &mut self,
+        mode: ResultRetryMode,
+        options: &PlayStartOptions,
+        (setting, rule): (LnPolicySetting, RuleMode),
+        library_db_path: &Path,
+    ) -> PlayPreloadSource {
+        let reusable = self.prepared_chart.as_ref().is_some_and(|chart| {
+            options.retry_chart_sha256.is_none_or(|sha| sha == chart.chart.identity.file_sha256)
+                && chart.assist_options == options.assist
+                // The cached flag includes both chart restrictions and the last play's FREQ.
+                // Reimport to distinguish them when this start would allow saving.
+                && (!chart.score_save_disabled || options.score_save_disabled)
+                && chart.score_key.rule_mode == rule
+                && chart.score_key.ln_policy
+                    == crate::ln_policy::course_score_ln_policy(
+                        setting,
+                        options.ln_mode_override,
+                        chart.source_ln_profile,
+                    )
+        });
+        if retry_preload_kind(mode, reusable) == RetryPreloadKind::CachedChartWithFreshAudio
+            && let Some(chart) = &self.prepared_chart
+        {
+            return PlayPreloadSource::Cached {
+                chart: Box::new(chart.clone()),
+                normalization_gain: self.chart_normalization_gain,
+            };
+        }
+        self.prepared_chart = None;
+        PlayPreloadSource::Import {
+            library_db_path: library_db_path.to_owned(),
+            viewer_library: None,
+            verified_chart_bytes: None,
+        }
+    }
+}
+
 impl WinitApp {
     pub(super) fn retry_last_chart_with_mode(&mut self, mode: ResultRetryMode) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         let Some(chart_id) = self.play.last_started_chart_id else {
             tracing::warn!("no previous chart is available to retry");
             return;
@@ -80,6 +122,9 @@ impl WinitApp {
     }
 
     pub(super) fn retry_course_with_mode(&mut self, mode: ResultRetryMode) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         let Some(course) = self.result.finished_course.as_ref() else {
             tracing::warn!("no finished course is available to retry");
             return;
@@ -94,7 +139,9 @@ impl WinitApp {
                 ResultRetryMode::DifferentArrange => Vec::new(),
             };
             tracing::info!(course_id, entries = arrange_overrides.len(), ?mode, "retrying course");
-            self.try_start_course_with_arrange(course_id, arrange_overrides, false)
+            self.with_session_mode_once(self.result.last_play_session_mode, |app| {
+                app.try_start_course_with_arrange(course_id, arrange_overrides, false)
+            })
         };
         if let Err(error) = retry {
             tracing::warn!(%error, course_id, "failed to retry course; restoring result");
@@ -108,24 +155,26 @@ impl WinitApp {
         }
     }
 
-    pub(super) fn result_retry_same_arrange_options(&self) -> PlayStartOptions {
+    /// Options of a retry: the current settings, in the session mode that was played. The
+    /// SESSION MODE setting may differ (AUTO / PRACTICE buttons).
+    fn retry_start_options(&self) -> PlayStartOptions {
         let mut options = self.play_start_options();
+        options.session_mode = self.result.last_play_session_mode;
+        options.autoplay = options.session_mode.primary_autoplay();
+        options
+    }
+
+    pub(super) fn result_retry_same_arrange_options(&self) -> PlayStartOptions {
+        let mut options = self.retry_start_options();
         options.battle_target = self.play.last_battle_target.clone();
-        if let Some(applied) =
-            self.result.finished_play.as_ref().map(|finished| &finished.applied_arrange)
-        {
-            apply_same_arrange_retry(&mut options, applied);
-            keep_session_of_openlr2_placement(
-                &mut options,
-                applied,
-                self.result.last_play_session_mode,
-            );
+        if let Some(finished) = &self.result.finished_play {
+            apply_result_retry_same_arrange(&mut options, finished);
         }
         options
     }
 
     pub(super) fn result_retry_different_arrange_options(&self) -> PlayStartOptions {
-        let mut options = self.play_start_options();
+        let mut options = self.retry_start_options();
         options.battle_target = self.play.last_battle_target.clone();
         if let Some(applied) =
             self.result.finished_play.as_ref().map(|finished| &finished.applied_arrange)
@@ -136,23 +185,25 @@ impl WinitApp {
     }
 
     pub(super) fn active_play_retry_options(&self, mode: ResultRetryMode) -> PlayStartOptions {
-        let mut options = self.play_start_options();
+        let mut options = self.retry_start_options();
         options.battle_target = self.play.last_battle_target.clone();
         let saved = self
             .play
             .play_ending
             .as_ref()
             .and_then(|ending| ending.pre_start_abort_arrange.as_ref());
-        let active = self.play.active_play.as_ref().map(|active| &active.running.applied_arrange);
-        if let Some(applied) = retry_arrange_source(active, saved) {
+        let running = self.play.active_play.as_ref().map(|active| &active.running);
+        if mode == ResultRetryMode::SameArrange {
+            options.retry_chart_sha256 = running
+                .map(|r| r.session.chart.identity.file_sha256)
+                .or_else(|| saved.map(|(_, sha)| *sha))
+                .or_else(|| self.play.pending_play_start.as_ref()?.options.retry_chart_sha256);
+        }
+        if let Some(applied) = retry_arrange_source(
+            running.map(|r| &r.applied_arrange),
+            saved.map(|(arrange, _)| arrange),
+        ) {
             apply_retry_arrange(&mut options, applied, mode);
-            if mode == ResultRetryMode::SameArrange {
-                keep_session_of_openlr2_placement(
-                    &mut options,
-                    applied,
-                    self.result.last_play_session_mode,
-                );
-            }
         }
         options
     }
@@ -221,36 +272,9 @@ impl WinitApp {
         mut cache: PlayMediaCache,
         mode: ResultRetryMode,
     ) {
-        let (setting, rule) =
-            self.play_scoring_settings(&options, self.key_mode_for_chart(chart_id));
-        let reusable = cache.prepared_chart.as_ref().is_some_and(|chart| {
-            chart.score_key.rule_mode == rule
-                && chart.score_key.ln_policy
-                    == crate::ln_policy::course_score_ln_policy(
-                        setting,
-                        options.ln_mode_override,
-                        chart.source_ln_profile,
-                    )
-        });
-        let kind = retry_preload_kind(mode, reusable);
-        let prepared = cache
-            .prepared_chart
-            .as_ref()
-            .filter(|_| kind == RetryPreloadKind::CachedChartWithFreshAudio);
-        let source = match prepared {
-            Some(chart) => PlayPreloadSource::Cached {
-                chart: Box::new(chart.clone()),
-                normalization_gain: cache.chart_normalization_gain,
-            },
-            None => {
-                cache.prepared_chart = None;
-                PlayPreloadSource::Import {
-                    library_db_path: self.boot.app_paths.library_db.clone(),
-                    viewer_library: None,
-                    verified_chart_bytes: None,
-                }
-            }
-        };
+        let scoring = self.play_scoring_settings(&options, self.key_mode_for_chart(chart_id));
+        let source =
+            cache.retry_preload_source(mode, &options, scoring, &self.boot.app_paths.library_db);
         self.apply_reused_bga_preload(
             chart_id,
             cache.bga_frames.clone(),
@@ -262,6 +286,10 @@ impl WinitApp {
     }
 
     pub(super) fn handle_quick_retry_control(&mut self, input: &ResolvedInput) -> bool {
+        // No single retry in an arena room: the ending goes on as it is.
+        if self.arena_blocks_ordinary_play() {
+            return false;
+        }
         let Some(ending) = &self.play.play_ending else {
             return false;
         };
@@ -383,7 +411,8 @@ impl WinitApp {
     /// Single normal play only: no course, practice, Autoplay, replay playback, Viewer
     /// or folder Autoplay.
     fn pre_start_rearrange_eligible(&self) -> bool {
-        self.play.active_course.is_none()
+        !self.arena_blocks_ordinary_play()
+            && self.play.active_course.is_none()
             && self.play.practice_session.is_none()
             && !self.result.last_play_session_mode.primary_autoplay()
             && !self.replay_playback_in_progress()
@@ -449,6 +478,9 @@ impl WinitApp {
         mode: ResultRetryMode,
         origin: QuickRetryOrigin,
     ) -> bool {
+        if self.arena_blocks_ordinary_play() {
+            return false;
+        }
         let Some(chart_id) = self.play.last_started_chart_id else {
             tracing::warn!("quick retry ignored without previous chart id");
             return false;

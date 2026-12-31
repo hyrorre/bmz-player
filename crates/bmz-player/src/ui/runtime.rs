@@ -567,7 +567,11 @@ impl EguiLayer {
                 label: text.text("merge-title"),
             });
         }
-        let settings_editable = !result.course_stage && !scene_restricts_settings(info.scene);
+        // What was decided in an arena room stays until the attempt ends.
+        let arena_fixed = arena.as_ref().is_some_and(|view| view.options_fixed);
+        ctx.data_mut(|data| data.insert_temp(super::arena_panel::options_fixed_id(), arena_fixed));
+        let settings_editable =
+            !result.course_stage && !arena_fixed && !scene_restricts_settings(info.scene);
         SettingsNavigation::show_arena(&ctx, arena.is_some());
         let arena_panel = &mut self.arena_panel;
         let visible_flag = &mut self.visible;

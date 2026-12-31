@@ -448,7 +448,10 @@ pub(crate) fn helper_result_payload(
         score_save_disabled || finished.applied_arrange.score_persistence_disabled(),
         finished.result.autoplay,
         finished.replay_playback,
-    ) {
+    ) || (finished.rule_mode == bmz_gameplay::rule::RuleMode::Lr2
+        && !finished.score_data_changed)
+    {
+        // An LR2 play without a GOOD or better is not recorded anywhere.
         return None;
     }
     let s = &finished.summary;
@@ -519,6 +522,20 @@ mod tests {
                 "song_result at FREQ {freq}"
             );
         }
+    }
+
+    #[test]
+    fn helper_is_not_told_about_an_unrecorded_lr2_result() {
+        let mut finished = debug_boot_finished_play_session();
+        finished.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+        finished.score_data_changed = false;
+        assert!(helper_result_payload(&finished, false, false, false).is_none());
+        // A recorded one, course stages included, and the other rules are told as before.
+        finished.score_data_changed = true;
+        assert!(helper_result_payload(&finished, false, false, false).is_some());
+        finished.rule_mode = bmz_gameplay::rule::RuleMode::Beatoraja;
+        finished.score_data_changed = false;
+        assert!(helper_result_payload(&finished, false, false, false).is_some());
     }
 
     #[test]

@@ -91,6 +91,14 @@ pub(super) struct SelectRuntimeState {
     pub(super) double_option: DoubleOption,
     pub(super) hs_fix_option: HsFixOption,
     pub(super) session_mode: SessionMode,
+    /// AUTO / PRACTICE ボタンとコースのリトライが指定する、今の開始だけの SESSION MODE。
+    /// 開始処理を抜けると必ず外れる。
+    pub(super) session_mode_once: Option<SessionMode>,
+    /// SESSION MODE 設定の AUTOPLAY / AUTOPLAY BATTLE で始めたプレイがあり、
+    /// 選曲へ戻ったら設定を NORMAL にする。
+    pub(super) reset_autoplay_on_return: bool,
+    /// CLI で AUTOPLAY を指定した起動。この間は設定を NORMAL に戻さない。
+    pub(super) autoplay_from_cli: bool,
     pub(super) select_mode_filter: SelectModeFilter,
     pub(super) select_difficulty_filter: SelectDifficultyFilter,
     /// Currently selected replay slot for the highlighted chart or course.
@@ -348,6 +356,7 @@ pub(super) struct AppJobs {
 }
 
 pub(super) struct IntegrationRuntimeState {
+    pub(super) playback: Option<super::playback::Publisher>,
     pub(super) oraja_helper: super::oraja_helper::HelperClient,
     /// 演奏中に編集されたOBS設定は、録画の保存判定を守るため次回起動へ保留する。
     pub(super) obs_config_deferred: bool,

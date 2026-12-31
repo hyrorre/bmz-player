@@ -80,6 +80,10 @@ fn participants() -> Vec<Participant> {
     ]
 }
 
+fn tally() -> Vec<Score> {
+    vec![Score { seat: 1, wins: 2 }, Score { seat: 2, wins: 0 }]
+}
+
 fn state() -> RoomState {
     RoomState {
         session_id: SessionId::from_u64(0xabc),
@@ -130,6 +134,7 @@ fn state() -> RoomState {
             outcome: Outcome::Decided { winner: Some(1), forfeits: vec![2] },
             results: vec![(1, seat_result())],
             participants: participants(),
+            scores: Some(tally()),
         }],
         last_settled: Some(SettledRecord {
             attempt_id: AttemptId(3),
@@ -138,6 +143,7 @@ fn state() -> RoomState {
             },
             results: vec![(1, seat_result())],
             participants: participants(),
+            standing: Some(Standing { round: 2, scores: tally() }),
         }),
         notice: None,
     }
@@ -154,6 +160,7 @@ fn all_messages() -> Vec<PeerMessage> {
         outcome: Outcome::Decided { winner: Some(1), forfeits: vec![] },
         results: vec![(1, seat_result())],
         participants: participants(),
+        scores: Some(tally()),
     };
     let at = |body| PeerMessage::Attempt { attempt_id: a, body };
     vec![
@@ -457,6 +464,22 @@ fn participants_round_trip_in_the_attempt_the_record_and_last_settled() {
     let back: RoomState = serde_json::from_value(json).unwrap();
     assert_eq!(back, shown);
     assert_eq!(back.attempt.unwrap().participants, participants());
+}
+
+#[test]
+fn the_round_and_the_tally_of_a_settlement_are_optional() {
+    let json = serde_json::to_value(state()).unwrap();
+    let tally = json!([{"seat":1,"wins":2},{"seat":2,"wins":0}]);
+    assert_eq!(json["history"][0]["scores"], tally);
+    assert_eq!(json["last_settled"]["standing"], json!({"round":2,"scores":tally}));
+
+    let mut older = json;
+    older["history"][0].as_object_mut().unwrap().remove("scores").expect("written");
+    older["last_settled"].as_object_mut().unwrap().remove("standing").expect("written");
+    let read: RoomState = serde_json::from_value(older.clone()).unwrap();
+    assert_eq!(read.history[0].scores, None);
+    assert_eq!(read.last_settled.as_ref().unwrap().standing, None);
+    assert_eq!(serde_json::to_value(&read).unwrap(), older, "nothing is written for them");
 }
 
 /// Review 5, point M: a state of a host that does not know `participants` still reads (empty),

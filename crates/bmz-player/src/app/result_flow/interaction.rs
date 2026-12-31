@@ -629,8 +629,11 @@ impl WinitApp {
     }
 
     pub(super) fn cycle_result_gauge_graph_type(&mut self) {
+        let current = self.result.result_gauge_graph_type;
+        let points =
+            self.current_result_summary().map_or(&[][..], |summary| &summary.graph.gauge_points);
         self.result.result_gauge_graph_type =
-            cycle_result_gauge_graph_type(self.result.result_gauge_graph_type);
+            cycle_recorded_result_gauge_graph_type(current, points);
         self.refresh_result_skin_load_numbers();
         tracing::info!(
             gauge_type = self.result.result_gauge_graph_type,

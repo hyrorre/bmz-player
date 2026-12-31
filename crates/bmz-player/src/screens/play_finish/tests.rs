@@ -562,6 +562,8 @@ fn finish_session_result_returns_summary() {
     session.gauge.bottom_shiftable_gauge = bmz_core::clear::GaugeType::Easy;
     let lane_shuffle_pattern = vec![0, 6, 4, 2, 7, 5, 3, 1, 8, 9, 10, 11, 12, 13, 14, 15];
     let applied_arrange = AppliedArrange {
+        auto_scratch_applied: false,
+        lr2_placement: Default::default(),
         source_key_mode: None,
         arrange: crate::select_options::ArrangeOption::Random,
         arrange_2p: crate::select_options::ArrangeOption::Mirror,
@@ -1215,6 +1217,9 @@ fn manual_retry_slot_uses_the_judged_rule_even_with_a_stale_replay_key() {
     let mut network = open_network_db();
     let mut play = session();
     play.gauge.set_initial_value(100.0);
+    // An LR2 play without a GOOD or better is not saved.
+    play.score.judges.fast_pgreat = 1;
+    play.score.past_notes = 1;
     play.replay_recorder.events.push(ReplayEvent {
         applied_after: None,
         lane: Lane::Key1,
@@ -1740,11 +1745,30 @@ fn lr2_hold_judgements_round_trip_through_result_storage() {
         if hln {
             assert_eq!(live.gauge.current().value, 78.5);
         }
-        let (history, replay, replay_frame) = assert_recorded_stop_round_trip(&live, setup(), end);
-        assert_eq!(replay.replay_player.as_ref().unwrap().events, live.replay_recorder.events);
-        if hln {
-            assert_eq!(history.clear_type, ClearType::Failed.as_str());
-        }
+        let (replay, replay_frame) = if hln {
+            // Without a GOOD or better LR2 saves nothing, so replay the recorded inputs.
+            let snapshot = FinishSessionSnapshot::from_session(
+                &live,
+                ChartLnProfile::from_chart(&live.chart),
+                &AppliedArrange::default(),
+            );
+            assert!(lr2_play_is_unrecorded(&snapshot, FinishResultMode::Normal));
+            let mut replay = setup();
+            replay.replay_player = Some(bmz_gameplay::replay::ReplayPlayer {
+                events: live.replay_recorder.events.clone(),
+                ..Default::default()
+            });
+            replay.audio_clock.pause_at(end);
+            let frame = advance_session_frame(
+                &mut replay,
+                &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+            );
+            (replay, frame)
+        } else {
+            let (_, replay, frame) = assert_recorded_stop_round_trip(&live, setup(), end);
+            assert_eq!(replay.replay_player.as_ref().unwrap().events, live.replay_recorder.events);
+            (replay, frame)
+        };
         assert_eq!(frame.judgements, replay_frame.judgements);
         assert_eq!(live.gauge, replay.gauge);
         assert_eq!(live.score.past_notes, replay.score.past_notes);
@@ -2457,6 +2481,7 @@ pub(crate) fn session() -> GameSession {
         normal_hispeed_level: 18,
         target_green_number: 300,
         constant_enabled: false,
+        constant_used: false,
         constant_fade_ms: 100,
         guide_se_enabled: false,
         note_retention: false,
@@ -2502,7 +2527,7 @@ pub(crate) fn session() -> GameSession {
     }
 }
 
-fn chart() -> PlayableChart {
+pub(crate) fn chart() -> PlayableChart {
     let note = NoteEvent {
         id: NoteId(1),
         lane: Lane::Key1,
@@ -2984,6 +3009,7 @@ fn assist_easy_equal_damage_preserves_lamp_and_ir_for_direct_and_gas_clear() {
                 key_mode: RuleKeyMode::K7,
                 legacy_beatoraja_gauge: false,
                 assist_easy_equal_damage: true,
+                legacy_course: None,
             },
         );
         for g in &mut gauge.gauges {
@@ -3076,6 +3102,15 @@ fn lr2_replay_preserves_a_late_comparison_bad_outside_the_primary_input_stream()
     chart.metadata.source_format = bmz_chart::model::ChartSourceFormat::Bms;
     chart.lane_notes[Lane::Key1.index()][0].time = TimeUs(1_000_000);
     chart.end_time = TimeUs(1_000_000);
+    // An earlier note the primary hits: OpenLR2 saves no play without a GOOD or better.
+    let earlier = NoteEvent {
+        id: NoteId(2),
+        lane: Lane::Key2,
+        time: TimeUs(500_000),
+        ..chart.lane_notes[Lane::Key1.index()][0].clone()
+    };
+    chart.lane_notes[Lane::Key2.index()].push(earlier);
+    chart.total_notes = 2;
     let chart = Arc::new(chart);
     let mut profile = ProfileConfig::new_default("test", "Test", 1);
     profile.play.rule_mode = RuleMode::Lr2;
@@ -3087,6 +3122,20 @@ fn lr2_replay_preserves_a_late_comparison_bad_outside_the_primary_input_stream()
         ..Default::default()
     };
     let mut live = build_game_session(chart.clone(), &profile, options.clone());
+    live.conditional.pending_inputs.push(bmz_core::input::InputEvent {
+        lane: Lane::Key2,
+        kind: InputKind::Press,
+        time: TimeUs(500_000),
+        source: InputSource::Human,
+        device_kind: InputDeviceKind::Keyboard,
+        scratch_direction: None,
+    });
+    live.audio_clock.pause_at(TimeUs(500_000));
+    bmz_gameplay::session::advance_session_frame(
+        &mut live,
+        &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+    );
+    assert_eq!(live.score.judges.fast_pgreat + live.score.judges.slow_pgreat, 1);
     live.audio_clock.pause_at(TimeUs(1_201_000));
     bmz_gameplay::session::advance_session_frame(
         &mut live,
@@ -3098,16 +3147,20 @@ fn lr2_replay_preserves_a_late_comparison_bad_outside_the_primary_input_stream()
     assert_eq!(live.comparisons[0].session.score.judges.slow_bad, 1);
 
     let saved = saved_primary_replay(&live);
-    assert!(saved.events.is_empty());
+    assert_eq!(saved.events.len(), 1);
+    assert_eq!(saved.events[0].lane, Lane::Key2);
+    assert_eq!(saved.events, live.replay_recorder.events);
     assert_eq!(saved.post_settlement_events.len(), 1);
     assert_eq!(saved.post_settlement_events, live.replay_recorder.post_settlement_events);
     let mut player = saved.player();
-    assert!(player.poll_until(TimeUs(3_000_000)).is_empty());
+    let polled = player.poll_until(TimeUs(3_000_000));
+    assert_eq!(polled.iter().map(|input| input.lane).collect::<Vec<_>>(), [Lane::Key2]);
     assert_eq!(player.next_post_settlement_index, 0);
+    // The player above has given its inputs away.
     let mut replay = build_game_session(
         chart,
         &profile,
-        PlaySessionOptions { replay_player: Some(player), ..options },
+        PlaySessionOptions { replay_player: Some(saved.player()), ..options },
     );
     finish_comparison_play(&mut replay, None);
     assert_eq!(replay.score.ghost, live.score.ghost);
@@ -3581,6 +3634,760 @@ fn complete_song_policy_skips_manually_stopped_play() {
     }
 }
 
+/// A 7K LR2 play with one PGREAT that OpenLR2 would have had the same way.
+fn lr2_submit_session() -> GameSession {
+    let mut session = session();
+    let chart = Arc::make_mut(&mut session.chart);
+    chart.metadata.source_format = bmz_chart::model::ChartSourceFormat::Bms;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
+    session.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+    session.score.judges.fast_pgreat = 1;
+    session.score.past_notes = 1;
+    session.score.max_combo = 1;
+    session.state = PlayState::Finished;
+    session
+}
+
+#[test]
+fn lr2_scores_are_queued_only_after_a_login_that_accepts_them() {
+    use crate::ir::bms_ir::{BmsIrCapabilities, RankingSession};
+    use crate::screens::play_session::Lr2PlacementOrigin;
+
+    let root = tempfile::tempdir().unwrap();
+    let paths = profile_paths(root.path());
+    let session = lr2_submit_session();
+    // The login cache is shared by the whole process, so this test has its own player.
+    let player_id = 7_700_001;
+    let mut config = all_ir_providers();
+    for provider in &mut config.providers {
+        if crate::ir::bms_ir::is_bms_ir_config(provider) {
+            provider.account_id = player_id.to_string();
+        }
+    }
+    let base_url =
+        reqwest::Url::parse(&config.providers[2].base_url).expect("BMS-IR has a fixed URL");
+    let applied =
+        AppliedArrange { lr2_placement: Lr2PlacementOrigin::OpenLr2, ..Default::default() };
+    let finish = |applied: &AppliedArrange, played_at| {
+        let mut score_db = open_score_db();
+        let mut network_db = open_network_db();
+        let finished = finish_session_result(
+            &mut score_db,
+            &mut network_db,
+            FinishSessionResultRequest {
+                ir_privacy: None,
+                profile_paths: &paths,
+                replay_config: &ReplayConfig {
+                    auto_save: false,
+                    slot_rules: crate::config::profile_config::default_slot_rules(),
+                },
+                ir_config: &config,
+                session: &session,
+                source_ln_profile: ChartLnProfile::from_chart(&session.chart),
+                chart_length_ms: None,
+                play_duration_ms: None,
+                played_at,
+                applied_arrange: applied,
+                target_ex_score: None,
+                score_key: score_key(&session),
+                practice_mode: false,
+                finish_mode: FinishResultMode::Normal,
+            },
+        )
+        .unwrap();
+        let jobs = network_db.pending_ir_score_jobs(played_at, 10).unwrap();
+        (finished, jobs)
+    };
+
+    // No login, then a server that does not take LR2 rule scores.
+    for (step, played_at) in [1_700_000_000, 1_700_000_100].into_iter().enumerate() {
+        if step == 1 {
+            RankingSession::logged_in_with(&base_url, player_id, BmsIrCapabilities::default());
+        }
+        let (finished, jobs) = finish(&applied, played_at);
+        assert!(finished.stored.score_history_id > 0);
+        assert!(jobs.is_empty());
+        assert_eq!(finished.summary.ir_queued_jobs, 0);
+        assert!(finished.summary.ir_ineligible.is_empty());
+    }
+
+    RankingSession::logged_in_with(
+        &base_url,
+        player_id,
+        BmsIrCapabilities { lr2_rule_submit: true, ..Default::default() },
+    );
+    let (finished, jobs) = finish(&applied, 1_700_000_200);
+    assert_eq!(finished.summary.ir_queued_jobs, 1);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].provider, "bms-ir");
+    let payload: crate::ir::types::IrScoreSubmission =
+        serde_json::from_str(&jobs[0].payload_json).unwrap();
+    assert_eq!(payload.rule.rule_mode, "Lr2");
+    assert_eq!(payload.play_options["g_battle"], serde_json::json!(false));
+    assert_eq!(payload.play_options["constant_used"], serde_json::json!(false));
+    assert_eq!(payload.play_options["freq_semitones"], serde_json::json!(0));
+    assert_eq!(payload.play_options["gauge_auto_shift"], serde_json::json!("Off"));
+    assert!(!payload.play_options.contains_key("seed"));
+    assert!(!payload.play_options.contains_key("random_seed"));
+    crate::ir::bms_ir::ensure_score_payload_supported(&payload).unwrap();
+
+    // A refused play is recorded as ineligible, with its reason.
+    let (finished, jobs) = finish(&AppliedArrange::default(), 1_700_000_300);
+    assert!(jobs.is_empty());
+    assert_eq!(finished.summary.ir_ineligible.len(), 1);
+}
+
+#[test]
+fn lr2_payload_carries_the_lr2_seed_and_other_rules_keep_their_options() {
+    use bmz_gameplay::rule::RuleMode;
+
+    let applied = AppliedArrange {
+        arrange: crate::select_options::ArrangeOption::Random,
+        seed: Some(12_345),
+        lr2_seed: Some(4_979),
+        ..Default::default()
+    };
+    let payload = |rule_mode| {
+        let mut session = lr2_submit_session();
+        session.rule_mode = rule_mode;
+        let snapshot =
+            FinishSessionSnapshot::from_session(&session, ChartLnProfile::default(), &applied);
+        play_score_submission(PlayScoreSubmissionRequest {
+            snapshot: &snapshot,
+            played_at: 1_700_000_000,
+            score_key: score_key(&session),
+            applied_arrange: &applied,
+            source_ln_profile: ChartLnProfile::default(),
+            finish_mode: FinishResultMode::Normal,
+            chart_length_ms: None,
+            play_duration_ms: None,
+            device_type: InputDeviceKind::Keyboard,
+            idempotency_key: "key".into(),
+            replay_hash: None,
+        })
+    };
+
+    let lr2 = payload(RuleMode::Lr2);
+    assert_eq!(lr2.play_options["seed_scheme"], serde_json::json!("lr2"));
+    assert_eq!(lr2.play_options["random_seed"], serde_json::json!("4979"));
+    assert!(!lr2.play_options.contains_key("seed"));
+
+    let other = payload(RuleMode::Beatoraja);
+    assert_eq!(
+        other.play_options["seed_scheme"],
+        serde_json::json!(crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1)
+    );
+    for key in ["freq_semitones", "constant_used", "g_battle", "gauge_auto_shift"] {
+        assert!(!other.play_options.contains_key(key), "{key}");
+    }
+}
+
+/// BMS-IR gets "normal" as the 2P option of a single play, whatever a DP left behind.
+#[test]
+fn an_lr2_single_play_is_sent_with_a_normal_2p_option() {
+    use crate::select_options::ArrangeOption;
+
+    let session = lr2_submit_session();
+    let applied = AppliedArrange {
+        arrange_2p: ArrangeOption::Mirror,
+        lr2_placement: crate::screens::play_session::Lr2PlacementOrigin::OpenLr2,
+        ..Default::default()
+    };
+    let snapshot =
+        FinishSessionSnapshot::from_session(&session, ChartLnProfile::default(), &applied);
+    let payload = play_score_submission(PlayScoreSubmissionRequest {
+        snapshot: &snapshot,
+        played_at: 1_700_000_000,
+        score_key: score_key(&session),
+        applied_arrange: &applied,
+        source_ln_profile: ChartLnProfile::default(),
+        finish_mode: FinishResultMode::Normal,
+        chart_length_ms: None,
+        play_duration_ms: None,
+        device_type: InputDeviceKind::Keyboard,
+        idempotency_key: "key".into(),
+        replay_hash: None,
+    });
+
+    assert_eq!(payload.play_options["arrange_2p"], serde_json::json!("normal"));
+    crate::ir::bms_ir::ensure_score_payload_supported(&payload).unwrap();
+}
+
+/// A submission built without asking the queueing gate still says what the play used.
+#[test]
+fn an_lr2_payload_shows_freq_and_constant_and_is_refused_by_itself() {
+    let plain = AppliedArrange {
+        lr2_placement: crate::screens::play_session::Lr2PlacementOrigin::OpenLr2,
+        ..Default::default()
+    };
+    let check = crate::ir::bms_ir::ensure_score_payload_supported;
+    let session = lr2_submit_session();
+    let payload = lr2_submission(&session, &plain);
+    assert_eq!(payload.play_options["freq_semitones"], serde_json::json!(0));
+    assert_eq!(payload.play_options["constant_used"], serde_json::json!(false));
+    check(&payload).unwrap();
+
+    for semitones in [3, -3] {
+        let applied = AppliedArrange { freq_semitones: semitones, ..plain.clone() };
+        let payload = lr2_submission(&session, &applied);
+        assert_eq!(payload.play_options["freq_semitones"], serde_json::json!(semitones));
+        assert_eq!(check(&payload).unwrap_err().to_string(), "LR2 rule FREQ scores are not sent");
+    }
+
+    let mut constant = lr2_submit_session();
+    constant.set_constant_enabled(true);
+    constant.set_constant_enabled(false);
+    let mut payload = lr2_submission(&constant, &plain);
+    assert_eq!(payload.play_options["constant_used"], serde_json::json!(true));
+    assert!(check(&payload).is_err());
+    // Even with a clear that any play can have, the flag alone refuses it.
+    payload.result.clear = "Normal".into();
+    assert_eq!(check(&payload).unwrap_err().to_string(), "LR2 rule assisted scores are not sent");
+
+    // The viewer's CONSTANT is not part of a replayed play.
+    constant.replay_player = Some(bmz_gameplay::replay::ReplayPlayer::default());
+    let payload = lr2_submission(&constant, &plain);
+    assert_eq!(payload.play_options["constant_used"], serde_json::json!(false));
+}
+
+/// JUDGE AREA and MARK NOTE only draw: the play is sent without an assist.
+#[test]
+fn an_lr2_play_with_display_only_assists_is_sent() {
+    use crate::config::profile_config::AssistOptionConfig;
+    use crate::ir::bms_ir::{BmsIrCapabilities, RankingSession};
+
+    let player_id = 7_700_002;
+    let mut config = all_ir_providers();
+    for provider in &mut config.providers {
+        if crate::ir::bms_ir::is_bms_ir_config(provider) {
+            provider.account_id = player_id.to_string();
+        }
+    }
+    let base_url = reqwest::Url::parse(&config.providers[2].base_url).unwrap();
+    RankingSession::logged_in_with(
+        &base_url,
+        player_id,
+        BmsIrCapabilities { lr2_rule_submit: true, ..Default::default() },
+    );
+    let applied = AppliedArrange {
+        lr2_placement: crate::screens::play_session::Lr2PlacementOrigin::OpenLr2,
+        ..Default::default()
+    };
+    for (judge_area, mark_note, mask) in [(true, false, 4), (false, true, 16), (true, true, 20)] {
+        let mut session = lr2_submit_session();
+        let options = AssistOptionConfig { judge_area, mark_note, ..Default::default() };
+        session.assist =
+            crate::assist::apply_chart_assists(Arc::make_mut(&mut session.chart), options, 1);
+        let root = tempfile::tempdir().unwrap();
+        let mut score_db = open_score_db();
+        let mut network_db = open_network_db();
+        let finished = finish_session_result(
+            &mut score_db,
+            &mut network_db,
+            FinishSessionResultRequest {
+                ir_privacy: None,
+                profile_paths: &profile_paths(root.path()),
+                replay_config: &ReplayConfig {
+                    auto_save: false,
+                    slot_rules: crate::config::profile_config::default_slot_rules(),
+                },
+                ir_config: &config,
+                session: &session,
+                source_ln_profile: ChartLnProfile::from_chart(&session.chart),
+                chart_length_ms: None,
+                play_duration_ms: None,
+                played_at: 1_700_000_000,
+                applied_arrange: &applied,
+                target_ex_score: None,
+                score_key: score_key(&session),
+                practice_mode: false,
+                finish_mode: FinishResultMode::Normal,
+            },
+        )
+        .unwrap();
+
+        assert!(finished.summary.ir_ineligible.is_empty(), "{:?}", finished.summary.ir_ineligible);
+        let jobs = network_db.pending_ir_score_jobs(1_700_000_000, 10).unwrap();
+        assert_eq!(jobs.len(), 1, "mask {mask}");
+        let payload: crate::ir::types::IrScoreSubmission =
+            serde_json::from_str(&jobs[0].payload_json).unwrap();
+        crate::ir::bms_ir::ensure_score_payload_supported(&payload).unwrap();
+        assert!(!payload.play_options.contains_key("assist_mask"));
+    }
+}
+
+fn finish_lr2(
+    session: &GameSession,
+    finish_mode: FinishResultMode,
+) -> (FinishedPlaySession, ScoreDatabase) {
+    let root = tempfile::tempdir().unwrap();
+    let mut score_db = open_score_db();
+    let finished = finish_session_result(
+        &mut score_db,
+        &mut open_network_db(),
+        FinishSessionResultRequest {
+            ir_privacy: None,
+            profile_paths: &profile_paths(root.path()),
+            replay_config: &ReplayConfig {
+                auto_save: true,
+                slot_rules: crate::config::profile_config::default_slot_rules(),
+            },
+            ir_config: &all_ir_providers(),
+            session,
+            source_ln_profile: ChartLnProfile::from_chart(&session.chart),
+            chart_length_ms: None,
+            play_duration_ms: None,
+            played_at: 1_700_000_000,
+            applied_arrange: &AppliedArrange::default(),
+            target_ex_score: None,
+            score_key: score_key(session),
+            practice_mode: false,
+            finish_mode,
+        },
+    )
+    .unwrap();
+    (finished, score_db)
+}
+
+/// AUTO SCRATCH over an empty lane is a normal play; over a mine alone it is saved as a clear
+/// lamp only and not sent.
+#[test]
+fn an_lr2_auto_scratch_play_is_sent_only_when_the_scratch_lane_is_empty() {
+    use crate::ir::bms_ir::{BmsIrCapabilities, RankingSession};
+
+    let player_id = 7_700_003;
+    let mut config = all_ir_providers();
+    for provider in &mut config.providers {
+        if crate::ir::bms_ir::is_bms_ir_config(provider) {
+            provider.account_id = player_id.to_string();
+        }
+    }
+    let base_url = reqwest::Url::parse(&config.providers[2].base_url).unwrap();
+    RankingSession::logged_in_with(
+        &base_url,
+        player_id,
+        BmsIrCapabilities { lr2_rule_submit: true, ..Default::default() },
+    );
+    let applied = AppliedArrange {
+        lr2_placement: crate::screens::play_session::Lr2PlacementOrigin::OpenLr2,
+        ..Default::default()
+    };
+    for scratch in [None, Some(NoteKind::Invisible), Some(NoteKind::Mine)] {
+        let mut session = lr2_submit_session();
+        let chart = Arc::make_mut(&mut session.chart);
+        if let Some(kind) = scratch {
+            let mut note = chart.lane_notes[Lane::Key1.index()][0].clone();
+            note.id = NoteId(9);
+            note.lane = Lane::Scratch;
+            note.kind = kind;
+            chart.lane_notes[Lane::Scratch.index()].push(note);
+        }
+        crate::assist::merge_auto_scratch_assist_level(
+            &mut session.assist,
+            chart,
+            &[Lane::Scratch],
+            session.rule_mode,
+        );
+        crate::assist::move_auto_scratch_notes_to_background(chart, &[Lane::Scratch]);
+        session.auto_scratch_lanes[Lane::Scratch.index()] = true;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut score_db = open_score_db();
+        let mut network_db = open_network_db();
+        let finished = finish_session_result(
+            &mut score_db,
+            &mut network_db,
+            FinishSessionResultRequest {
+                ir_privacy: None,
+                profile_paths: &profile_paths(root.path()),
+                replay_config: &ReplayConfig {
+                    auto_save: false,
+                    slot_rules: crate::config::profile_config::default_slot_rules(),
+                },
+                ir_config: &config,
+                session: &session,
+                source_ln_profile: ChartLnProfile::from_chart(&session.chart),
+                chart_length_ms: None,
+                play_duration_ms: None,
+                played_at: 1_700_000_000,
+                applied_arrange: &applied,
+                target_ex_score: None,
+                score_key: score_key(&session),
+                practice_mode: false,
+                finish_mode: FinishResultMode::Normal,
+            },
+        )
+        .unwrap();
+        let mine = scratch == Some(NoteKind::Mine);
+        let jobs = network_db.pending_ir_score_jobs(1_700_000_000, 10).unwrap();
+        assert_eq!(jobs.len(), usize::from(!mine), "{scratch:?}");
+        assert_eq!(finished.summary.clear_type == ClearType::AssistEasy, mine, "{scratch:?}");
+        assert_eq!(score_db.recent_history(10, 0).unwrap().is_empty(), mine, "{scratch:?}");
+    }
+}
+
+/// A scratch mine of a branch counts for LR2's AUTO SCRATCH only once the branch is part of the
+/// play: chosen, or left as the DEFAULT of a play that ended first.
+#[test]
+fn an_lr2_auto_scratch_play_counts_only_the_branches_it_played() {
+    use crate::screens::play_session::{PlaySessionOptions, load_prepared_play_session_for_chart};
+    use bmz_core::input::{InputDeviceKind, InputEvent, InputKind, InputSource};
+
+    const MINE: &str = "#005D6:01\n";
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let mut boot = data.boot();
+    boot.profile_config.play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+    boot.profile_config.play.assist.auto_scratch = true;
+    // (common rows, chosen branch, DEFAULT, second block, stop before the choice,
+    //  assisted before the choice, assisted at the end)
+    let cases = [
+        ("", "", MINE, "", false, false, false),
+        ("", MINE, "", "", false, false, true),
+        ("#000D6:0001\n", "", "", "", false, true, true),
+        // A common mine behind an undecided block counts once the block is decided.
+        ("#005D6:01\n", "", "", "", false, false, true),
+        ("", "", MINE, "", true, false, true),
+        ("", "", "#005D6:00\n#00536:01\n", "", true, false, false),
+        (
+            "",
+            "",
+            "",
+            "#CONDITIONAL 3\n#WHEN SCORE>=0\n#DEFAULT\n#005D6:01\n#ENDCONDITIONAL\n",
+            false,
+            false,
+            false,
+        ),
+        (
+            "",
+            "",
+            "",
+            "#CONDITIONAL 3\n#WHEN SCORE>=0\n#005D6:01\n#DEFAULT\n#ENDCONDITIONAL\n",
+            false,
+            false,
+            true,
+        ),
+    ];
+    for (index, (common, chosen, default, second, stop, before, after)) in
+        cases.into_iter().enumerate()
+    {
+        let path = data.paths.data_dir.join(format!("scratch{index}.bmc"));
+        std::fs::write(
+            &path,
+            format!(
+                "#BPM 120\n#TITLE {index}\n#WAV01 a.wav\n#00619:01\n{common}#CONDITIONAL 0.99\n\
+                 #WHEN SCORE>=0\n#00211:01\n{chosen}#DEFAULT\n#00211:01\n{default}\
+                 #ENDCONDITIONAL\n{second}"
+            ),
+        )
+        .unwrap();
+        let id =
+            crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 100)
+                .unwrap()
+                .chart_id;
+        let mut session = load_prepared_play_session_for_chart(
+            &boot.library_db,
+            id,
+            &boot.profile_config,
+            PlaySessionOptions { assist: boot.profile_config.play.assist, ..Default::default() },
+        )
+        .unwrap()
+        .session;
+        let advance = |session: &mut GameSession, at: i64| {
+            session.audio_clock.pause_at(TimeUs(at));
+            bmz_gameplay::session::advance_session_frame(
+                session,
+                &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+            );
+        };
+        let assisted = |session: &GameSession| session.result_assist().level == AssistLevel::Assist;
+        advance(&mut session, 1_000_000);
+        assert_eq!(assisted(&session), before, "before {index}");
+        for (lane, at) in [(Lane::Key1, 4_000_000), (Lane::Key7, 12_000_000)] {
+            session.conditional.pending_inputs.push(InputEvent {
+                lane,
+                kind: InputKind::Press,
+                time: TimeUs(at),
+                source: InputSource::Human,
+                device_kind: InputDeviceKind::Keyboard,
+                scratch_direction: None,
+            });
+        }
+        if stop {
+            session.manually_stopped = true;
+            session.state = PlayState::Failed;
+            advance(&mut session, 1_100_000);
+        } else {
+            for at in (2_000_000..=30_000_000).step_by(500_000) {
+                advance(&mut session, at);
+            }
+        }
+        assert_eq!(assisted(&session), after, "after {index}");
+        if stop {
+            continue;
+        }
+        assert_eq!(session.state, PlayState::Finished, "{index}");
+        assert_eq!(session.score.ex_score(), 4, "{index}");
+        let (finished, score_db) = finish_lr2(&session, FinishResultMode::Normal);
+        let history = score_db.recent_history(10, 0).unwrap();
+        let best = score_db.best_scores_for_charts(&[score_key(&session)]).unwrap().pop().unwrap();
+        let expected = if after { (ClearType::AssistEasy, 0, 0) } else { (ClearType::Max, 1, 4) };
+        assert_eq!(
+            (finished.summary.clear_type, history.len(), best.ex_score),
+            expected,
+            "{index}"
+        );
+    }
+}
+
+#[test]
+fn an_lr2_play_with_constant_is_saved_as_light_assist() {
+    let mut session = lr2_submit_session();
+    session.set_constant_enabled(true);
+    session.set_constant_enabled(false);
+    let (finished, score_db) = finish_lr2(&session, FinishResultMode::Normal);
+
+    assert_eq!(finished.summary.clear_type, ClearType::LightAssistEasy);
+    assert!(score_db.recent_history(10, 0).unwrap().is_empty());
+    assert_eq!(finished.summary.ir_queued_jobs, 0);
+    let best = score_db.best_scores_for_charts(&[score_key(&session)]).unwrap().pop().unwrap();
+    assert_eq!(
+        (best.clear_type.as_str(), best.play_count, best.ex_score),
+        ("LightAssistEasy", 1, 0)
+    );
+}
+
+#[test]
+fn an_lr2_play_without_a_good_or_processed_note_leaves_no_record() {
+    let mut bad_only = lr2_submit_session();
+    bad_only.score.judges.fast_pgreat = 0;
+    bad_only.score.judges.fast_bad = 1;
+    let mut nothing = lr2_submit_session();
+    nothing.score.past_notes = 0;
+    for session in [&bad_only, &nothing] {
+        let (finished, score_db) = finish_lr2(session, FinishResultMode::Normal);
+        assert!(!finished.score_data_changed);
+        assert!(finished.stored.score_history_id <= 0);
+        assert!(score_db.recent_history(10, 0).unwrap().is_empty());
+        assert!(score_db.best_scores_for_charts(&[score_key(session)]).unwrap().is_empty());
+        assert_eq!(score_db.player_stats().unwrap().play_count, 0);
+    }
+
+    // One GOOD is enough, course stages are kept, and other rules are unchanged.
+    let mut one_good = bad_only;
+    one_good.score.judges.fast_good = 1;
+    let (finished, _) = finish_lr2(&one_good, FinishResultMode::Normal);
+    assert!(finished.stored.score_history_id > 0);
+    one_good.score.judges.fast_good = 0;
+    let (finished, _) = finish_lr2(&one_good, FinishResultMode::CourseStage);
+    assert!(finished.stored.score_history_id > 0);
+    one_good.rule_mode = bmz_gameplay::rule::RuleMode::Beatoraja;
+    let (finished, _) = finish_lr2(&one_good, FinishResultMode::Normal);
+    assert!(finished.stored.score_history_id > 0);
+}
+
+#[test]
+fn a_closed_full_combo_keeps_one_lamp_and_is_still_closed() {
+    let mut session = lr2_submit_session();
+    session.state = PlayState::Failed;
+    let (finished, score_db) = finish_lr2(&session, FinishResultMode::Normal);
+
+    assert!(finished.closed);
+    assert_eq!(finished.summary.clear_type, ClearType::FullCombo);
+    assert_eq!(score_db.recent_history(1, 0).unwrap()[0].clear_type, "FullCombo");
+    let applied = AppliedArrange::default();
+    let snapshot =
+        FinishSessionSnapshot::from_session(&session, ChartLnProfile::default(), &applied);
+    assert_eq!(snapshot.result.clear_type, ClearType::FullCombo);
+}
+
+#[test]
+fn constant_on_at_session_start_counts_as_used() {
+    use crate::config::profile_config::ProfileConfig;
+    use crate::screens::play_session::{PlaySessionOptions, build_game_session};
+
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    for on in [false, true] {
+        profile.lane.constant_enabled = on;
+        let built = build_game_session(Arc::new(chart()), &profile, PlaySessionOptions::default());
+        assert_eq!(built.constant_used, on);
+    }
+}
+
+/// The LR2 submission of a finished play, built as the queue builds it.
+fn lr2_submission(
+    session: &GameSession,
+    applied: &AppliedArrange,
+) -> crate::ir::types::IrScoreSubmission {
+    let snapshot = FinishSessionSnapshot::from_session(session, ChartLnProfile::default(), applied);
+    play_score_submission(PlayScoreSubmissionRequest {
+        snapshot: &snapshot,
+        played_at: 1_700_000_000,
+        score_key: score_key(session),
+        applied_arrange: applied,
+        source_ln_profile: ChartLnProfile::default(),
+        finish_mode: FinishResultMode::Normal,
+        chart_length_ms: None,
+        play_duration_ms: None,
+        device_type: InputDeviceKind::Keyboard,
+        idempotency_key: "key".into(),
+        replay_hash: None,
+    })
+}
+
+#[test]
+fn an_lr2_course_stage_with_constant_makes_the_course_assisted() {
+    let mut session = lr2_submit_session();
+    session.set_constant_enabled(true);
+    session.set_constant_enabled(false);
+    let (finished, score_db) = finish_lr2(&session, FinishResultMode::CourseStage);
+
+    // The course stage keeps the assisted result; its summary only shows the combo lamps.
+    assert_eq!(finished.result.clear_type, ClearType::LightAssistEasy);
+    assert_eq!(finished.summary.clear_type, ClearType::NoPlay);
+    assert_eq!(finished.summary.ir_queued_jobs, 0);
+    let best = score_db.best_scores_for_charts(&[score_key(&session)]).unwrap().pop().unwrap();
+    assert_eq!((best.play_count, best.ex_score), (1, 0));
+
+    // Without CONSTANT the same stage keeps its numeric score.
+    let plain = lr2_submit_session();
+    let (finished, score_db) = finish_lr2(&plain, FinishResultMode::CourseStage);
+    assert_ne!(finished.result.clear_type, ClearType::LightAssistEasy);
+    let best = score_db.best_scores_for_charts(&[score_key(&plain)]).unwrap().pop().unwrap();
+    assert!(best.ex_score > 0);
+}
+
+#[test]
+fn an_lr2_submission_without_a_seed_omits_seed_and_scheme() {
+    // A beatoraja seed on the arrangement is never sent as an LR2 seed.
+    let applied = AppliedArrange { seed: Some(12_345), ..Default::default() };
+    let payload = lr2_submission(&lr2_submit_session(), &applied);
+
+    for key in ["seed", "random_seed", "seed_scheme"] {
+        assert!(!payload.play_options.contains_key(key), "{key}");
+    }
+}
+
+#[test]
+fn ex_hard_and_assist_easy_lamps_are_mapped_and_the_gauge_is_final() {
+    use bmz_core::clear::GaugeType;
+
+    // Both notes are processed but the combo is broken, so the gauge decides the clear.
+    let broken_combo = |gauge_type| {
+        let mut session = lr2_submit_session();
+        session.scored_total_notes = 2;
+        session.score.past_notes = 2;
+        let mut gauge = bmz_gameplay::gauge::GaugeState::new(gauge_type, 160.0, 2);
+        gauge.set_initial_value(100.0);
+        session.gauge = gauge;
+        session
+    };
+
+    let ex_hard = broken_combo(GaugeType::ExHard);
+    let payload = lr2_submission(&ex_hard, &AppliedArrange::default());
+    assert_eq!((payload.result.clear.as_str(), payload.rule.gauge.as_str()), ("ExHard", "ExHard"));
+    let sent = crate::ir::bms_ir::score_as_sent(&payload);
+    assert_eq!((sent.result.clear.as_str(), sent.rule.gauge.as_str()), ("Hard", "ExHard"));
+
+    let assist_easy = broken_combo(GaugeType::AssistEasy);
+    let payload = lr2_submission(&assist_easy, &AppliedArrange::default());
+    assert_eq!(
+        (payload.result.clear.as_str(), payload.rule.gauge.as_str()),
+        ("LightAssistEasy", "AssistEasy")
+    );
+    assert_eq!(crate::ir::bms_ir::score_as_sent(&payload).result.clear, "Failed");
+
+    // GAS ended on ASSIST EASY: the gauge sent is the final one, not the one the play started with.
+    let mut shifted = lr2_submit_session();
+    shifted.scored_total_notes = 2;
+    shifted.score.past_notes = 2;
+    shifted.gauge = auto_shift_to_assist_easy_gauge();
+    let snapshot = FinishSessionSnapshot::from_session(
+        &shifted,
+        ChartLnProfile::default(),
+        &AppliedArrange::default(),
+    );
+    assert_ne!(snapshot.start_gauge, GaugeType::AssistEasy);
+    let payload = lr2_submission(&shifted, &AppliedArrange::default());
+    assert_eq!(payload.rule.gauge, "AssistEasy");
+    assert_eq!(crate::ir::bms_ir::score_as_sent(&payload).result.clear, "Failed");
+}
+
+#[test]
+fn other_rules_submissions_are_unchanged() {
+    use bmz_gameplay::rule::RuleMode;
+
+    let applied = AppliedArrange {
+        arrange: crate::select_options::ArrangeOption::Random,
+        seed: Some(12_345),
+        lr2_seed: Some(4_979),
+        ..Default::default()
+    };
+    let expected_keys = [
+        "applied_double_option",
+        "arrange_1p",
+        "arrange_2p",
+        "device_type",
+        "double_option",
+        "kaleid",
+        "option",
+        "random_seed",
+        "rule_mode",
+        "seed",
+        "seed_scheme",
+        "source_kind",
+    ];
+    for rule_mode in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
+        let mut session = lr2_submit_session();
+        session.rule_mode = rule_mode;
+        let payload = lr2_submission(&session, &applied);
+
+        let mut keys: Vec<&str> = payload.play_options.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, expected_keys, "{rule_mode:?}");
+        assert_eq!(
+            payload.play_options["seed_scheme"],
+            serde_json::json!(crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1),
+            "{rule_mode:?}"
+        );
+        assert_eq!(payload.play_options["seed"], serde_json::json!("12345"), "{rule_mode:?}");
+    }
+}
+
+#[test]
+fn gauge_auto_shift_names_match_the_wire_form() {
+    use bmz_gameplay::gauge::GaugeAutoShiftMode;
+
+    for (mode, name) in [
+        (GaugeAutoShiftMode::Off, "Off"),
+        (GaugeAutoShiftMode::Continue, "Continue"),
+        (GaugeAutoShiftMode::HardToGroove, "HardToGroove"),
+        (GaugeAutoShiftMode::BestClear, "BestClear"),
+        (GaugeAutoShiftMode::SelectToUnder, "SelectToUnder"),
+    ] {
+        let mut session = lr2_submit_session();
+        session.gauge.auto_shift_mode = mode;
+        let payload = lr2_submission(&session, &AppliedArrange::default());
+        assert_eq!(payload.play_options["gauge_auto_shift"], serde_json::json!(name));
+    }
+}
+
+#[test]
+fn a_five_or_seven_key_g_battle_play_sends_g_battle_true() {
+    use crate::select_options::SessionMode;
+
+    for key_mode in [KeyMode::K5, KeyMode::K7] {
+        let mut session = lr2_submit_session();
+        Arc::make_mut(&mut session.chart).metadata.key_modes =
+            bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
+        session.session_mode_index =
+            crate::skin_extension::session_mode_index(SessionMode::GBattle) as u8;
+        let payload = lr2_submission(&session, &AppliedArrange::default());
+
+        assert_eq!(payload.play_options["g_battle"], serde_json::json!(true), "{key_mode:?}");
+        crate::ir::bms_ir::ensure_score_payload_supported(&payload).unwrap();
+    }
+}
+
 #[test]
 fn saved_replay_preserves_two_lr2_repolls_at_one_conventional_scoring_time() {
     use bmz_core::input::{InputEvent, ScratchDirection};
@@ -3716,4 +4523,486 @@ fn saved_lr2_repoll_keeps_grace_on_the_reordered_late_edge() {
             );
         }
     }
+}
+
+#[test]
+fn lr2_course_stage_replay_keeps_its_course_gauge_as_a_single_song() {
+    use crate::config::profile_config::ProfileConfig;
+    use crate::screens::play_session::{Lr2CourseGauge, PlaySessionOptions, build_game_session};
+    use bmz_gameplay::gauge::LegacyCourseType;
+
+    let mut chart = chart();
+    chart.metadata.source_format = bmz_chart::model::ChartSourceFormat::Bms;
+    chart.lane_notes[Lane::Key1.index()][0].time = TimeUs(1_000_000);
+    chart.end_time = TimeUs(1_000_000);
+    let chart = Arc::new(chart);
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.play.rule_mode = RuleMode::Lr2;
+    profile.play.additional_rules = vec![RuleMode::Beatoraja];
+
+    for (course, kind, gauge) in [
+        (LegacyCourseType::Grade, "grade", GaugeType::Normal),
+        (LegacyCourseType::Other, "other", GaugeType::Easy),
+    ] {
+        let mut live = build_game_session(
+            chart.clone(),
+            &profile,
+            PlaySessionOptions {
+                lr2_course: Some(Lr2CourseGauge { course, gauge }),
+                ..Default::default()
+            },
+        );
+        finish_comparison_play(&mut live, Some(TimeUs(1_000_000)));
+        let saved = saved_primary_replay(&live);
+        assert_eq!(saved.lr2_course_gauge.as_deref(), Some(kind));
+        assert_eq!(saved.recorded_gauge_type(), Some(gauge));
+
+        let options = |rule_mode| {
+            let mut start = crate::screens::play_start::PlayStartOptions::default();
+            crate::screens::play_start::apply_replay(&mut start, &saved).unwrap();
+            let mut options = crate::screens::play_start::play_session_options_from_start(
+                &Default::default(),
+                start,
+            );
+            options.rule_mode = rule_mode;
+            options
+        };
+        let mut replay = build_game_session(chart.clone(), &profile, options(RuleMode::Lr2));
+        assert_eq!(replay.gauge.legacy_course, Some(course));
+        assert_eq!(replay.gauge.selected, gauge);
+        assert_eq!(replay.gauge.current().legacy_hp, Some(100.0));
+        // The course gauge belongs to LR2: another rule scores the single gauge.
+        let comparison = &replay.comparisons[0].session.gauge;
+        assert_eq!(comparison.legacy_course, None);
+        assert_eq!(comparison.selected, gauge);
+        finish_comparison_play(&mut replay, None);
+        assert_eq!(replay.gauge.current().value, live.gauge.current().value);
+
+        // With LR2 as the comparison rule of the same recording.
+        let mut beatoraja = profile.clone();
+        beatoraja.play.rule_mode = RuleMode::Beatoraja;
+        beatoraja.play.additional_rules = vec![RuleMode::Lr2];
+        let mut file = saved.clone();
+        file.rule_mode = Some(RuleMode::Beatoraja);
+        let compared = build_game_session(
+            chart.clone(),
+            &beatoraja,
+            PlaySessionOptions {
+                replay_player: Some(file.player()),
+                gauge_override: Some(gauge),
+                replay_gauge: Some(gauge),
+                compare_rules: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(compared.gauge.legacy_course, None);
+        assert_eq!(compared.comparisons[0].session.gauge.legacy_course, Some(course));
+
+        // A value written by another program leaves the replay readable.
+        let mut unknown = saved.clone();
+        unknown.lr2_course_gauge = Some("unknown".to_string());
+        assert_eq!(unknown.player().recorded_lr2_course, None);
+    }
+
+    // A single play records no course.
+    let mut live = build_game_session(chart, &profile, Default::default());
+    finish_comparison_play(&mut live, Some(TimeUs(1_000_000)));
+    assert_eq!(saved_primary_replay(&live).lr2_course_gauge, None);
+}
+
+/// An LR2 grade stage: NORMAL with gauge auto shift CONTINUE.
+fn finished_lr2_grade_stage(
+    chart: PlayableChart,
+    inputs: &[(Lane, InputKind, i64)],
+    mines: &[(i64, f64)],
+) -> (FinishedPlaySession, GameSession, crate::screens::course_session::ActiveCourseSession) {
+    let start = crate::screens::play_start::PlayStartOptions {
+        gauge: Some(crate::config::profile_config::GaugeTypeConfig::Normal),
+        gauge_auto_shift: crate::config::profile_config::GaugeAutoShiftConfig::Continue,
+        ..Default::default()
+    };
+    finished_lr2_stage(
+        chart,
+        inputs,
+        mines,
+        bmz_core::course::CourseClassConstraint::Grade,
+        start,
+        2,
+    )
+}
+
+/// Plays `inputs` on an LR2 course stage, finishes it, and puts it first in a
+/// course of `stages` stages.
+fn finished_lr2_stage(
+    mut chart: PlayableChart,
+    inputs: &[(Lane, InputKind, i64)],
+    mines: &[(i64, f64)],
+    class: bmz_core::course::CourseClassConstraint,
+    mut start: crate::screens::play_start::PlayStartOptions,
+    stages: usize,
+) -> (FinishedPlaySession, GameSession, crate::screens::course_session::ActiveCourseSession) {
+    use crate::config::profile_config::ProfileConfig;
+    use crate::screens::play_session::build_game_session;
+    use bmz_gameplay::rule::RuleMode;
+
+    chart.metadata.key_modes =
+        bmz_core::key_mode::PlayKeyModes::from_import(bmz_core::lane::KeyMode::K7);
+    // A last mine that no input reaches: LR2 judges a press on a lane with no
+    // objects left as a POOR.
+    let end = chart.end_time.0;
+    chart.lane_notes[Lane::Key2.index()] = mines
+        .iter()
+        .copied()
+        .chain([(end - 100_000, 0.0)])
+        .zip(1000..)
+        .map(|((time, damage), id)| NoteEvent {
+            id: NoteId(id),
+            lane: Lane::Key2,
+            kind: NoteKind::Mine,
+            tick: ChartTick(bmz_chart::timing::us_to_ticks(time, 120.0)),
+            sub_tick: 0,
+            time: TimeUs(time),
+            sound: None,
+            layered_sounds: Vec::new(),
+            damage: Some(damage),
+        })
+        .collect();
+    let events = inputs
+        .iter()
+        .map(|&(lane, kind, time)| bmz_core::replay::ReplayEvent {
+            applied_after: None,
+            lane,
+            kind,
+            time: TimeUs(time),
+            device_kind: Default::default(),
+            scratch_direction: None,
+        })
+        .collect();
+    let mut replay = crate::storage::replay::ReplayFile::new(
+        [1; 32],
+        1,
+        None,
+        crate::select_options::ArrangeOption::Normal,
+        None,
+        None,
+        events,
+    );
+    replay.rule_mode = Some(RuleMode::Lr2);
+    replay.judge_revision = crate::storage::replay::REPLAY_JUDGE_REVISION;
+    // A replay takes its recorded branches: the first one, for a dynamic chart.
+    if chart.metadata.conditional.is_some() {
+        replay = replay.with_branch_decisions(Some(vec![bmz_core::replay::BranchDecision {
+            block: 0,
+            branch: 0,
+            time: TimeUs(1),
+        }]));
+    }
+
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.rule_mode = RuleMode::Lr2;
+    // The replay only supplies the inputs; the play is that of `start`.
+    let mut replayed = crate::screens::play_start::PlayStartOptions::default();
+    crate::screens::play_start::apply_replay(&mut replayed, &replay).unwrap();
+    crate::screens::play_start::apply_course_constraints(
+        &mut start,
+        &bmz_core::course::CourseConstraints { class, ..Default::default() },
+    );
+    let defaults = Default::default();
+    let mut options = crate::screens::play_start::play_session_options_from_start(&defaults, start);
+    options.replay_player =
+        crate::screens::play_start::play_session_options_from_start(&defaults, replayed)
+            .replay_player;
+    let mut session = build_game_session(Arc::new(chart), &profile, options);
+    let mut queue = bmz_audio::queue::ScheduledSoundQueue::new();
+    for time in (0..=end + 2_000_000).step_by(16_000) {
+        session.audio_clock.pause_at(TimeUs(time));
+        bmz_gameplay::session::advance_session_frame(&mut session, &mut queue);
+    }
+    // Auto shift plays on; without it a dead gauge closes the play.
+    if session.state != PlayState::Failed {
+        session.state = PlayState::Finished;
+    } else {
+        assert!(!session.gauge.auto_shift);
+    }
+
+    let root = make_temp_dir("lr2-course-progress");
+    let finished = finish_with_all_providers(
+        &mut open_score_db(),
+        &mut open_network_db(),
+        &profile_paths(&root),
+        &session,
+        1_700_000_000,
+    );
+    let mut course =
+        crate::screens::course_session::tests::make_partial_session(stages, Vec::new());
+    course.rule_mode = RuleMode::Lr2;
+    course.course_total_notes = session.chart.total_notes;
+    course.current_index = 1;
+    course.entry_start_options = vec![Default::default(); stages];
+    course.entry_results.push(crate::screens::course_session::CourseEntryResult {
+        chart_id: 1,
+        finished: finished.clone(),
+    });
+    (finished, session, course)
+}
+
+fn key1_note(id: u32, time: i64) -> NoteEvent {
+    NoteEvent {
+        id: NoteId(id),
+        lane: Lane::Key1,
+        kind: NoteKind::Tap,
+        tick: ChartTick(bmz_chart::timing::us_to_ticks(time, 120.0)),
+        sub_tick: 0,
+        time: TimeUs(time),
+        sound: None,
+        layered_sounds: Vec::new(),
+        damage: None,
+    }
+}
+
+#[test]
+fn lr2_course_stops_on_a_dead_gauge_even_on_a_full_combo() {
+    // 100 GOODs, then an empty POOR and a PGREAT on the last note.
+    let mut notes: Vec<_> =
+        (0..100).map(|i| key1_note(i + 1, 1_000_000 + i64::from(i) * 250_000)).collect();
+    notes.push(key1_note(101, 28_000_000));
+    let mut inputs =
+        vec![(Lane::Key2, InputKind::Press, 400_000), (Lane::Key2, InputKind::Release, 600_000)];
+    for note in &notes[..100] {
+        inputs.push((Lane::Key1, InputKind::Press, note.time.0 + 70_000));
+        inputs.push((Lane::Key1, InputKind::Release, note.time.0 + 110_000));
+    }
+    inputs.extend([
+        (Lane::Key2, InputKind::Press, 26_400_000),
+        (Lane::Key2, InputKind::Release, 26_600_000),
+        (Lane::Key1, InputKind::Press, 27_500_000),
+        (Lane::Key1, InputKind::Release, 27_540_000),
+        (Lane::Key1, InputKind::Press, 28_000_000),
+    ]);
+    let mut chart = chart();
+    chart.lane_notes[Lane::Key1.index()] = notes;
+    chart.total_notes = 101;
+    chart.end_time = TimeUs(29_000_000);
+
+    let (finished, session, course) =
+        finished_lr2_grade_stage(chart, &inputs, &[(500_000, 50.0), (26_500_000, 51.0)]);
+
+    let judges = &session.score.judges;
+    assert_eq!(judges.fast_good + judges.slow_good, 100);
+    // LR2 counts a hit mine here too.
+    assert_eq!(judges.fast_empty_poor + judges.slow_empty_poor, 3);
+    assert_eq!(judges.fast_pgreat + judges.slow_pgreat, 1);
+    assert!(session.gauge.gauges.iter().all(|gauge| gauge.legacy_hp == Some(0.0)));
+    // The stage keeps its full combo.
+    assert_eq!(finished.result.clear_type, ClearType::FullCombo);
+    assert!(finished.ends_course());
+    assert!(course.next_stage_start().is_none());
+    let result = course.into_result();
+    assert_eq!((result.played_entries, result.total_entries), (1, 2));
+    assert_eq!(result.final_clear_type, ClearType::Failed);
+    assert!(result.course_failed && !result.course_clear);
+}
+
+#[test]
+fn lr2_course_goes_on_at_exactly_hp_two() {
+    // A mine leaves GROOVE at exactly 2. With a second note, an early press on
+    // it then takes the gauge below 2.
+    for (early_press, hp, goes_on) in [(false, 2.0, true), (true, 0.0, false)] {
+        let mut chart = chart();
+        chart.lane_notes[Lane::Key1.index()] = vec![key1_note(1, 1_000_000)];
+        chart.total_notes = 1;
+        chart.end_time = TimeUs(6_000_000);
+        let mut inputs = vec![
+            (Lane::Key1, InputKind::Press, 1_000_000),
+            (Lane::Key1, InputKind::Release, 1_040_000),
+            (Lane::Key2, InputKind::Press, 1_900_000),
+            (Lane::Key2, InputKind::Release, 2_200_000),
+        ];
+        if early_press {
+            chart.lane_notes[Lane::Key1.index()].push(key1_note(2, 5_000_000));
+            chart.total_notes = 2;
+            inputs.extend([
+                (Lane::Key1, InputKind::Press, 4_500_000),
+                (Lane::Key1, InputKind::Release, 4_540_000),
+                (Lane::Key1, InputKind::Press, 5_000_000),
+            ]);
+        }
+
+        let (finished, session, course) =
+            finished_lr2_grade_stage(chart, &inputs, &[(2_000_000, 98.0)]);
+
+        assert_eq!(session.gauge.current().legacy_hp, Some(hp), "{early_press}");
+        // Only PGREATs: the stage is a full combo either way.
+        assert!(
+            matches!(finished.result.clear_type, ClearType::FullCombo | ClearType::Max),
+            "{early_press}: {:?}",
+            finished.result.clear_type
+        );
+        assert_eq!(!finished.ends_course(), goes_on, "{early_press}");
+        assert_eq!(course.next_stage_start().is_some(), goes_on, "{early_press}");
+    }
+}
+
+#[test]
+fn lr2_course_best_clear_judges_the_last_stage_with_its_floor() {
+    use crate::config::profile_config::{
+        BottomShiftableGaugeConfig as Floor, GaugeAutoShiftConfig, GaugeTypeConfig,
+    };
+
+    // 59 POORs and a PGREAT leave only EASY.
+    let mut chart = chart();
+    chart.lane_notes[Lane::Key1.index()] =
+        (0..60).map(|i| key1_note(i + 1, 1_000_000 + i64::from(i) * 250_000)).collect();
+    chart.total_notes = 60;
+    chart.end_time = TimeUs(18_000_000);
+    let inputs = [(Lane::Key1, InputKind::Press, 15_750_000)];
+
+    for selected in [GaugeTypeConfig::Easy, GaugeTypeConfig::AssistEasy] {
+        for (floor, gauge, clear) in [
+            (Floor::Normal, GaugeType::Normal, ClearType::Failed),
+            (Floor::Easy, GaugeType::Easy, ClearType::Easy),
+        ] {
+            for stages in [2, 1] {
+                let label = format!("{selected:?} {floor:?} of {stages}");
+                let start = crate::screens::play_start::PlayStartOptions {
+                    gauge: Some(selected),
+                    gauge_auto_shift: GaugeAutoShiftConfig::BestClear,
+                    bottom_shiftable_gauge: floor,
+                    ..Default::default()
+                };
+                let (finished, session, course) = finished_lr2_stage(
+                    chart.clone(),
+                    &inputs,
+                    &[],
+                    bmz_core::course::CourseClassConstraint::None,
+                    start,
+                    stages,
+                );
+
+                let easy = session
+                    .gauge
+                    .gauges
+                    .iter()
+                    .find(|gauge| gauge.definition.gauge_type == GaugeType::Easy)
+                    .and_then(|gauge| gauge.legacy_hp)
+                    .unwrap();
+                assert!((easy - 15.96).abs() < 0.01, "{label}: {easy}");
+                assert_eq!(session.gauge.selected, gauge, "{label}");
+                assert_eq!(finished.result.gauge_type, gauge, "{label}");
+                assert_eq!(finished.result.clear_type, clear, "{label}");
+                if stages == 2 {
+                    let goes_on = clear != ClearType::Failed;
+                    assert_eq!(course.next_stage_start().is_some(), goes_on, "{label}");
+                } else {
+                    assert_eq!(course.into_result().final_clear_type, clear, "{label}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn lr2_course_stage_without_notes_keeps_the_exact_hp() {
+    use bmz_core::course::CourseClassConstraint;
+
+    let start = || crate::screens::play_start::PlayStartOptions {
+        gauge: Some(crate::config::profile_config::GaugeTypeConfig::Normal),
+        ..Default::default()
+    };
+    // PGREAT, a missed note, then a mine that leaves GROOVE just at or above 2.
+    for (damage, hp, clear) in
+        [(96.0, 2.0, ClearType::Failed), (95.999999999, 2.000000001, ClearType::Normal)]
+    {
+        let mut first = chart();
+        first.lane_notes[Lane::Key1.index()] =
+            vec![key1_note(1, 1_000_000), key1_note(2, 1_500_000)];
+        first.total_notes = 2;
+        first.end_time = TimeUs(3_000_000);
+        let inputs = [
+            (Lane::Key1, InputKind::Press, 1_000_000),
+            (Lane::Key1, InputKind::Release, 1_040_000),
+            (Lane::Key2, InputKind::Press, 1_900_000),
+        ];
+        let mut bgm_only = chart();
+        bgm_only.lane_notes[Lane::Key1.index()] = Vec::new();
+        bgm_only.total_notes = 0;
+        bgm_only.end_time = TimeUs(3_000_000);
+
+        // The stage without notes as the last one, then as a middle one.
+        for stages in [2, 3] {
+            let (_, _, mut course) = finished_lr2_stage(
+                first.clone(),
+                &inputs,
+                &[(2_000_000, damage)],
+                CourseClassConstraint::None,
+                start(),
+                stages,
+            );
+            let (_, _, options) = course.next_stage_start().unwrap();
+            let (finished, _, _) = finished_lr2_stage(
+                bgm_only.clone(),
+                &[],
+                &[],
+                CourseClassConstraint::None,
+                options,
+                stages,
+            );
+            course
+                .entry_results
+                .push(crate::screens::course_session::CourseEntryResult { chart_id: 2, finished });
+            course.current_index = 2;
+
+            if stages == 2 {
+                assert_eq!(course.into_result().final_clear_type, clear, "{hp}");
+            } else {
+                let (_, _, options) = course.next_stage_start().unwrap();
+                let groove = options
+                    .initial_gauge_values
+                    .unwrap()
+                    .into_iter()
+                    .find(|value| value.gauge_type == GaugeType::Normal)
+                    .unwrap();
+                assert!((groove.legacy_hp.unwrap() - hp).abs() < 1e-12, "{hp}: {groove:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn lr2_course_fails_on_poors_that_a_branch_brings_to_an_empty_last_stage() {
+    use std::io::Write;
+
+    // Sixty notes, only in the branch that an empty chart's RATE of 100 takes.
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let measures: String =
+        (1..=4).map(|measure| format!("#00{measure}11:{}\n", "01".repeat(15))).collect();
+    write!(
+        file,
+        "#BPM 120\n#WAV01 a.wav\n#CONDITIONAL 0\n#WHEN RATE==100\n{measures}#DEFAULT\n#ENDCONDITIONAL\n"
+    )
+    .unwrap();
+    let chart = bmz_chart::import::import_chart(file.path(), Some(1), false).unwrap().chart;
+    assert_eq!(chart.total_notes, 0);
+    let mut chart = chart;
+    chart.end_time = TimeUs(12_000_000);
+
+    let start = crate::screens::play_start::PlayStartOptions {
+        gauge: Some(crate::config::profile_config::GaugeTypeConfig::Normal),
+        ..Default::default()
+    };
+    let (finished, session, course) = finished_lr2_stage(
+        chart,
+        &[(Lane::Key1, InputKind::Press, 2_000_000)],
+        &[],
+        bmz_core::course::CourseClassConstraint::None,
+        start,
+        1,
+    );
+
+    assert_eq!(session.scored_total_notes, 60);
+    let judges = &session.score.judges;
+    assert_eq!(judges.fast_pgreat + judges.slow_pgreat, 1);
+    assert_eq!(judges.fast_poor + judges.slow_poor, 59);
+    assert_eq!(finished.result.gauge_value, 0.0);
+    assert_eq!(course.into_result().final_clear_type, ClearType::Failed);
 }

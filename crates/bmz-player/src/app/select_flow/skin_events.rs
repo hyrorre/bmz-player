@@ -43,6 +43,8 @@ impl WinitApp {
         // Lua custom events can request play without a fresh key or pointer event.
         if self.select_navigation_pending()
             || self.ui.egui.as_ref().is_some_and(EguiLayer::import_deletion_blocks_input)
+            // The volumes of the mixer stay adjustable while something is decided in a room.
+            || (self.arena_select_locked() && !(20..=29).contains(&event_id))
         {
             return;
         }
@@ -131,14 +133,9 @@ impl WinitApp {
             16 | 315 if self.arena_blocks_ordinary_play() => {
                 self.arena_refuses_ordinary_play();
             }
-            16 => {
-                self.set_session_mode(SessionMode::Autoplay);
-                self.enter_or_play_selected();
-            }
-            315 => {
-                self.set_session_mode(SessionMode::Practice);
-                self.enter_or_play_selected();
-            }
+            // AUTO / PRACTICE apply to this start only: the SESSION MODE setting is kept.
+            16 => self.with_session_mode_once(SessionMode::Autoplay, Self::enter_or_play_selected),
+            315 => self.with_session_mode_once(SessionMode::Practice, Self::enter_or_play_selected),
             // beatoraja event 19 starts the currently selected replay slot.
             19 => {
                 if !self.start_selected_replay_slot() {
@@ -684,7 +681,7 @@ impl WinitApp {
     }
 
     pub(super) fn toggle_select_constant(&mut self) {
-        if !self.begin_selected_play_mode_edit() {
+        if self.arena_options_fixed() || !self.begin_selected_play_mode_edit() {
             return;
         }
         self.boot.profile_config.lane.constant_enabled =

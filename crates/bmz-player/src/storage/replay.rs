@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use bmz_chart::kaleid::KaleidPlayEvidence;
 use bmz_core::clear::GaugeType;
 use bmz_core::replay::{ReplayEvent, ReplayScorePosition};
-use bmz_gameplay::gauge::GaugeAutoShiftMode;
+use bmz_gameplay::gauge::{GaugeAutoShiftMode, LegacyCourseType};
 use bmz_gameplay::judge::model::JudgeAlgorithm;
 use bmz_gameplay::judge::window::DxPopJudgeRevision;
 use bmz_gameplay::replay::ReplayPlayer;
@@ -45,8 +45,10 @@ const BMZ_MODIFIERS_REPLAY_VERSION: u32 = 13;
 /// LR2 (older replays play them on BMZ's clock).
 /// Revision 9 matches beatoraja 0.9.0 recovery precision, FiveKeys EX-HARD and GAUGE_LR2 damage.
 /// Revision 10 uses LR2's nine-key chart reader for native PMS and DSC.
-pub const REPLAY_JUDGE_REVISION: u32 = 10;
+/// Revision 11 scores LR2 courses with OpenLR2's course gauges.
+pub const REPLAY_JUDGE_REVISION: u32 = 11;
 const LR2_NINE_KEY_REVISION: u32 = 10;
+const LR2_COURSE_GAUGE_REVISION: u32 = 11;
 
 /// The first judge revision that reads the branches of a dynamic `#CONDITIONAL` chart with
 /// OpenLR2's clock under LR2.
@@ -111,6 +113,10 @@ pub struct ReplayFile {
     /// Missing on older native and imported replays: preserve standard damage.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub assist_easy_equal_damage: bool,
+    /// Set when `gauge_type` was an LR2 course gauge: `grade` or `other`.
+    /// Readers that do not know the field or the value play the single gauge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lr2_course_gauge: Option<String>,
     /// beatoraja H-RANDOM/ALL-SCR key-lane threshold. The source `.brd`
     /// does not carry it, so importers may recover it from config_player.json.
     #[serde(default)]
@@ -209,7 +215,15 @@ impl RecordedBmzModifiers {
         assist.mine_mode = self.mine_mode;
     }
 
-    pub(super) fn active(self) -> bool {
+    /// Whether a setting here rebuilds the chart even where it has nothing to do. LN and mine
+    /// removal leave a chart without them as it was, and count as an assist where they do not.
+    pub(crate) fn changes_unassisted_chart(self) -> bool {
+        self.scroll_mode != AssistScrollMode::Off
+            || !matches!(self.long_note_mode, AssistLongNoteMode::Off | AssistLongNoteMode::Remove)
+            || !matches!(self.mine_mode, AssistMineMode::Off | AssistMineMode::Remove)
+    }
+
+    pub(crate) fn active(self) -> bool {
         self.scroll_mode != AssistScrollMode::Off
             || self.long_note_mode != AssistLongNoteMode::Off
             || self.mine_mode != AssistMineMode::Off
@@ -407,7 +421,13 @@ impl ReplayFile {
             legacy_bmson_rank: self.judge_revision < 6 && !self.input_excludes_start_margin,
             legacy_rank_headers: self.judge_revision < 7 && !self.input_excludes_start_margin,
             legacy_beatoraja_gauge: self.judge_revision < 9,
+            legacy_lr2_course_gauge: self.judge_revision < LR2_COURSE_GAUGE_REVISION,
             assist_easy_equal_damage: self.assist_easy_equal_damage,
+            recorded_lr2_course: self.recorded_lr2_course(),
+            recorded_lr2_course_auto_shift: self
+                .recorded_lr2_course()
+                .and_then(|_| self.recorded_gauge_auto_shift())
+                .map(|recorded| (recorded.mode, recorded.bottom_shiftable_gauge)),
             dx_pop_judge_revision: match self.judge_revision {
                 0 => DxPopJudgeRevision::Legacy,
                 1..=4 => DxPopJudgeRevision::V1ToV4,
@@ -523,6 +543,7 @@ impl ReplayFile {
             gauge_auto_shift: None,
             bottom_shiftable_gauge: None,
             assist_easy_equal_damage: false,
+            lr2_course_gauge: None,
             h_random_threshold_ms: None,
             seven_to_nine: None,
             beatoraja_chart_modifiers: None,
@@ -667,6 +688,30 @@ impl ReplayFile {
 
     pub fn recorded_gauge_type(&self) -> Option<GaugeType> {
         gauge_type_from_str(&self.gauge_type)
+    }
+
+    pub fn with_lr2_course_gauge(mut self, course: Option<LegacyCourseType>) -> Self {
+        self.lr2_course_gauge = course.map(|course| {
+            match course {
+                LegacyCourseType::Grade => "grade",
+                LegacyCourseType::Other => "other",
+            }
+            .to_string()
+        });
+        self
+    }
+
+    fn recorded_lr2_course(&self) -> Option<(LegacyCourseType, GaugeType)> {
+        let course = match self.lr2_course_gauge.as_deref()? {
+            "grade" => LegacyCourseType::Grade,
+            "other" => LegacyCourseType::Other,
+            _ => return None,
+        };
+        let gauge = self.recorded_gauge_type()?;
+        // A course has no other gauges; ignore an inconsistent (edited) file.
+        let offered = matches!(gauge, GaugeType::Normal | GaugeType::Hard | GaugeType::Hazard)
+            || (gauge == GaugeType::Easy && course == LegacyCourseType::Other);
+        offered.then_some((course, gauge))
     }
 
     pub fn with_gauge_auto_shift(mut self, auto_shift: RecordedGaugeAutoShift) -> Self {
@@ -1263,6 +1308,46 @@ fn hex_digit(byte: u8) -> Result<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lr2_course_gauge_is_restored_only_with_a_gauge_of_that_course() {
+        use GaugeType as G;
+        let replay = ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, vec![]);
+        for gauge in [
+            G::AssistEasy,
+            G::Easy,
+            G::Normal,
+            G::Hard,
+            G::ExHard,
+            G::Hazard,
+            G::Class,
+            G::ExClass,
+            G::ExHardClass,
+        ] {
+            for course in [LegacyCourseType::Grade, LegacyCourseType::Other] {
+                let recorded = replay
+                    .clone()
+                    .with_playback_metadata(DoubleOption::Off, gauge, None)
+                    .with_lr2_course_gauge(Some(course))
+                    .player()
+                    .recorded_lr2_course;
+                let offered = matches!(gauge, G::Normal | G::Hard | G::Hazard)
+                    || (gauge == G::Easy && course == LegacyCourseType::Other);
+                assert_eq!(recorded, offered.then_some((course, gauge)), "{course:?} {gauge:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn replay_revision_selects_lr2_course_gauge() {
+        let mut replay =
+            ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, vec![]);
+        assert!(!replay.player().legacy_lr2_course_gauge);
+        for (revision, legacy) in [(0, true), (10, true), (REPLAY_JUDGE_REVISION, false)] {
+            replay.judge_revision = revision;
+            assert_eq!(replay.player().legacy_lr2_course_gauge, legacy, "revision {revision}");
+        }
+    }
+
     #[test]
     fn conditional_clock_follows_the_judge_revision() {
         let mut replay =

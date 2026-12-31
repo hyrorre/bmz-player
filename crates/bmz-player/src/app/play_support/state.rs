@@ -96,7 +96,7 @@ pub(in crate::app) fn apply_profile_lane_settings_to_session(
     // CONSTANT は実効 SPEED を変えるため、緑数字・HS を求める前に反映する。
     if constant_changed {
         let display_hispeed = crate::screens::play_snapshot::display_hispeed_for_session(session);
-        session.constant_enabled = profile.constant_enabled && !practice_mode;
+        session.set_constant_enabled(profile.constant_enabled && !practice_mode);
         if session.hsfix_index == crate::skin_extension::hsfix_index(HsFixOption::MainBpm) as i32 {
             session.hsfix_base_bpm = crate::screens::play_session::main_bpm_for_chart(
                 &session.chart,
@@ -259,6 +259,30 @@ pub(in crate::app) fn session_mode_from_profile(play: &PlayDefaultsConfig) -> Se
     } else {
         SessionMode::Normal
     })
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(in crate::app) struct AutoplayStartFacts {
+    pub(in crate::app) started: SessionMode,
+    pub(in crate::app) setting: SessionMode,
+    /// AUTO / PRACTICE button (or a course retry) that chose the mode of this start only.
+    pub(in crate::app) once: bool,
+    pub(in crate::app) replay: bool,
+    pub(in crate::app) folder_autoplay: bool,
+    pub(in crate::app) from_cli: bool,
+    pub(in crate::app) viewer: bool,
+}
+
+/// Whether the SESSION MODE setting started this play as AUTOPLAY, so that the setting goes back
+/// to NORMAL with the return to the select screen.
+pub(in crate::app) const fn starts_setting_autoplay(facts: AutoplayStartFacts) -> bool {
+    facts.started.primary_autoplay()
+        && facts.setting.primary_autoplay()
+        && !facts.once
+        && !facts.replay
+        && !facts.folder_autoplay
+        && !facts.from_cli
+        && !facts.viewer
 }
 
 pub(in crate::app) fn normalize_session_mode_for_course(options: &mut PlayStartOptions) {

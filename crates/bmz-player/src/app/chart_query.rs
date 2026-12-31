@@ -1,5 +1,5 @@
 //! Read-only chart queries shared by player integrations.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 
@@ -19,6 +19,11 @@ mod tests;
 pub(super) enum Query {
     Selected,
     Lookup([u8; 32]),
+    /// Only the player knows the source loaded before READY.
+    Playback {
+        sha256: [u8; 32],
+        source: Arc<Path>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -122,6 +127,7 @@ pub(super) struct Snapshot {
     profile_root: PathBuf,
     blocked_roots: Vec<PathEntry>,
     sha256: [u8; 32],
+    play_source: Option<Arc<Path>>,
 }
 
 // Table hints can refer to charts that are not installed.
@@ -144,12 +150,16 @@ impl WinitApp {
         {
             return Err(QueryError::Busy);
         }
-        let sha256 = match query {
-            Query::Lookup(hash) => hash,
-            Query::Selected => selected_hash(
-                self.select_scene_ready() && !self.search_text_active(),
-                self.selected_chart_row(),
-            )?,
+        let (sha256, play_source) = match query {
+            Query::Playback { sha256, source } => (sha256, Some(source)),
+            Query::Lookup(hash) => (hash, None),
+            Query::Selected => (
+                selected_hash(
+                    self.select_scene_ready() && !self.search_text_active(),
+                    self.selected_chart_row(),
+                )?,
+                None,
+            ),
         };
         Ok(Snapshot {
             library_path: self.boot.app_paths.library_db.clone(),
@@ -164,6 +174,7 @@ impl WinitApp {
                 .cloned()
                 .collect(),
             sha256,
+            play_source,
         })
     }
 }
@@ -176,12 +187,14 @@ impl Snapshot {
     }
 
     fn resolve_with(&self, readable: impl FnMut(&ChartSource) -> bool) -> Option<ChartInfo> {
-        // Release the SQLite snapshot before touching songs, archives or
-        // settings. Slow file I/O must not pin a WAL reader during a rescan.
-        let (candidates, paths) = {
-            let db = LibraryDatabase::open_read_only(&self.library_path).ok()?;
-            db.chart_query_snapshot(self.sha256).ok()?
-        };
+        // data_version is only comparable on the same connection. Sample it
+        // before the snapshot. The transaction ends inside chart_query_snapshot
+        // so slow file I/O never pins a WAL reader.
+        let db = LibraryDatabase::open_read_only(&self.library_path).ok()?;
+        let data_version =
+            || db.conn().query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)).ok();
+        let version = data_version()?;
+        let (candidates, paths) = db.chart_query_snapshot(self.sha256).ok()?;
         if candidates.is_empty() {
             return None;
         }
@@ -191,12 +204,31 @@ impl Snapshot {
         if self.blocks_any_copy(&saved, &paths) {
             return None;
         }
-        let chart = candidates.into_iter().find(readable)?.chart;
+        let source = candidates.into_iter().find(readable)?;
         // Exclusions may have changed while opening a slow archive.
         let latest = FolderPrivacy::saved_roots(&self.profile_root).ok()?;
         if latest != saved && self.blocks_any_copy(&latest, &paths) {
             return None;
         }
+        // A rescan can add a private copy even when neither policy changed.
+        // Reuse the readability check only for the same registered source.
+        let current = data_version()?;
+        if current != version {
+            let (candidates, paths) = db.chart_query_snapshot(self.sha256).ok()?;
+            if !candidates.iter().any(|candidate| {
+                candidate.chart.chart_id == source.chart.chart_id && candidate.path == source.path
+            }) || self.blocks_any_copy(&latest, &paths)
+            {
+                return None;
+            }
+            // Bound the retry if the library or exclusions keep changing.
+            if FolderPrivacy::saved_roots(&self.profile_root).ok()? != latest
+                || data_version()? != current
+            {
+                return None;
+            }
+        }
+        let chart = source.chart;
         Some(ChartInfo {
             sha256: hash_to_hex(&self.sha256),
             title: chart.title.chars().take(512).collect(),
@@ -213,6 +245,8 @@ impl Snapshot {
             roots.extend_from_slice(&self.blocked_roots);
             FolderPrivacy::new(&roots)
         };
-        paths.iter().any(|path| policy.blocks_path(path))
+        // A rescan can unlink the loaded source from its original hash.
+        self.play_source.as_deref().is_some_and(|source| policy.blocks_path(source))
+            || paths.iter().any(|path| policy.blocks_path(path))
     }
 }

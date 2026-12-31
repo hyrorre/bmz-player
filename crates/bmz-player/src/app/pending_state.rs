@@ -76,9 +76,8 @@ pub(super) struct PlayEndingTransition {
     /// The exit fade of an abort made before the chart started (loading / READY).
     /// Quick-retry controls are accepted during it; see `quick_retry_ending`.
     pub(super) pre_start_abort: bool,
-    /// The settled arrangement of the aborted attempt, kept so E2 can reproduce it even
-    /// when the preload is discarded. Dropped with the ending.
-    pub(super) pre_start_abort_arrange: Option<AppliedArrange>,
+    /// Keep the settled layout and its chart identity together when aborting the preload.
+    pub(super) pre_start_abort_arrange: Option<(AppliedArrange, [u8; 32])>,
     /// The aborted attempt was a replay playback. It never offers a quick retry, which
     /// would turn it into a manual play.
     pub(super) pre_start_abort_replay: bool,

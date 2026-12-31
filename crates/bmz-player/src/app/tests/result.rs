@@ -1742,6 +1742,38 @@ fn result_gauge_graph_cycle_matches_beatoraja_order() {
 }
 
 #[test]
+fn result_gauge_graph_cycle_skips_gauges_the_course_did_not_record() {
+    let points = |kinds: &[GaugeType]| {
+        kinds
+            .iter()
+            .map(|&kind| bmz_render::snapshot::ResultGaugeGraphPoint {
+                gauge_type: kind as i32,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>()
+    };
+    let next = |current: GaugeType, kinds: &[GaugeType]| {
+        cycle_recorded_result_gauge_graph_type(current as i32, &points(kinds))
+    };
+    use GaugeType::{AssistEasy, Class, Easy, ExClass, ExHard, ExHardClass, Hard, Hazard, Normal};
+    let grade = [Normal, Hard, Hazard];
+    assert_eq!(next(Normal, &grade), Hard as i32);
+    assert_eq!(next(Hard, &grade), Hazard as i32);
+    assert_eq!(next(Hazard, &grade), Normal as i32);
+    let other = [Easy, Normal, Hard, Hazard];
+    assert_eq!(next(Hazard, &other), Easy as i32);
+    assert_eq!(next(Easy, &other), Normal as i32);
+    // From a gauge that was not recorded.
+    assert_eq!(next(ExHard, &grade), Hazard as i32);
+    assert_eq!(next(Class, &grade), Normal as i32);
+    // Single songs and the class gauges of other rules cycle as before.
+    let single = [AssistEasy, Easy, Normal, Hard, ExHard, Hazard];
+    assert_eq!(next(Hard, &single), ExHard as i32);
+    assert_eq!(next(ExHardClass, &[Class, ExClass, ExHardClass]), Class as i32);
+    assert_eq!(next(Hard, &[]), ExHard as i32);
+}
+
+#[test]
 fn result_skin_event_90_toggles_favorite_without_invisible_state() {
     assert_eq!(result_skin_click_action(345), Some(ResultSkinClickAction::ChangeScoringRule));
     assert_eq!(result_skin_click_action(89), Some(ResultSkinClickAction::ToggleFavoriteSong));
@@ -2568,7 +2600,8 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
         PlayStartOptions { target: TargetOption::IrTop, ..Default::default() },
     )
     .unwrap();
-    let sha = hash_to_hex(&prepared.prepared.score_key.chart_sha256);
+    let chart_sha256 = prepared.prepared.score_key.chart_sha256;
+    let sha = hash_to_hex(&chart_sha256);
     let started = open_prepared_winit_play_session(&app.boot.score_db, &audio, prepared).unwrap();
     app.play.last_started_chart_id = Some(chart_id);
     app.install_active_play(chart_id, started);
@@ -2578,6 +2611,7 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
     assert_eq!(play.effective_target_name.as_deref(), Some("NO DATA"));
 
     let mut settled = debug_boot_finished_play_session();
+    settled.result.chart_sha256 = chart_sha256;
     settled.summary.apply_effective_target(None);
     settled.summary.target = TargetOption::IrTop;
     app.play.play_ending = Some(PlayEndingTransition {
