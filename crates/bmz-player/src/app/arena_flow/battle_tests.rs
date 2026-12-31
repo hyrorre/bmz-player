@@ -264,15 +264,6 @@ fn back_before_the_answer_of_a_proposal_cancels_it_without_a_number() {
     assert_eq!(back(Some(&snapshot), &pending(propose())), Back::Cancel(None));
 }
 
-#[test]
-fn the_play_takes_longer_at_a_lower_speed() {
-    assert_eq!(real_duration_us(1_000_000, 100), 1_000_000);
-    assert_eq!(real_duration_us(1_000_000, 0), 1_000_000);
-    assert_eq!(real_duration_us(1_000_000, 50), 2_000_000);
-    assert_eq!(real_duration_us(1_000_000, 200), 500_000);
-    assert_eq!(real_duration_us(1_000_000, 75), 1_333_334, "rounded up");
-}
-
 /// A decided round `round` of `rounds`, chosen by the host.
 fn finished(round: u32, rounds: u32) -> ArenaSnapshot {
     let mut snapshot = proposed(Phase::Finished);

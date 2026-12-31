@@ -149,7 +149,8 @@ impl WinitApp {
         if blocked && fresh_press && !event.synthesized_analog_axis {
             let input = self.resolve_control_event(event.clone());
             if input.scene().standard() == Some(StandardKey::Escape) {
-                if self.select.list_loader.cancel_folder_entry() {
+                if self.revoke_pending_selection() || self.select.list_loader.cancel_folder_entry()
+                {
                     self.play_select_folder_feedback(SoundType::FolderOpen);
                     self.request_redraw();
                 }
@@ -184,6 +185,16 @@ impl WinitApp {
             self.change_select_list(action);
         }
         if let Some((action, result)) = self.select.list_loader.poll() {
+            // A completed background load can race a timeout or EOF. Do not
+            // move the cursor after the caller has already gone away.
+            if let SelectListAction::ShowChart {
+                target: target @ ChartJumpTarget::Verified { .. },
+                ..
+            } = action
+                && !self.accept_controlled_navigation(target)
+            {
+                return;
+            }
             self.apply_loaded_select_list(action, result);
         }
     }

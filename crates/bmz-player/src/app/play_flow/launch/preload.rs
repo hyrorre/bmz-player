@@ -172,6 +172,17 @@ impl WinitApp {
         self.reload_select_items();
     }
 
+    /// Shared by arena reservations and local tools, both at preflight and
+    /// immediately before accepting a chart for Decide.
+    pub(super) fn play_launch_busy(&self) -> bool {
+        self.play.pending_decide.is_some()
+            || self.play.pending_play_start.is_some()
+            || self.play.pending_play_preload.is_some()
+            || self.play.active_play.is_some()
+            || self.play.play_ending.is_some()
+            || self.play.active_course.is_some()
+    }
+
     pub(super) fn begin_decide_for_chart(&mut self, chart_id: i64, options: PlayStartOptions) {
         let Some(resolved) = self.resolve_play_chart(chart_id) else {
             return;
@@ -438,6 +449,7 @@ impl WinitApp {
     }
 
     pub(super) fn invalidate_play_preload(&mut self) {
+        self.forget_controlled_launch();
         self.play.pending_practice_audio = None;
         if let Some(pending) = &self.play.pending_play_preload {
             pending.skin_chart_state.finish(Err("play preload cancelled".into()));

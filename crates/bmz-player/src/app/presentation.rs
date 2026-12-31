@@ -10,9 +10,9 @@ pub(super) struct PresentationRuntime {
     pub(super) playback: PresentationPlayback,
     /// READY time added after the presentation started, before the chart countdown.
     pub(super) extra_ready_hold_us: i64,
-    /// For an arena play: the instant the chart's time 0 is reached.
+    /// Scheduled instant of chart time 0 for an arena or a local release.
     pub(super) chart_zero_deadline: Option<Instant>,
-    /// READY of an arena play ends before its animation or countdown would.
+    /// A scheduled READY ends before its animation or countdown would.
     pub(super) ready_cut_short: bool,
     /// Rate to restore once the READY hold ends, and when it ends.
     pub(super) rate_restore: Option<(Instant, u16)>,

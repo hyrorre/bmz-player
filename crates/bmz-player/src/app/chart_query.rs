@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 
-use tokio::sync::{Mutex, OwnedMutexGuard, oneshot};
+use tokio::sync::{Mutex, oneshot};
 use winit::event_loop::EventLoopProxy;
 
 use super::{AppUserEvent, WinitApp};
@@ -83,14 +83,25 @@ pub(super) struct Worker {
     slot: Arc<Mutex<()>>,
 }
 
-struct Job {
-    snapshot: Snapshot,
-    reply: Reply,
-    slot: OwnedMutexGuard<()>,
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Internal only. The socket never receives a folder, database id or file bytes.
+pub(super) struct VerifiedChart {
+    pub(super) chart_id: i64,
+    pub(super) folder: String,
+    pub(super) bytes: Arc<Vec<u8>>,
 }
 
 impl Worker {
     fn submit(&mut self, snapshot: Snapshot, reply: Reply) {
+        self.enqueue(reply, move || snapshot.resolve());
+    }
+
+    fn enqueue<T: Send + 'static>(
+        &mut self,
+        reply: oneshot::Sender<Result<T, QueryError>>,
+        resolve: impl FnOnce() -> Option<T> + Send + 'static,
+    ) {
         // The job owns the slot until I/O ends, even if the receiver goes away.
         let Ok(slot) = self.slot.clone().try_lock_owned() else {
             let _ = reply.send(Err(QueryError::Busy));
@@ -99,12 +110,8 @@ impl Worker {
         if self.jobs.is_none() {
             let (tx, rx) = mpsc::sync_channel::<Job>(1);
             let worker = std::thread::Builder::new().name("chart-query".into()).spawn(move || {
-                for Job { snapshot, reply, slot } in rx {
-                    if !reply.is_closed() {
-                        let result = snapshot.resolve().ok_or(QueryError::Missing);
-                        drop(slot);
-                        let _ = reply.send(result);
-                    }
+                for job in rx {
+                    job();
                 }
             });
             if worker.is_err() {
@@ -113,8 +120,15 @@ impl Worker {
             }
             self.jobs = Some(tx);
         }
+        let job: Job = Box::new(move || {
+            if !reply.is_closed() {
+                let result = resolve().ok_or(QueryError::Missing);
+                drop(slot);
+                let _ = reply.send(result);
+            }
+        });
         if let Some(tx) = &self.jobs
-            && tx.try_send(Job { snapshot, reply, slot }).is_err()
+            && tx.try_send(job).is_err()
         {
             // A dropped reply maps to Busy. Restart a failed worker on demand.
             self.jobs = None;
@@ -139,6 +153,21 @@ fn selected_hash(ready: bool, row: Option<&SelectChartRow>) -> Result<[u8; 32], 
 }
 
 impl WinitApp {
+    pub(super) fn verify_registered_chart(
+        &mut self,
+        hash: [u8; 32],
+    ) -> Result<oneshot::Receiver<Result<VerifiedChart, QueryError>>, QueryError> {
+        let snapshot = self.chart_query_snapshot(Query::Lookup(hash))?;
+        let preferred = self
+            .selected_chart_row()
+            .and_then(|row| row.chart.as_ref())
+            .filter(|chart| chart.sha256 == hash)
+            .map(|chart| chart.chart_id);
+        let (reply, verified) = oneshot::channel();
+        self.chart_queries.enqueue(reply, move || snapshot.verify(preferred));
+        Ok(verified)
+    }
+
     // Capture the cursor on the window thread without opening files or a database.
     pub(super) fn chart_query_snapshot(&self, query: Query) -> Result<Snapshot, QueryError> {
         if self.viewer_mode
@@ -187,6 +216,41 @@ impl Snapshot {
     }
 
     fn resolve_with(&self, readable: impl FnMut(&ChartSource) -> bool) -> Option<ChartInfo> {
+        let chart = self.shareable_source(None, readable)?.chart;
+        Some(ChartInfo {
+            sha256: hash_to_hex(&self.sha256),
+            title: chart.title.chars().take(512).collect(),
+            length_ms: chart.length_ms,
+            has_bms_random: chart.has_bms_random,
+        })
+    }
+
+    fn verify(&self, preferred: Option<i64>) -> Option<VerifiedChart> {
+        // A successful lookup alone does not prove the file hasn't been replaced.
+        // Reuse exactly these bytes for preload, including for archive members.
+        let mut verified = None;
+        let source = self.shareable_source(preferred, |source| {
+            let Ok(bytes) = source.locator().and_then(|path| path.read_bytes()) else {
+                return false;
+            };
+            if bmz_chart::hash::compute_chart_identity(&bytes).file_sha256 != self.sha256 {
+                return false;
+            }
+            verified = Some(Arc::new(bytes));
+            true
+        })?;
+        Some(VerifiedChart {
+            chart_id: source.chart.chart_id,
+            folder: source.chart.folder_path,
+            bytes: verified?,
+        })
+    }
+
+    fn shareable_source(
+        &self,
+        preferred: Option<i64>,
+        readable: impl FnMut(&ChartSource) -> bool,
+    ) -> Option<ChartSource> {
         // data_version is only comparable on the same connection. Sample it
         // before the snapshot. The transaction ends inside chart_query_snapshot
         // so slow file I/O never pins a WAL reader.
@@ -194,7 +258,7 @@ impl Snapshot {
         let data_version =
             || db.conn().query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)).ok();
         let version = data_version()?;
-        let (candidates, paths) = db.chart_query_snapshot(self.sha256).ok()?;
+        let (mut candidates, paths) = db.chart_query_snapshot(self.sha256).ok()?;
         if candidates.is_empty() {
             return None;
         }
@@ -203,6 +267,11 @@ impl Snapshot {
         let saved = FolderPrivacy::saved_roots(&self.profile_root).ok()?;
         if self.blocks_any_copy(&saved, &paths) {
             return None;
+        }
+        // Keep the selected copy when it still matches. A stale file must
+        // not displace a different, verified copy of the same hash.
+        if let Some(id) = preferred {
+            candidates.sort_by_key(|source| source.chart.chart_id != id);
         }
         let source = candidates.into_iter().find(readable)?;
         // Exclusions may have changed while opening a slow archive.
@@ -228,13 +297,7 @@ impl Snapshot {
                 return None;
             }
         }
-        let chart = source.chart;
-        Some(ChartInfo {
-            sha256: hash_to_hex(&self.sha256),
-            title: chart.title.chars().take(512).collect(),
-            length_ms: chart.length_ms,
-            has_bms_random: chart.has_bms_random,
-        })
+        Some(source)
     }
 
     fn blocks_any_copy(&self, saved: &[PathEntry], paths: &[PathBuf]) -> bool {

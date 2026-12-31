@@ -341,6 +341,7 @@ mod skin_flow_upload;
 mod skin_flow_video;
 mod skin_loading;
 mod skin_lua_effects;
+mod start_control;
 pub(crate) use skin_lua_effects::set_audio_mix_volume;
 mod skin_options;
 mod skin_pipeline;
@@ -456,6 +457,7 @@ type ShellOpenCompletion = Box<dyn FnOnce(&mut WinitApp) + Send>;
 
 enum AppUserEvent {
     ChartQuery(chart_query::Request),
+    PlayControl(start_control::Request),
     LatencyProbe(event_loop_probe::Ticket),
     ProfileChangeReady,
     SkinUpload {
@@ -931,6 +933,7 @@ struct WinitApp {
     /// worker 完了時に main thread の redraw を起こすための winit user event proxy。
     event_proxy: EventLoopProxy<AppUserEvent>,
     chart_queries: chart_query::Worker,
+    control: start_control::Control,
     event_loop_probe: Option<event_loop_probe::Probe>,
     /// frame pacing、確定FPS、scene別profile集計をまとめた描画runtime。
     frame: FrameRuntime,

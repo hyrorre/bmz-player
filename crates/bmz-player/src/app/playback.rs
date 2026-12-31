@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bmz_arena_proto::{PlayEndReason, PlayId, PlayResult, Tick};
+use bmz_arena_proto::{AttemptId, PlayEndReason, PlayId, PlayResult, Tick};
 use bmz_gameplay::rule::RuleMode;
 use bmz_gameplay::session::{GameSession, PlayState};
 use bmz_render::snapshot::RenderSnapshot;
@@ -41,6 +41,7 @@ pub(super) struct Chart {
     sha256: [u8; 32],
     length_ms: i64,
     rule: RuleMode,
+    start: Option<(AttemptId, u64)>,
 }
 
 struct Attempt {
@@ -66,7 +67,7 @@ enum Phase {
 impl WinitApp {
     /// Start the check at READY. Skin loading and held controls can delay it
     /// indefinitely after installation, while folder settings may still change.
-    pub(super) fn prepare_playback_events(&mut self) {
+    pub(super) fn prepare_playback_events(&mut self, start: Option<(AttemptId, u64)>) {
         let Some(events) = &mut self.integrations.playback else { return };
         let Some(active) = &self.play.active_play else { return };
         let running = &active.running;
@@ -85,7 +86,7 @@ impl WinitApp {
         }
         // Without the actual source, a different copy could authorize this play.
         let Some(source) = running.ir_privacy.source.as_deref() else { return };
-        let Some((chart, allow)) = events.begin_check(session) else { return };
+        let Some((chart, allow)) = events.begin_check(session, start) else { return };
         let source = Arc::<std::path::Path>::from(source);
         let proxy = self.event_proxy.clone();
         let deadline = tokio::time::Instant::now() + PRIVACY_TIMEOUT;
@@ -132,11 +133,16 @@ impl WinitApp {
             game.published_snapshot(),
             game.result.as_ref().map(|result| &result.snapshot),
         );
+        self.notice_control_ready();
     }
 }
 
 impl Publisher {
-    fn begin_check(&mut self, session: &GameSession) -> Option<(Chart, oneshot::Sender<()>)> {
+    fn begin_check(
+        &mut self,
+        session: &GameSession,
+        start: Option<(AttemptId, u64)>,
+    ) -> Option<(Chart, oneshot::Sender<()>)> {
         // Clear-only plays can still save the lamp and play count. Use the same
         // effective assist level as score history before publishing any events.
         if !session.result_assist().score_update_enabled()
@@ -149,6 +155,7 @@ impl Publisher {
             sha256: session.chart.identity.file_sha256,
             length_ms: session.chart.end_time.0 / 1_000,
             rule: session.rule_mode,
+            start,
         };
         let (allow, permission) = oneshot::channel();
         self.attempt = Some(Attempt { chart, phase: Phase::Checking(permission) });
@@ -239,8 +246,33 @@ async fn check_permission<F: Future<Output = Result<(), QueryError>>>(
 }
 
 impl Publisher {
-    fn connected(&self) -> bool {
+    pub(super) fn connected(&self) -> bool {
         self.tx.as_ref().is_some_and(|tx| !tx.is_closed())
+    }
+
+    pub(super) fn ready_for(&self, id: AttemptId) -> Option<bool> {
+        let attempt = self.attempt.as_ref()?;
+        if attempt.chart.start?.0 != id {
+            return None;
+        }
+        match attempt.phase {
+            Phase::Checking(_) => Some(false),
+            Phase::Ready => Some(true),
+            Phase::Playing { .. } | Phase::Finishing { .. } => None,
+        }
+    }
+
+    /// A cancelled load may still be accompanied by an unrelated result
+    /// check. Withdraw only the observation prepared by this reservation.
+    pub(super) fn withdraw_start(&mut self, id: AttemptId) {
+        if self.ready_for(id).is_some() {
+            self.cancel();
+        }
+    }
+
+    pub(super) fn cancel_start(&mut self, id: AttemptId) {
+        self.withdraw_start(id);
+        self.send(Event::Cancelled(id));
     }
 
     fn send(&mut self, event: Event) {

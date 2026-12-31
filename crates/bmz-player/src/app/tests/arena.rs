@@ -8,7 +8,10 @@ use bmz_arena_proto::{
 use bmz_gameplay::session::{PlayState, advance_session_frame};
 use winit::event::ElementState;
 use winit::keyboard::{KeyCode, PhysicalKey};
+#[cfg(windows)]
 use winit::platform::windows::EventLoopBuilderExtWindows;
+#[cfg(target_os = "linux")]
+use winit::platform::x11::EventLoopBuilderExtX11;
 
 use super::*;
 use crate::app::arena_flow::battle::{LivePlay, Reservation, StartRun};
@@ -16,7 +19,7 @@ use crate::app::arena_flow::state::{ArenaPhase, ArenaPort, ArenaRuntime};
 use crate::app::arena_flow::tests::{FakePort, room_snapshot};
 use crate::app::input_runtime::ControlInputEvent;
 
-fn with_select_app(test: impl FnOnce(Box<WinitApp>, i64, &std::path::Path)) {
+pub(in crate::app) fn with_select_app(test: impl FnOnce(Box<WinitApp>, i64, &std::path::Path)) {
     let event_loop =
         EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
     let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
@@ -934,7 +937,7 @@ fn start_run(app: &mut WinitApp, chart_id: i64) -> &mut StartRun {
 
 /// The host's deadline for the results counts real time.
 #[test]
-#[ignore = "requires a Windows audio output and its own Winit event loop"]
+#[ignore = "requires audio output and its own Winit event loop"]
 fn a_slowed_play_is_announced_with_the_time_it_takes() {
     with_select_app(|mut app, chart_id, _| {
         let port = join(&mut app);
@@ -962,7 +965,7 @@ fn a_slowed_play_is_announced_with_the_time_it_takes() {
 }
 
 #[test]
-#[ignore = "requires a Windows audio output and its own Winit event loop"]
+#[ignore = "requires audio output and its own Winit event loop"]
 fn the_room_is_left_over_a_play_only_while_reconnecting() {
     use crate::app::arena_flow::state::ArenaRelay;
     use bmz_arena_client::LinkStatus;
@@ -1010,7 +1013,7 @@ fn the_room_is_left_over_a_play_only_while_reconnecting() {
 /// The screen is one gameplay wake old when the player stops: what the gameplay settled decides
 /// how the play ended.
 #[test]
-#[ignore = "requires a Windows audio output and its own Winit event loop"]
+#[ignore = "requires audio output and its own Winit event loop"]
 fn a_stop_by_hand_ends_the_play_as_the_gameplay_settled_it() {
     with_select_app(|mut app, _, path| {
         let chart_id = import_long_chart(&mut app, path);
@@ -1060,7 +1063,7 @@ fn a_stop_by_hand_ends_the_play_as_the_gameplay_settled_it() {
 
 /// READY of an animated STAGEFILE does not begin while the room has not released the start.
 #[test]
-#[ignore = "requires a Windows audio output and its own Winit event loop"]
+#[ignore = "requires audio output and its own Winit event loop"]
 fn an_animated_stagefile_waits_for_the_release_before_ready() {
     use bmz_render::assets::{AnimatedImage, RgbaImageAsset};
 
@@ -1101,7 +1104,7 @@ fn an_animated_stagefile_waits_for_the_release_before_ready() {
 /// The room waits for both sides after `StartReady`: the lane cover can be moved, but
 /// neither holding E1 nor the second after it holds READY back.
 #[test]
-#[ignore = "requires a Windows audio output and its own Winit event loop"]
+#[ignore = "requires audio output and its own Winit event loop"]
 fn a_held_lane_cover_does_not_delay_a_released_arena_start() {
     with_select_app(|mut app, chart_id, _| {
         let port = join(&mut app);
@@ -1142,7 +1145,7 @@ fn a_held_lane_cover_does_not_delay_a_released_arena_start() {
 /// A READY longer than the lead of the release is cut, so that every side reaches the chart's
 /// time 0 together: both a long `playstart` of the skin and a long STAGEFILE animation.
 #[test]
-#[ignore = "requires a Windows audio output and its own Winit event loop"]
+#[ignore = "requires audio output and its own Winit event loop"]
 fn a_long_ready_ends_at_the_time_the_room_agreed_on() {
     use bmz_render::assets::{AnimatedImage, RgbaImageAsset};
     use bmz_render::skin::{SkinContext, default_skin_manifest};
@@ -1211,7 +1214,7 @@ fn assert_near(actual_us: i64, expected_us: i64) {
 /// Both sides reach the chart's time 0 `lead_ms` after the release, whatever the rate of their
 /// plays, the `playstart` of their skins and the frame the release was taken in.
 #[test]
-#[ignore = "requires a Windows audio output and its own Winit event loop"]
+#[ignore = "requires audio output and its own Winit event loop"]
 fn every_side_reaches_the_chart_start_at_the_agreed_time() {
     use bmz_core::time::TimeUs;
     use bmz_render::skin::{SkinContext, default_skin_manifest};

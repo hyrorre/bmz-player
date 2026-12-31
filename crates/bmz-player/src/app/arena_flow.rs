@@ -174,6 +174,7 @@ impl WinitApp {
 
     /// What could still start a play later without any input.
     pub(super) fn arena_drop_pending_starts(&mut self) {
+        self.revoke_pending_selection();
         self.close_select_ir_battle();
         self.cancel_select_ir_battle_hold();
         if let Some(job) = &mut self.jobs.dropped_replay {

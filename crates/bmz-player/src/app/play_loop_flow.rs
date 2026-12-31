@@ -1,4 +1,4 @@
-use super::arena_flow::battle::real_duration_us;
+use super::start_control::timing::{ready_lead, real_duration_us};
 use super::*;
 use crate::audio::RunningPlaySession;
 use crate::screens::play_finish::{FinishResultMode, FinishSessionResultOnceRequest};
@@ -423,9 +423,8 @@ impl WinitApp {
         let now = Instant::now();
         if shows_ready_presentation && self.play.play_ready_sound_started_at.is_none() {
             self.sync_play_control_holds_from_pressed_controls();
-            // An arena play that told the room it is at READY starts when the room says: the
-            // lane cover can still be moved, but it no longer holds READY back.
-            let holds_wait = !self.arena_start_ready_sent();
+            // After reporting READY, lane cover adjustments must not delay a scheduled start.
+            let holds_wait = !self.arena_start_ready_sent() && !self.control.ready_sent();
             if holds_wait
                 && play_ready_blocked_by_control_holds(
                     self.play.play_e1_held,
@@ -433,8 +432,6 @@ impl WinitApp {
                 )
             {
                 self.play.play_ready_last_control_hold_at = Some(now);
-                self.update_pending_play_snapshot_timers();
-                return;
             }
             if holds_wait
                 && play_ready_blocked_by_recent_control_hold(
@@ -442,6 +439,11 @@ impl WinitApp {
                     now,
                 )
             {
+                if let Some(id) = self.control.defer_ready_check()
+                    && let Some(events) = &mut self.integrations.playback
+                {
+                    events.withdraw_start(id);
+                }
                 self.update_pending_play_snapshot_timers();
                 return;
             }
@@ -480,22 +482,15 @@ impl WinitApp {
                     0
                 }
             };
-            // An arena play begins READY only when the room releases it. Nothing of READY is
-            // drawn before: the first draw starts the clock of an animated STAGEFILE.
-            // In a room READY is measured in real time, so that both sides reach the chart's
-            // time 0 together: without an animation the countdown runs at the play's rate.
+            // Both scheduled starts wait before drawing READY. The first draw starts
+            // the clock of an animated STAGEFILE, which runs at 100% during READY.
             let rate = self
                 .play
                 .active_play
                 .as_ref()
                 .map_or(100, |active| active.running.playback_rate_percent);
-            let cycle_us = ready_cycle_us(self);
-            let ready_length = if cycle_us > 0 {
-                crate::play_presentation::ready_wait_us(skin_us, cycle_us)
-            } else {
-                real_duration_us(skin_us, rate)
-            };
-            if !self.arena_ready_may_begin(Duration::from_micros(ready_length.max(0) as u64)) {
+            let lead = ready_lead(skin_us, ready_cycle_us(self), rate);
+            if !self.arena_ready_may_begin(lead) || !self.permit_ready(lead) {
                 self.update_pending_play_snapshot_timers();
                 return;
             }
@@ -505,7 +500,9 @@ impl WinitApp {
             let mut wait_us = crate::play_presentation::ready_wait_us(skin_us, cycle_us);
             // The real time the countdown takes within READY.
             let mut countdown_us = skin_us;
-            if let Some(deadline) = self.arena_chart_zero_deadline() {
+            if let Some(deadline) =
+                self.arena_chart_zero_deadline().or_else(|| self.control.chart_zero_deadline())
+            {
                 if cycle_us <= 0 {
                     countdown_us = real_duration_us(skin_us, rate);
                     wait_us = countdown_us;
@@ -525,7 +522,9 @@ impl WinitApp {
             self.play.presentation.extra_ready_hold_us =
                 if cycle_us > 0 && direct_viewer_start { wait_us } else { wait_us - countdown_us };
             self.play.play_ready_sound_started_at = Some(now);
-            self.prepare_playback_events();
+            if !self.control.reserved() {
+                self.prepare_playback_events(None);
+            }
             if cycle_us > 0
                 // Practice already compensates its start position for its fixed rate.
                 && self.play.practice_session.is_none()
@@ -545,6 +544,9 @@ impl WinitApp {
         if self.play.play_ready_sound_started_at.is_some_and(|start| {
             start.elapsed().as_micros() < self.play.presentation.extra_ready_hold_us.max(0) as u128
         }) {
+            return;
+        }
+        if !self.controlled_launch_allowed() {
             return;
         }
         let mut chart_zero_time = self
@@ -627,6 +629,7 @@ impl WinitApp {
             self.abort_pending_play_start();
             self.show_play_load_error(&format!("{error:#}"));
         } else {
+            self.control.play_started();
             self.arena_play_started();
         }
     }

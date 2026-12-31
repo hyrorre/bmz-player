@@ -9,6 +9,7 @@ use bmz_arena_proto::{
     PlayEndReason, PlayId, PlayOptions, Scene, Score, Seat, SeatLink, SeatResult, Standing,
 };
 
+use crate::app::start_control::timing::ScheduledStart;
 use crate::screens::play_start::PlayStartOptions;
 
 /// `Judges` are sent together at most this often, and no more than this many in one message.
@@ -16,13 +17,6 @@ pub(in crate::app) const JUDGE_BATCH_INTERVAL: Duration = Duration::from_micros(
 pub(in crate::app) const JUDGE_BATCH_MAX: usize = 2_000;
 /// The least time between two `Tick`s.
 pub(in crate::app) const TICK_INTERVAL: Duration = Duration::from_millis(100);
-
-/// How long a play of `chart_time_us` of the chart takes at `rate_percent` of its speed, rounded
-/// up. The host's deadline for the results counts real time.
-pub(in crate::app) fn real_duration_us(chart_time_us: i64, rate_percent: u16) -> i64 {
-    let rate = if rate_percent == 0 { 100 } else { i64::from(rate_percent) };
-    (chart_time_us.max(0).saturating_mul(100).saturating_add(rate - 1)) / rate
-}
 
 /// An action sent and not answered yet.
 #[derive(Debug, Clone)]
@@ -53,8 +47,8 @@ pub(in crate::app) struct StartRun {
     pub chart_id: i64,
     /// Set once the play is installed and `PlayStart` was sent.
     pub play_id: Option<PlayId>,
-    /// When `ReleaseStart` arrived, and its lead.
-    pub release: Option<(Instant, u32)>,
+    /// Start time fixed by the first `ReleaseStart`.
+    release: Option<ScheduledStart>,
     pub ready_sent: bool,
     /// The chart or the audio could not be loaded.
     pub load_failed: bool,
@@ -75,18 +69,18 @@ impl StartRun {
 
     /// Records the release. A repeated one does not move the time.
     pub fn release(&mut self, received: Instant, lead_ms: u32) {
-        self.release.get_or_insert((received, lead_ms));
+        self.release.get_or_insert_with(|| ScheduledStart::new(received, lead_ms));
     }
 
     /// The instant of the chart's time 0 the sides agreed on: `lead_ms` after the release.
     pub fn deadline(&self) -> Option<Instant> {
-        self.release.map(|(received, lead_ms)| received + Duration::from_millis(u64::from(lead_ms)))
+        self.release.map(|scheduled| scheduled.chart_zero)
     }
 
     /// Whether READY may begin now, `ready_length` (real time) before the deadline, and at once
     /// when that has passed.
     pub fn ready_may_begin(&self, now: Instant, ready_length: Duration) -> bool {
-        self.deadline().is_some_and(|deadline| now + ready_length >= deadline)
+        self.release.is_some_and(|scheduled| scheduled.ready_may_begin(now, ready_length))
     }
 }
 

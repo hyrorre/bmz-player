@@ -33,6 +33,36 @@ pub(in crate::app) fn select_explorer_file_path(
 }
 
 impl WinitApp {
+    /// The folder comes from the verified library row. A jump is accepted here
+    /// but only succeeds once the loader installs a matching row.
+    pub(super) fn select_registered_chart(
+        &mut self,
+        folder: &str,
+        target: ChartJumpTarget,
+    ) -> bool {
+        if !self.select_scene_ready() || self.search_text_active() {
+            return false;
+        }
+        if self.selected_chart_row().is_some_and(|row| target.matches(row)) {
+            return true;
+        }
+        let items = &self.select.select_items;
+        if let Some(index) = target.index(items) {
+            let rows = select_row_scroll_rows(self.select.selected_index, index, items.len());
+            self.move_selection_with_scroll(
+                SelectMove::Next,
+                rows,
+                self.select_scroll_duration_low(),
+            );
+            return true;
+        }
+        !folder.is_empty()
+            && self.change_select_list(SelectListAction::ShowChart {
+                path: same_folder_path(folder),
+                target,
+            })
+    }
+
     pub(super) fn move_selection(&mut self, select_move: SelectMove) {
         self.move_selection_with_duration(select_move, self.select_scroll_duration_low());
     }

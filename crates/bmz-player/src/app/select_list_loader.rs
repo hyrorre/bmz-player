@@ -157,6 +157,16 @@ impl SelectListLoader {
         self.requested_action = None;
     }
 
+    pub(super) fn cancel_chart_jump(&mut self, target: ChartJumpTarget) -> bool {
+        if !matches!(&self.requested_action, Some(SelectListAction::ShowChart { target: active, .. }) if *active == target)
+        {
+            return false;
+        }
+        self.defer_navigation_refresh();
+        self.cancel();
+        true
+    }
+
     pub(super) fn cancel_folder_entry(&mut self) -> bool {
         if !matches!(
             self.requested_action,
@@ -385,7 +395,7 @@ fn load_with_cache(
                 request.sort,
             )
             .map(|(items, resolved)| {
-                // A direct difficulty jump opens a related-song view without
+                // A direct chart jump opens a related-song view without
                 // changing the filters saved for the parent list.
                 (items, if jump { mode } else { resolved })
             })
@@ -563,6 +573,22 @@ mod tests {
         assert!(loader.cancel_folder_entry());
         assert!(!loader.navigation_pending());
         assert!(matches!(loader.take_deferred(), Some(SelectListAction::RefreshDownloads)));
+    }
+
+    #[test]
+    fn registered_chart_jump_can_be_cancelled_while_loading() {
+        let mut loader = SelectListLoader::default();
+        let (_tx, rx) = mpsc::channel();
+        loader.active = Some(SelectListWorker::Query(0, rx));
+        let target = ChartJumpTarget::Verified { chart_id: 3, sha256: [1; 32] };
+        loader.requested_action =
+            Some(SelectListAction::ShowChart { path: same_folder_path("song"), target });
+        assert!(loader.navigation_pending());
+        assert!(!loader.cancel_chart_jump(ChartJumpTarget::Hash([1; 32])));
+        assert!(loader.navigation_pending());
+        assert!(loader.cancel_chart_jump(target));
+        assert!(!loader.navigation_pending());
+        assert!(!loader.loading());
     }
 
     #[test]

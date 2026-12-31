@@ -354,11 +354,8 @@ impl WinitApp {
                 cursor.loading = Some(CursorLoad::Restore);
             }
         } else if !cursor.moved {
-            let on_it = matches!(
-                self.select.select_items.get(self.select.selected_index),
-                Some(SelectItem::Chart(row)) if row.score_sha256() == Some(cursor.sha256)
-            );
-            if on_it {
+            let target = ChartJumpTarget::Hash(cursor.sha256);
+            if self.selected_chart_row().is_some_and(|row| target.matches(row)) {
                 cursor.moved = true;
             } else {
                 if cursor.from.is_none() {
@@ -366,7 +363,7 @@ impl WinitApp {
                 }
                 let action = SelectListAction::ShowChart {
                     path: same_folder_path(&cursor.folder_path),
-                    sha256: cursor.sha256,
+                    target,
                 };
                 if self.change_select_list(action) {
                     cursor.loading = Some(CursorLoad::Show);
@@ -380,9 +377,10 @@ impl WinitApp {
     pub(in crate::app) fn arena_on_list_loaded(&mut self, action: &SelectListAction, ok: bool) {
         let Some(cursor) = &mut self.arena.cursor else { return };
         match (cursor.loading, action) {
-            (Some(CursorLoad::Show), SelectListAction::ShowChart { sha256, .. })
-                if *sha256 == cursor.sha256 =>
-            {
+            (
+                Some(CursorLoad::Show),
+                SelectListAction::ShowChart { target: ChartJumpTarget::Hash(sha256), .. },
+            ) if *sha256 == cursor.sha256 => {
                 // A failed load is not repeated: the list is as before.
                 (cursor.loading, cursor.moved) = (None, true);
             }

@@ -59,6 +59,34 @@ fn lookup_requires_an_available_source_with_the_requested_hash() {
 }
 
 #[test]
+fn verification_pins_bytes_skips_replaced_files_and_checks_private_duplicates() {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let first = data.paths.data_dir.join("first");
+    let second = data.paths.data_dir.join("second");
+    let (mut snapshot, _) = import(&mut boot, &first);
+    let first_id = snapshot.verify(None).unwrap().chart_id;
+    import(&mut boot, &second);
+    let second_id = snapshot.verify(None).unwrap().chart_id;
+    assert_ne!(first_id, second_id);
+    assert_eq!(snapshot.verify(Some(first_id)).unwrap().chart_id, first_id);
+    fs::write(second.join("song.bms"), b"#TITLE Replaced").unwrap();
+    let verified = snapshot.verify(Some(second_id)).unwrap();
+    assert_eq!(verified.chart_id, first_id);
+    snapshot.blocked_roots.push(PathEntry {
+        path: second.to_string_lossy().into_owned(),
+        enabled: false,
+        recursive: true,
+        disable_ir: true,
+    });
+    assert!(snapshot.verify(None).is_none());
+    snapshot.blocked_roots.clear();
+    fs::write(first.join("song.bms"), b"#TITLE Changed").unwrap();
+    assert!(snapshot.verify(None).is_none());
+    assert_eq!(verified.bytes.as_slice(), CHART);
+}
+
+#[test]
 fn lookup_does_not_create_a_missing_library() {
     let data = ProfileTestDir::new();
     let mut boot = data.boot();

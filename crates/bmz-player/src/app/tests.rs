@@ -380,7 +380,7 @@ pub(super) fn select_course_row(resolved_count: usize, entry_count: usize) -> Se
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-fn finish_select_list_load(app: &mut WinitApp) {
+pub(super) fn finish_select_list_load(app: &mut WinitApp) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while app.select.list_loader.loading() {
         app.poll_select_list();
@@ -476,9 +476,9 @@ impl WinitApp {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[path = "tests/arena.rs"]
-mod arena;
+pub(super) mod arena;
 #[path = "tests/autoplay_folder.rs"]
 mod autoplay_folder;
 #[path = "tests/boot_chart.rs"]

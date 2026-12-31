@@ -9,11 +9,10 @@ use bmz_arena_proto::{
 };
 use bmz_render::snapshot::RenderSnapshot;
 
-use super::battle::{
-    LivePlay, StartRun, arrange_seeds, play_end_reason, real_duration_us, refusal_key, start_seed,
-};
+use super::battle::{LivePlay, StartRun, arrange_seeds, play_end_reason, refusal_key, start_seed};
 use super::convert::{chart_info, judge_events, lanes, layout_notes, play_result, played_ln, tick};
 use super::*;
+use crate::app::start_control::timing::real_duration_us;
 use crate::ln_policy::played_ln_mode;
 use crate::screens::play_session::arena_options::{ArrangeValues, applied_extras};
 use crate::screens::play_start::ArenaPlayTag;
@@ -57,16 +56,6 @@ impl WinitApp {
         self.arena.session.as_mut()?.battle.start.as_mut()
     }
 
-    /// Whether something else is being loaded or played.
-    fn arena_busy_for_start(&self) -> bool {
-        self.play.pending_decide.is_some()
-            || self.play.pending_play_start.is_some()
-            || self.play.pending_play_preload.is_some()
-            || self.play.active_play.is_some()
-            || self.play.play_ending.is_some()
-            || self.play.active_course.is_some()
-    }
-
     fn arena_in_select(&self) -> bool {
         self.view_state() == AppViewState::Select
             && self.current_scene_kind() == AppSceneKind::Select
@@ -74,7 +63,7 @@ impl WinitApp {
 
     fn arena_prepare(&mut self, attempt_id: AttemptId, sha256: &str, rules: &RoomRules) {
         let in_select = self.arena_in_select();
-        let busy = self.arena_busy_for_start();
+        let busy = self.play_launch_busy();
         let Some(session) = self.arena.session.as_mut() else { return };
         let reservation = session
             .battle
@@ -140,7 +129,7 @@ impl WinitApp {
         if !self.arena_in_select() {
             return Err(ErrorCode::NotInSelect);
         }
-        if self.arena_busy_for_start() {
+        if self.play_launch_busy() {
             return Err(ErrorCode::Busy);
         }
         let session = self.arena.session.as_ref().ok_or(ErrorCode::Interrupted)?;

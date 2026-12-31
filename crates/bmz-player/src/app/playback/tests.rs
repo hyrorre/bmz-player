@@ -9,7 +9,7 @@ fn prepare(events: &mut Publisher, rule: RuleMode) -> oneshot::Sender<()> {
     events.cancel();
     let (allow, check) = oneshot::channel();
     events.attempt = Some(Attempt {
-        chart: Chart { sha256: [0xab; 32], length_ms: 10_000, rule },
+        chart: Chart { sha256: [0xab; 32], length_ms: 10_000, rule, start: None },
         phase: Phase::Checking(check),
     });
     allow
@@ -52,7 +52,7 @@ fn spiral_suppresses_playback_events_even_without_an_assist_mask() {
         ArrangeOption::Normal,
     );
     assert_eq!(game.assist.effective_mask, 0);
-    assert!(events.begin_check(&game).is_none());
+    assert!(events.begin_check(&game, None).is_none());
     assert!(events.attempt.is_none());
     assert!(rx.is_empty());
     assert_eq!(events.last_id, PlayId(0));
@@ -77,11 +77,11 @@ fn expand_judge_only_suppresses_events_when_it_disables_score_updates() {
         game
     };
     let (mut events, mut rx) = channel();
-    assert!(events.begin_check(&session(400)).is_none());
+    assert!(events.begin_check(&session(400), None).is_none());
     assert!(events.attempt.is_none());
     assert!(rx.is_empty());
 
-    let (_, allow) = events.begin_check(&session(100)).unwrap();
+    let (_, allow) = events.begin_check(&session(100), None).unwrap();
     allow.send(()).unwrap();
     events.observe(false, Instant::now(), |_| unreachable!());
     let ready = read(&mut rx);
@@ -99,7 +99,9 @@ fn constant_at_ready_only_suppresses_lr2_events() {
     for rule in RuleMode::ALL {
         let (mut events, rx) = channel();
         game.rule_mode = rule;
-        assert_eq!(events.begin_check(&game).is_some(), rule != RuleMode::Lr2);
+        for start in [None, Some((AttemptId(4), 500))] {
+            assert_eq!(events.begin_check(&game, start).is_some(), rule != RuleMode::Lr2);
+        }
         assert_eq!(events.last_id, PlayId(0));
         assert!(rx.is_empty());
     }
@@ -113,7 +115,7 @@ fn lr2_constant_during_play_discards_pending_events_or_aborts_once() {
         let mut game = fixture_finished_session();
         game.rule_mode = RuleMode::Lr2;
         game.state = PlayState::Ready;
-        let (_, allow) = events.begin_check(&game).unwrap();
+        let (_, allow) = events.begin_check(&game, None).unwrap();
         allow.send(()).unwrap();
         game.state = PlayState::Playing;
         if published {
@@ -171,7 +173,7 @@ fn lr2_auto_scratch_stops_events_when_the_selected_branch_adds_a_scratch_mine() 
     .unwrap()
     .session;
     let (mut events, mut rx) = channel();
-    let (_, allow) = events.begin_check(&game).unwrap();
+    let (_, allow) = events.begin_check(&game, None).unwrap();
     allow.send(()).unwrap();
     events.observe(false, Instant::now(), |_| unreachable!());
     assert_eq!(read(&mut rx)["event"], "ready");
@@ -205,6 +207,58 @@ fn clear_only_result_blocks_publication_even_if_the_last_observation_was_eligibl
     assert!(events.attempt.is_none());
     assert_eq!(events.last_id, PlayId(0));
     assert!(rx.is_empty());
+}
+
+#[tokio::test]
+async fn held_play_reports_one_ready_only_after_permission_and_can_be_withdrawn() {
+    let (mut events, mut rx) = channel();
+    let id = AttemptId(42);
+    let mut game = fixture_finished_session();
+    game.rule_mode = RuleMode::Lr2;
+    game.state = PlayState::Ready;
+    // A key held again before ready drops just this check, without giving
+    // the play an id. An approval for that check must not release a retry.
+    let (_, previous) = events.begin_check(&game, Some((id, 1500))).unwrap();
+    events.withdraw_start(id);
+    assert!(previous.send(()).is_err());
+    assert_eq!(events.ready_for(id), None);
+    assert!(rx.is_empty());
+    let (_, allow) = events.begin_check(&game, Some((id, 1500))).unwrap();
+    assert_eq!(events.ready_for(id), Some(false));
+    assert_eq!(events.ready_for(AttemptId(43)), None);
+    events.observe(false, Instant::now(), |_| None);
+    assert!(rx.try_recv().is_err());
+    allow.send(()).unwrap();
+    for _ in 0..3 {
+        events.observe(false, Instant::now(), |_| None);
+    }
+    assert_eq!(events.ready_for(id), Some(true));
+    let ready = read(&mut rx);
+    assert_eq!(ready["request_id"], 42);
+    assert_eq!(ready["lead_ms"], 1500);
+    assert_eq!(ready["rule_mode"], "Lr2");
+    assert_eq!(ready["play_id"], 1);
+    events.withdraw_start(AttemptId(41));
+    assert_eq!(events.ready_for(id), Some(true));
+    events.cancel_start(id);
+    assert_eq!(events.ready_for(id), None);
+    assert_eq!(read(&mut rx), json!({"event":"aborted","play_id":1}));
+    assert_eq!(read(&mut rx), json!({"event":"cancelled","id":42}));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn cancelling_a_load_leaves_an_unrelated_local_play_alone() {
+    let (mut events, mut rx) = channel();
+    let allow = prepare(&mut events, RuleMode::Beatoraja);
+    events.cancel_start(AttemptId(42));
+    assert_eq!(read(&mut rx), json!({"event":"cancelled","id":42}));
+    allow.send(()).unwrap();
+    events.observe(false, Instant::now(), |_| None);
+    let ready = read(&mut rx);
+    assert_eq!(ready["event"], "ready");
+    assert!(ready.get("request_id").is_none());
+    assert!(rx.try_recv().is_err());
 }
 
 #[tokio::test]

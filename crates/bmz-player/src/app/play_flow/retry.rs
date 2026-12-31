@@ -412,6 +412,7 @@ impl WinitApp {
     /// or folder Autoplay.
     fn pre_start_rearrange_eligible(&self) -> bool {
         !self.arena_blocks_ordinary_play()
+            && !self.control.reserved()
             && self.play.active_course.is_none()
             && self.play.practice_session.is_none()
             && !self.result.last_play_session_mode.primary_autoplay()
