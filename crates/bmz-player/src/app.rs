@@ -192,6 +192,7 @@ use bmz_render::skin::{
 };
 
 mod app_support;
+mod arena_flow;
 mod startup_diagnostics;
 use startup_diagnostics::StartupPhase;
 mod background_jobs;
@@ -665,6 +666,8 @@ pub async fn run_with_options_log_buffer_paths_and_profile(
         // The game loop has ended; yield asynchronously while MAIN_END drains.
         obs.shutdown().await;
     }
+    // Gives the arena seat back before the runtime goes away.
+    app.arena_shutdown().await;
     drop(app);
     drop(viewer_cleanup);
     result?;
@@ -731,6 +734,8 @@ fn prepare_boot_chart_options(
 /// IR が未設定なら何もしない。
 struct IrSyncWorker {
     stop: tokio::sync::watch::Sender<bool>,
+    /// Whether the active rule is LR2, for the BMS-IR capability lookup.
+    lr2_rule: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -769,6 +774,14 @@ fn spawn_ir_sync_worker(
     let score_db_path = boot.profile_paths.score_db.clone();
     let network_db_path = boot.profile_paths.network_db.clone();
     let (stop, mut stop_rx) = tokio::sync::watch::channel(false);
+    let lr2 = boot.profile_config.play.rule_mode == bmz_gameplay::rule::RuleMode::Lr2;
+    let (lr2_rule, lr2_rx) = tokio::sync::watch::channel(lr2);
+    tokio::spawn(crate::ir::sync::run_bms_ir_capability_warmup(
+        profile_root.clone(),
+        ir_config.clone(),
+        lr2_rx,
+        stop_rx.clone(),
+    ));
     let task = tokio::spawn(async move {
         let interval = std::time::Duration::from_secs(crate::ir::sync::IR_SYNC_LOOP_INTERVAL_SECS);
         let mut next_run_at = tokio::time::Instant::now();
@@ -894,7 +907,7 @@ fn spawn_ir_sync_worker(
                 tokio::time::Instant::now() + interval.max(resume_after.unwrap_or_default());
         }
     });
-    Some(IrSyncWorker { stop, task })
+    Some(IrSyncWorker { stop, lr2_rule, task })
 }
 
 struct WinitApp {
@@ -955,6 +968,7 @@ struct WinitApp {
     audio: AppAudioRuntimeState,
     ui: UiRuntimeState,
     course_editor_cache: course_editor::CourseEditorDataCache,
+    arena: arena_flow::state::ArenaState,
 }
 
 #[path = "app/audio_helpers.rs"]

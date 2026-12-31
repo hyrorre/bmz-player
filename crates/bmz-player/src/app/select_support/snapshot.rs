@@ -652,6 +652,14 @@ mod lr2_bar_tests {
         assert!(!offset.setting_inactive);
         assert!(offset.genre.is_empty());
 
+        profile.play.additional_rules.push(bmz_gameplay::rule::RuleMode::Beatoraja);
+        let rows = select_snapshot_rows(&items, 0, 2, &profile, None, &HashMap::new());
+        let judge = rows.iter().find(|row| row.title == "JUDGE ALGO").expect("judge row");
+        assert!(!judge.setting_inactive && !judge.dimmed());
+        assert!(judge.genre.is_empty());
+        assert_eq!(judge.subtitle, text.text("settings-entry-note-judge-algorithm-lr2"));
+
+        profile.play.additional_rules.clear();
         profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Beatoraja;
         let rows = select_snapshot_rows(&items, 0, 2, &profile, None, &HashMap::new());
         let judge = rows.iter().find(|row| row.title == "JUDGE ALGO").expect("judge row");

@@ -1,7 +1,17 @@
 use super::*;
+use crate::app::arena_flow::session::ExitPress;
 
 impl WinitApp {
     pub(super) fn should_exit_via_select_hold(&mut self) -> bool {
+        // The Escape that left an arena room has to be released first.
+        let exit = ExitPress {
+            escape_held: self.input.keyboard_key_held("Escape"),
+            requested: &mut self.select.select_exit_requested,
+            started_at: &mut self.select.select_exit_hold_started_at,
+        };
+        if self.arena.swallows_exit(exit) {
+            return false;
+        }
         let view = self.view_state();
         select_exit_due(
             &mut self.select.select_exit_requested,
@@ -16,9 +26,12 @@ impl WinitApp {
 
     pub(super) fn select_exit_hold_snapshot(&self) -> ExitHoldSnapshot {
         ExitHoldSnapshot {
+            // In an arena room the press does not close the application: the room lines show
+            // its progress.
             elapsed_ms: self
                 .select
                 .select_exit_hold_started_at
+                .filter(|_| !self.arena_blocks_ordinary_play())
                 .map(|started| started.elapsed().as_millis().min(i32::MAX as u128) as i32),
             duration_ms: self.boot.profile_config.select.exit_hold_ms.min(i32::MAX as u32) as i32,
         }
@@ -151,6 +164,7 @@ impl WinitApp {
             || self.select.ir_battle.active
             || self.select.key_config_edit.is_some()
             || self.viewer_waiting
+            || self.arena_select_locked()
             || self.ui.egui.as_ref().is_some_and(|ui| ui.blocks_game_input(false));
         let panel = if unavailable {
             self.reset_option_session_for_modal();
@@ -509,6 +523,14 @@ impl WinitApp {
         if !changed {
             return;
         }
+        if let Some(before) = &before {
+            let freq_before = before.freq_semitones();
+            if self.arena_limit_freq(freq_before)
+                && self.boot.profile_config.play.freq_semitones == freq_before
+            {
+                return;
+            }
+        }
         if let Some(entry_id) = profile_entry {
             self.apply_profile_settings_changes(
                 before.as_ref().expect("profile edit captured settings"),
@@ -628,6 +650,9 @@ impl WinitApp {
     }
 
     pub(super) fn route_settings_control(&mut self, input: &ResolvedInput) -> bool {
+        if self.arena_select_locked() {
+            return true;
+        }
         let control = input.scene();
         let bindings = control.settings_input();
 
@@ -966,6 +991,12 @@ impl WinitApp {
         if self.jobs.profile_change.is_some() || self.select_navigation_pending() {
             return;
         }
+        if self.arena_select_locked() {
+            if action == SelectAction::ExitFolder {
+                self.arena_take_back();
+            }
+            return;
+        }
         if self.select.ir_battle.active {
             match action {
                 SelectAction::EnterOrPlay => self.start_selected_battle(),
@@ -1077,6 +1108,10 @@ impl WinitApp {
     }
 
     pub(super) fn apply_result_action(&mut self, action: ResultAction, course_result: bool) {
+        // A single retry is not offered in an arena room.
+        if action == ResultAction::Retry && self.arena_refuses_ordinary_play() {
+            return;
+        }
         match (course_result, action) {
             (false, ResultAction::Retry) => {
                 self.begin_result_exit(ResultExitAction::Retry(ResultRetryMode::SameArrange))

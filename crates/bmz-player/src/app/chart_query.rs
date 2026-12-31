@@ -136,7 +136,7 @@ impl Worker {
     }
 }
 
-struct Snapshot {
+pub(super) struct Snapshot {
     library_path: PathBuf,
     profile_root: PathBuf,
     blocked_roots: Vec<PathEntry>,
@@ -158,13 +158,18 @@ impl WinitApp {
         hash: [u8; 32],
     ) -> Result<oneshot::Receiver<Result<VerifiedChart, QueryError>>, QueryError> {
         let snapshot = self.chart_query_snapshot(Query::Lookup(hash))?;
+        let preferred = self
+            .selected_chart_row()
+            .and_then(|row| row.chart.as_ref())
+            .filter(|chart| chart.sha256 == hash)
+            .map(|chart| chart.chart_id);
         let (reply, verified) = oneshot::channel();
-        self.chart_queries.enqueue(reply, move || snapshot.verify());
+        self.chart_queries.enqueue(reply, move || snapshot.verify(preferred));
         Ok(verified)
     }
 
     // Capture the cursor on the window thread without opening files or a database.
-    fn chart_query_snapshot(&self, query: Query) -> Result<Snapshot, QueryError> {
+    pub(super) fn chart_query_snapshot(&self, query: Query) -> Result<Snapshot, QueryError> {
         if self.viewer_mode
             || self.viewer_waiting
             || self.deferred_boot.is_some()
@@ -211,7 +216,7 @@ impl Snapshot {
     }
 
     fn resolve_with(&self, readable: impl FnMut(&ChartSource) -> bool) -> Option<ChartInfo> {
-        let chart = self.shareable_source(readable)?.chart;
+        let chart = self.shareable_source(None, readable)?.chart;
         Some(ChartInfo {
             sha256: hash_to_hex(&self.sha256),
             title: chart.title.chars().take(512).collect(),
@@ -220,11 +225,11 @@ impl Snapshot {
         })
     }
 
-    fn verify(&self) -> Option<VerifiedChart> {
+    fn verify(&self, preferred: Option<i64>) -> Option<VerifiedChart> {
         // A successful lookup alone does not prove the file hasn't been replaced.
         // Reuse exactly these bytes for preload, including for archive members.
         let mut verified = None;
-        let source = self.shareable_source(|source| {
+        let source = self.shareable_source(preferred, |source| {
             let Ok(bytes) = source.locator().and_then(|path| path.read_bytes()) else {
                 return false;
             };
@@ -241,13 +246,19 @@ impl Snapshot {
         })
     }
 
-    fn shareable_source(&self, readable: impl FnMut(&ChartSource) -> bool) -> Option<ChartSource> {
-        // Release the SQLite snapshot before touching songs, archives or
-        // settings. Slow file I/O must not pin a WAL reader during a rescan.
-        let (candidates, paths) = {
-            let db = LibraryDatabase::open_read_only(&self.library_path).ok()?;
-            db.chart_query_snapshot(self.sha256).ok()?
-        };
+    fn shareable_source(
+        &self,
+        preferred: Option<i64>,
+        readable: impl FnMut(&ChartSource) -> bool,
+    ) -> Option<ChartSource> {
+        // data_version is only comparable on the same connection. Sample it
+        // before the snapshot. The transaction ends inside chart_query_snapshot
+        // so slow file I/O never pins a WAL reader.
+        let db = LibraryDatabase::open_read_only(&self.library_path).ok()?;
+        let data_version =
+            || db.conn().query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)).ok();
+        let version = data_version()?;
+        let (mut candidates, paths) = db.chart_query_snapshot(self.sha256).ok()?;
         if candidates.is_empty() {
             return None;
         }
@@ -257,11 +268,34 @@ impl Snapshot {
         if self.blocks_any_copy(&saved, &paths) {
             return None;
         }
+        // Keep the selected copy when it still matches. A stale file must
+        // not displace a different, verified copy of the same hash.
+        if let Some(id) = preferred {
+            candidates.sort_by_key(|source| source.chart.chart_id != id);
+        }
         let source = candidates.into_iter().find(readable)?;
         // Exclusions may have changed while opening a slow archive.
         let latest = FolderPrivacy::saved_roots(&self.profile_root).ok()?;
         if latest != saved && self.blocks_any_copy(&latest, &paths) {
             return None;
+        }
+        // A rescan can add a private copy even when neither policy changed.
+        // Reuse the readability check only for the same registered source.
+        let current = data_version()?;
+        if current != version {
+            let (candidates, paths) = db.chart_query_snapshot(self.sha256).ok()?;
+            if !candidates.iter().any(|candidate| {
+                candidate.chart.chart_id == source.chart.chart_id && candidate.path == source.path
+            }) || self.blocks_any_copy(&latest, &paths)
+            {
+                return None;
+            }
+            // Bound the retry if the library or exclusions keep changing.
+            if FolderPrivacy::saved_roots(&self.profile_root).ok()? != latest
+                || data_version()? != current
+            {
+                return None;
+            }
         }
         Some(source)
     }

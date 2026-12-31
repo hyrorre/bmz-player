@@ -1,7 +1,7 @@
 use super::*;
 use bmz_core::key_mode::InputKeyMode;
 use bmz_core::time::ChartTick;
-use bmz_gameplay::gauge::GaugeRules;
+use bmz_gameplay::gauge::{GaugeRules, LegacyCourseType};
 
 fn gauge_rules(
     key_mode: bmz_core::key_mode::RuleKeyMode,
@@ -9,6 +9,7 @@ fn gauge_rules(
     property: Option<GaugeProperty>,
     replay: Option<&ReplayPlayer>,
     assist_easy_equal_damage: bool,
+    legacy_course: Option<LegacyCourseType>,
 ) -> GaugeRules {
     GaugeRules {
         key_mode,
@@ -18,6 +19,47 @@ fn gauge_rules(
         // Replays (including old and imported ones) must not depend on today's profile.
         assist_easy_equal_damage: replay
             .map_or(assist_easy_equal_damage, |player| player.assist_easy_equal_damage),
+        legacy_course,
+    }
+}
+
+/// The starting gauge and, for an LR2 course, its course table. Call once the
+/// rule is known.
+fn resolve_gauge(
+    options: &PlaySessionOptions,
+    profile: &ProfileConfig,
+    rule_mode: RuleMode,
+    replay: Option<&ReplayPlayer>,
+) -> (GaugeType, Option<LegacyCourseType>) {
+    let selected =
+        options.gauge_override.unwrap_or_else(|| gauge_type_from_config(profile.play.gauge));
+    // A course stage played as a single song brings its course gauge in the replay.
+    let recorded_course = || {
+        let (course, gauge) = replay?.recorded_lr2_course?;
+        Some(Lr2CourseGauge { course, gauge })
+    };
+    let Some(lr2) =
+        options.lr2_course.or_else(recorded_course).filter(|_| rule_mode == RuleMode::Lr2)
+    else {
+        return (selected, None);
+    };
+    match replay {
+        // Old recordings keep the class gauge they were scored with.
+        Some(player) if player.legacy_lr2_course_gauge => {
+            let recorded = options.replay_gauge.filter(|gauge| {
+                matches!(gauge, GaugeType::Class | GaugeType::ExClass | GaugeType::ExHardClass)
+            });
+            (recorded.unwrap_or(selected), None)
+        }
+        Some(_) => {
+            let recorded = options.replay_gauge.filter(|gauge| match gauge {
+                GaugeType::Normal | GaugeType::Hard | GaugeType::Hazard => true,
+                GaugeType::Easy => lr2.course == LegacyCourseType::Other,
+                _ => false,
+            });
+            (recorded.unwrap_or(lr2.gauge), Some(lr2.course))
+        }
+        None => (lr2.gauge, Some(lr2.course)),
     }
 }
 
@@ -35,8 +77,9 @@ pub fn apply_placeholder_session_visuals(
     let input_mode = modes.input();
     let mode_config = profile.play_mode_config(input_mode);
     let hs_fix = options.hs_fix;
-    let gauge_type =
-        options.gauge_override.unwrap_or_else(|| gauge_type_from_config(profile.play.gauge));
+    let rule_mode = options.playback_rule(profile.play.rule_mode);
+    let (gauge_type, legacy_course) =
+        resolve_gauge(options, profile, rule_mode, options.replay_player.as_ref());
     let gauge_auto_shift = if options.gauge_auto_shift != GaugeAutoShiftMode::Off {
         options.gauge_auto_shift
     } else if options.gauge_override.is_none() {
@@ -49,7 +92,6 @@ pub fn apply_placeholder_session_visuals(
     } else {
         bottom_shiftable_gauge_from_config(profile.play.bottom_shiftable_gauge)
     };
-    let rule_mode = options.playback_rule(profile.play.rule_mode);
     // TOTAL は譜面パース前で不明だが、init/max/border は TOTAL 非依存なので
     // ノーツ数由来のデフォルト TOTAL で代用して問題ない。
     let gauge_total = gauge_total_for_chart_and_rule_mode(None, snapshot.total_notes, rule_mode);
@@ -64,6 +106,7 @@ pub fn apply_placeholder_session_visuals(
             options.gauge_property,
             options.replay_player.as_ref(),
             profile.play.assist_easy_equal_damage,
+            legacy_course,
         ),
     );
     gauge.set_bottom_shiftable_gauge(bottom_shiftable_gauge);
@@ -271,9 +314,8 @@ pub(crate) fn replay_press_preview(
     options: PlaySessionOptions,
     cancelled: impl Fn() -> bool,
 ) -> Option<Arc<[bmz_gameplay::replay::ReplayPress]>> {
-    let primary = options.playback_rule(profile.play.rule_mode);
     let mut preview =
-        build_rule_session(chart, profile, options, Box::new(NullInputBackend), None, primary);
+        build_rule_session(chart, profile, options, Box::new(NullInputBackend), None, None);
     bmz_gameplay::session::collect_replay_presses(&mut preview, cancelled)
 }
 
@@ -290,19 +332,18 @@ pub(crate) fn build_game_session_reusing_chart_index(
         let presses = replay_press_preview(Arc::clone(&chart), profile, options.clone(), || false);
         options.replay_player.as_mut().unwrap().display_presses = presses;
     }
-    // LR2 plays the chart rebuilt by OpenLR2's loader on its own polling
-    // clock; the other rules would judge that chart, not the one they load.
-    let compare = primary != RuleMode::Lr2
-        && options.compare_rules
+    // Compare the performed chart, including the primary's loader, start margin,
+    // arrangement and branch choices. Only the judge and gauge change rules.
+    let compare = options.compare_rules
         && options.session_mode == SessionMode::Normal
         && !options.autoplay
         && (!profile.play.auto_play || options.replay_player.is_some())
         && options.battle_opponent.is_none()
         && !options.viewer_replay_seek;
-    let additional = profile.additional_rules_for(chart.metadata.key_modes.source());
+    let additional = profile.additional_rules_for(chart.profile_key_mode());
     let mut comparisons = additional.iter().filter(|&rule| rule != primary).peekable();
     if !compare || comparisons.peek().is_none() {
-        return build_rule_session(chart, profile, options, input_backend, reusable_index, primary);
+        return build_rule_session(chart, profile, options, input_backend, reusable_index, None);
     }
     // Only the primary reads the recording. RuleComparison receives its timed
     // inputs and branch choices from that session, just as it does in live play.
@@ -313,7 +354,7 @@ pub(crate) fn build_game_session_reusing_chart_index(
         PlaySessionOptions { replay_player, ..options.clone() },
         input_backend,
         reusable_index,
-        primary,
+        None,
     );
     for rule in comparisons {
         let replay_player = session.replay_player.as_ref().map(|player| ReplayPlayer {
@@ -321,21 +362,34 @@ pub(crate) fn build_game_session_reusing_chart_index(
             // this rule's own windows instead of copying the primary's evidence.
             judge_algorithm: player.judge_algorithm,
             recorded_judge_assist: player.recorded_judge_assist,
-            judge_window_rates: if rule == RuleMode::Dx { None } else { player.judge_window_rates },
+            judge_window_rates: if rule == RuleMode::Dx {
+                None
+            } else {
+                player.configured_judge_window_rates.or(player.judge_window_rates)
+            },
             dx_pop_judge_revision: player.dx_pop_judge_revision,
             legacy_beatoraja_gauge: player.legacy_beatoraja_gauge,
+            legacy_lr2_course_gauge: player.legacy_lr2_course_gauge,
             assist_easy_equal_damage: player.assist_easy_equal_damage,
+            recorded_lr2_course: player.recorded_lr2_course,
             legacy_bmson_rank: player.legacy_bmson_rank,
             legacy_rank_headers: player.legacy_rank_headers,
             ..Default::default()
         });
+        // When LR2's lane order or inactive objects required a copy, all other
+        // judges can reuse that copy and its index at the start of play.
+        let source = session
+            .comparisons
+            .first()
+            .filter(|_| primary == RuleMode::Lr2)
+            .map_or(&session, |comparison| &comparison.session);
         let secondary = build_rule_session(
-            session.chart.clone(),
+            source.chart.clone(),
             profile,
             PlaySessionOptions { replay_player, ..options.clone() },
             Box::new(NullInputBackend),
-            session.judge.chart_index(),
-            rule,
+            source.judge.chart_index(),
+            Some(rule),
         );
         session.comparisons.push(bmz_gameplay::session::RuleComparison::new(secondary));
     }
@@ -348,8 +402,10 @@ fn build_rule_session(
     options: PlaySessionOptions,
     input_backend: Box<dyn InputBackend>,
     reusable_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
-    rule_mode: RuleMode,
+    comparison_rule: Option<RuleMode>,
 ) -> GameSession {
+    let rule_mode =
+        comparison_rule.unwrap_or_else(|| options.playback_rule(profile.play.rule_mode));
     let session_mode = options.session_mode;
     let battle_opponent_options = options.battle_opponent.clone();
     let battle_opponent_chart = options.opponent_chart.clone();
@@ -373,8 +429,8 @@ fn build_rule_session(
             options.seven_to_nine_type,
         )
     });
-    let gauge_type =
-        options.gauge_override.unwrap_or_else(|| gauge_type_from_config(profile.play.gauge));
+    let (gauge_type, legacy_course) =
+        resolve_gauge(&options, profile, rule_mode, options.replay_player.as_ref());
     let gauge_auto_shift = if options.gauge_auto_shift != GaugeAutoShiftMode::Off {
         options.gauge_auto_shift
     } else if options.gauge_override.is_none() {
@@ -399,8 +455,9 @@ fn build_rule_session(
         player.apply_chart_start_margin(chart.metadata.start_note_margin);
     }
     // Mixed courses share a scoring rule, but the judge algorithm follows each stage.
-    let profile_judge_algorithm =
-        judge_algorithm_from_config(profile.source_options_for(modes.source()).judge_algorithm);
+    let profile_judge_algorithm = judge_algorithm_from_config(
+        profile.source_options_for(chart.profile_key_mode()).judge_algorithm,
+    );
     let judge_algorithm = replay_player
         .as_ref()
         .and_then(|player| player.judge_algorithm)
@@ -526,6 +583,13 @@ fn build_rule_session(
         replay_player.as_ref().and_then(|player| player.judge_window_rates).unwrap_or_else(|| {
             crate::assist::judge_window_rates(options.assist, rule_mode, options.judge_constraint)
         });
+    // DX keeps fixed windows. A later comparison can use the original EXPAND JUDGE settings
+    // even if no other rule was selected when this recording was made.
+    let configured_judge_window_rates = (!is_replay && rule_mode == RuleMode::Dx)
+        .then(|| {
+            crate::assist::configured_judge_window_rates(options.assist, options.judge_constraint)
+        })
+        .filter(|&rates| rates != window_rates);
     let base_judge_windows = replay_player
         .as_ref()
         .and_then(|player| player.kaleid.as_ref())
@@ -534,8 +598,11 @@ fn build_rule_session(
         .unwrap_or(base_judge_windows);
     let base_judge_window = base_judge_windows.note;
 
-    let gauge_total =
-        bmz_gameplay::gauge::gauge_total_for_play(&chart.metadata, scored_total_notes, rule_mode);
+    let gauge_total = if comparison_rule.is_some() {
+        bmz_gameplay::gauge::gauge_total_for_comparison(&chart, scored_total_notes, rule_mode)
+    } else {
+        bmz_gameplay::gauge::gauge_total_for_play(&chart.metadata, scored_total_notes, rule_mode)
+    };
     // 単曲時はチャートのキーモードから GaugeProperty を導出、コース時は
     // `apply_course_constraints` が CourseGaugeConstraint から決めた値を使う。
     let primary_gauge_rules = gauge_rules(
@@ -544,6 +611,7 @@ fn build_rule_session(
         options.gauge_property,
         replay_player.as_ref(),
         profile.play.assist_easy_equal_damage,
+        legacy_course,
     );
     let mut gauge = GaugeState::for_play(
         gauge_type,
@@ -626,7 +694,14 @@ fn build_rule_session(
                         options.judge_constraint,
                     )
                 });
-            let gauge_type = opponent.gauge.unwrap_or(gauge_type);
+            // As above: an LR2 course stage keeps its course gauge as an opponent.
+            let course = opponent
+                .replay_player
+                .as_ref()
+                .and_then(|player| player.recorded_lr2_course)
+                .filter(|_| rule_mode == RuleMode::Lr2);
+            let gauge_type =
+                course.map(|(_, gauge)| gauge).or(opponent.gauge).unwrap_or(gauge_type);
             let gauge_total = bmz_gameplay::gauge::gauge_total_for_play(
                 &scored_chart.metadata,
                 scored_total_notes,
@@ -678,14 +753,22 @@ fn build_rule_session(
                         options.gauge_property,
                         opponent.replay_player.as_ref(),
                         profile.play.assist_easy_equal_damage,
+                        // Courses have no opponent, but a stage replay can be one.
+                        course.map(|(course, _)| course),
                     );
                     // An LR2 opponent stops after the poll that closes its
                     // gauge, so it takes the GAS setting a replay is played
                     // with: a play that GAS continued is scored to its end.
-                    let mode = if rule_mode == RuleMode::Lr2 {
-                        gauge_auto_shift
-                    } else {
-                        GaugeAutoShiftMode::Off
+                    // A course stage replay brings that setting with it.
+                    let recorded = course.and_then(|_| {
+                        opponent.replay_player.as_ref()?.recorded_lr2_course_auto_shift
+                    });
+                    let (mode, bottom) = match recorded {
+                        Some(recorded) => recorded,
+                        None if rule_mode == RuleMode::Lr2 => {
+                            (gauge_auto_shift, bottom_shiftable_gauge)
+                        }
+                        None => (GaugeAutoShiftMode::Off, bottom_shiftable_gauge),
                     };
                     let mut gauge = GaugeState::for_play(
                         gauge_type,
@@ -695,7 +778,7 @@ fn build_rule_session(
                         rules,
                     );
                     if mode != GaugeAutoShiftMode::Off {
-                        gauge.set_bottom_shiftable_gauge(bottom_shiftable_gauge);
+                        gauge.set_bottom_shiftable_gauge(bottom);
                     }
                     gauge
                 },
@@ -775,7 +858,7 @@ fn build_rule_session(
         course_combo_carry: initial_course_combo,
         course_combo_carry_active: initial_course_combo > 0,
         course_max_combo: initial_course_combo,
-        replay_recorder: ReplayRecorder::default(),
+        replay_recorder: ReplayRecorder { configured_judge_window_rates, ..Default::default() },
         replay_player,
         replay_judge_rate_percent: options.playback_rate_percent,
         replay_lane_projection,
@@ -818,6 +901,7 @@ fn build_rule_session(
         ),
         target_green_number,
         constant_enabled,
+        constant_used: constant_enabled,
         constant_fade_ms: mode_config.constant_fade_ms,
         guide_se_enabled: profile.play.guide_se,
         note_retention: profile.play.note_retention,

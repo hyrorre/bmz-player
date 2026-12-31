@@ -409,6 +409,9 @@ impl WinitApp {
         chart_id: i64,
         policy: crate::app::play_flow_launch_preload::ChartPlaySourcePolicy,
     ) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         let Some(resolved) = self.resolve_play_chart_with_policy(chart_id, policy) else {
             return;
         };
@@ -533,6 +536,9 @@ impl WinitApp {
         battle_target: Option<crate::screens::play_start::BattleTarget>,
         verified_chart_bytes: Option<Arc<Vec<u8>>>,
     ) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         let (rule_mode, preload_options) = practice_start_options(
             &self.boot.profile_config,
             self.key_mode_for_chart(chart_id),
@@ -662,6 +668,9 @@ impl WinitApp {
     }
 
     pub(super) fn start_practice_round(&mut self) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         if !self.practice_media_ready() {
             tracing::debug!("practice start ignored: media not ready");
             return;

@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod window;
+
 fn gate(now: Instant, phase: Phase) -> Gate {
     Gate { id: AttemptId(7), hash: [0xab; 32], generation: 1, deadline: now + HOLD_LIMIT, phase }
 }
@@ -48,11 +51,21 @@ fn skin_countdown_is_subtracted_without_seeking() {
 }
 
 #[test]
-fn lead_uses_the_clock_rate_only_for_non_animated_ready() {
-    assert_eq!(countdown(2_000_000, false, 200), Duration::from_secs(1));
-    assert_eq!(countdown(2_000_000, true, 200), Duration::from_secs(2));
-    assert_eq!(countdown(1_500_000, false, 100), Duration::from_millis(1500));
-    assert_eq!(countdown(-1, false, 100), Duration::ZERO);
+fn a_new_hold_rechecks_permission_without_moving_the_load_deadline() {
+    let now = Instant::now();
+    let mut control = Control { gate: Some(gate(now, Phase::Checking)), ..Control::default() };
+    let deadline = control.gate.as_ref().unwrap().deadline;
+    assert_eq!(control.defer_ready_check(), Some(AttemptId(7)));
+    assert_eq!(control.gate.as_ref().unwrap().phase, Phase::Loading);
+    assert_eq!(control.gate.as_ref().unwrap().deadline, deadline);
+    assert_eq!(control.defer_ready_check(), None);
+
+    control.gate = Some(gate(now, Phase::Holding));
+    assert_eq!(control.defer_ready_check(), None);
+    let launch = control.gate.as_mut().unwrap();
+    assert_eq!(launch.release(launch.id, 1800, now), Outcome::Released);
+    assert_eq!(control.defer_ready_check(), None);
+    assert_eq!(control.chart_zero_deadline(), Some(now + Duration::from_millis(1800)));
 }
 
 #[test]

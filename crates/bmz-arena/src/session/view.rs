@@ -2,10 +2,11 @@
 //! round state every time. Nothing here is stored.
 
 use bmz_arena_proto::{
-    AttemptView, Participant, Phase, RoomState, Seat, SeatResult, SeatStart, SeatView, StartStage,
+    AttemptView, Participant, Phase, RoomState, Seat, SeatPlay, SeatResult, SeatStart, SeatView,
+    StartStage,
 };
 
-use super::decide::SeatFacts;
+use super::decide::{SeatFacts, seat_play};
 use super::match_::{Agg, Match, live_results};
 use super::seats::Seats;
 
@@ -99,6 +100,19 @@ fn seat_result(m: &Match, live: &[(Seat, SeatResult)], seat: Seat) -> Option<Sea
     }
 }
 
+/// What the seat's registered play applied, once it has one.
+fn applied_play(m: &Match, live: &[(Seat, SeatResult)], seat: Seat) -> Option<SeatPlay> {
+    match m {
+        Match::Loading { plays, .. } => plays.get(&seat).map(|p| seat_play(plays.values(), p)),
+        Match::Released { facts, .. } | Match::Playing { facts, .. } => facts
+            .seats
+            .get(&seat)
+            .map(|f| seat_play(facts.seats.values().map(|f| &f.play), &f.play)),
+        Match::Finished { .. } => seat_result(m, live, seat).map(|r| r.play),
+        _ => None,
+    }
+}
+
 /// Whether the seat is ready as the room shows it.
 fn seat_ready(m: &Match, seat: Seat) -> bool {
     match m {
@@ -163,6 +177,8 @@ pub(crate) fn room_state(m: &Match, agg: &Agg, seats: &Seats, host_seq: u64) -> 
                 scene: entry.status.scene,
                 can_start: entry.status.can_start,
                 busy: entry.status.reason,
+                extras: entry.status.extras,
+                play: applied_play(m, &live, *seat).filter(|_| theirs),
                 have: seat_have(m, *seat).filter(|_| theirs),
                 ready: theirs && seat_ready(m, *seat),
                 start: seat_start(m, *seat).filter(|_| theirs),

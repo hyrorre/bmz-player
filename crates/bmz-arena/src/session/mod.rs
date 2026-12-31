@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use bmz_arena_proto::{
     AbortReason, AttemptBody, AttemptId, Conn, ErrorCode, FromRelay, MembershipId, Outcome,
-    PROTOCOL, Participant, PeerMessage, Recipient, RoomRules, RoomState, RoundRecord, Scene, Score,
-    Seat, SessionId, StartStage, ToRelay, Welcome, cap,
+    PROTOCOL, Participant, PeerMessage, PlayExtras, PlayId, Recipient, RoomRules, RoomState,
+    RoundRecord, Scene, Score, Seat, SessionId, Standing, StartStage, ToRelay, Welcome, cap,
 };
 
 use crate::api::{
@@ -45,6 +45,14 @@ pub(crate) const REQUEST_LOG: usize = seats::REQUEST_LOG;
 const SETTLED_KEPT: usize = 64;
 /// `Settled` notes the host keeps for seats that have not acknowledged them.
 const UNACKED_KEPT: usize = 16;
+
+/// How an attempt settled: what `RoundFinished` tells.
+type Settlement =
+    (Outcome, Vec<(Seat, bmz_arena_proto::SeatResult)>, Vec<Participant>, Option<Standing>);
+
+fn record_standing(record: &RoundRecord) -> Option<Standing> {
+    record.scores.clone().map(|scores| Standing { round: record.round, scores })
+}
 
 /// `at + d` that cannot panic: a limit from the caller that is too large is cut to ten years.
 /// Whether a seat number the relay reported is one of the room's seats.
@@ -253,7 +261,12 @@ impl Session {
             leaving: false,
             floor: AttemptId(0),
             settled: Settled::default(),
-            my_status: PlayerStatus { scene: Scene::Other, can_start: false, reason: None },
+            my_status: PlayerStatus {
+                scene: Scene::Other,
+                can_start: false,
+                reason: None,
+                extras: PlayExtras::default(),
+            },
             status_sent: None,
             status_given: false,
             local: LocalPlay::Idle,
@@ -354,6 +367,20 @@ impl Session {
 
     pub fn is_host(&self) -> bool {
         self.host.is_some()
+    }
+
+    /// Whether the session has emitted [`ArenaEvent::Closed`] and ignores further input.
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// The play this device runs: its `PlayStarted` was accepted and the session has not let go
+    /// of it (it may have ended already). A refused `PlayStarted` does not change this.
+    pub fn playing(&self) -> Option<PlayId> {
+        match &self.local {
+            LocalPlay::Playing { play, .. } => Some(*play),
+            _ => None,
+        }
     }
 
     /// The request that resumes this seat after the connection was lost.
@@ -939,9 +966,9 @@ impl Session {
             PeerMessage::Hello { protocol, name, caps, .. } => {
                 self.on_hello(from, protocol, &name, &caps);
             }
-            PeerMessage::Status { scene, can_start, reason } => {
+            PeerMessage::Status { scene, can_start, reason, extras } => {
                 if let Some(entry) = self.seats.get_mut(&from) {
-                    entry.status = PlayerStatus { scene, can_start, reason };
+                    entry.status = PlayerStatus { scene, can_start, reason, extras };
                 }
                 self.match_event(Ev::Status { from });
             }
@@ -1269,7 +1296,8 @@ impl Session {
 
     fn on_settled(&mut self, id: AttemptId, record: RoundRecord) {
         let results = record.results.clone();
-        self.give_round(id, record.outcome, record.results, record.participants);
+        let standing = record_standing(&record);
+        self.give_round(id, record.outcome, record.results, record.participants, standing);
         self.relay(Recipient::Seat(self.host_seat), PeerMessage::SettledAck { attempt_id: id });
         self.raise_floor_with(id, Some(&results));
     }
@@ -1281,13 +1309,20 @@ impl Session {
         outcome: Outcome,
         results: Vec<(Seat, bmz_arena_proto::SeatResult)>,
         participants: Vec<Participant>,
+        standing: Option<Standing>,
     ) {
         if self.settled.contains(id) {
             return;
         }
         self.settled.insert(id);
         self.released.remove(&id);
-        self.event(ArenaEvent::RoundFinished { attempt_id: id, outcome, results, participants });
+        self.event(ArenaEvent::RoundFinished {
+            attempt_id: id,
+            outcome,
+            results,
+            participants,
+            standing,
+        });
     }
 
     fn on_settled_ack(&mut self, from: Seat, id: AttemptId) {
@@ -1443,6 +1478,7 @@ impl Session {
                     scene: status.scene,
                     can_start: status.can_start,
                     reason: status.reason,
+                    extras: status.extras,
                 },
             );
         }
@@ -1506,8 +1542,8 @@ impl Session {
             ids.sort();
             for id in ids {
                 match self.shown_settlement(id) {
-                    Some((outcome, results, participants)) => {
-                        self.give_round(id, outcome, results, participants);
+                    Some((outcome, results, participants, standing)) => {
+                        self.give_round(id, outcome, results, participants, standing);
                     }
                     None => {
                         let outcome = Outcome::Void {
@@ -1521,7 +1557,15 @@ impl Session {
                         if participants.is_empty() {
                             participants = self.participants_known(id);
                         }
-                        self.give_round(id, outcome, Vec::new(), participants);
+                        // Where the match stands is told only while the room shows this
+                        // attempt: later it is another round's, or another match's.
+                        let room = self.room();
+                        let standing = room
+                            .attempt
+                            .as_ref()
+                            .is_some_and(|a| a.attempt_id == id && a.outcome.is_none())
+                            .then_some(Standing { round: room.round, scores: room.scores });
+                        self.give_round(id, outcome, Vec::new(), participants, standing);
                     }
                 }
             }
@@ -1570,22 +1614,25 @@ impl Session {
     /// `last_settled` (decided or void, until the next attempt settles), in the history (decided
     /// rounds) and in the shown attempt, so the room moving on to the next round does not hide
     /// it. A shown void attempt has only the results the seats show.
-    fn shown_settlement(
-        &self,
-        id: AttemptId,
-    ) -> Option<(Outcome, Vec<(Seat, bmz_arena_proto::SeatResult)>, Vec<Participant>)> {
+    fn shown_settlement(&self, id: AttemptId) -> Option<Settlement> {
         if self.host.is_some() {
             return None;
         }
         let room = &self.mirror.room;
         if let Some(last) = room.last_settled.as_ref().filter(|last| last.attempt_id == id) {
-            return Some((last.outcome.clone(), last.results.clone(), last.participants.clone()));
+            return Some((
+                last.outcome.clone(),
+                last.results.clone(),
+                last.participants.clone(),
+                last.standing.clone(),
+            ));
         }
         if let Some(record) = room.history.iter().find(|record| record.attempt_id == id) {
             return Some((
                 record.outcome.clone(),
                 record.results.clone(),
                 record.participants.clone(),
+                record_standing(record),
             ));
         }
         let attempt = room.attempt.as_ref().filter(|attempt| attempt.attempt_id == id)?;
@@ -1596,7 +1643,7 @@ impl Session {
             .into_iter()
             .filter_map(|seat| seat.result.clone().map(|result| (seat.seat, result)))
             .collect();
-        Some((outcome, results, attempt.participants.clone()))
+        Some((outcome, results, attempt.participants.clone(), None))
     }
 
     /// The attempts whose release was given and that were not given as a finished round, in
@@ -1786,6 +1833,7 @@ impl Session {
             record.outcome.clone(),
             record.results.clone(),
             record.participants.clone(),
+            record_standing(&record),
         );
         self.raise_floor_with(id, Some(&record.results));
     }

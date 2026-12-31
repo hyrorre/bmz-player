@@ -88,6 +88,9 @@ impl WinitApp {
     }
 
     pub(super) fn open_select_viewer(&mut self, path: &Path) -> Result<()> {
+        if self.arena_refuses_ordinary_play() {
+            return Ok(());
+        }
         let path = crate::chart_asset::canonical_chart_path(path)?;
         let cleanup = Arc::new(bootstrap::ViewerLibraryCleanup::new());
         crate::storage::migration::migrate_library_db(&cleanup.path)?;
@@ -185,6 +188,9 @@ impl WinitApp {
         measure: u32,
         battle: bool,
     ) -> Result<()> {
+        if self.arena_refuses_ordinary_play() {
+            return Ok(());
+        }
         let path = crate::chart_asset::canonical_chart_path(path)?;
 
         // RANDOM分岐と実プレイで同じ譜面を使うため、importとPlayStartOptionsへ同じseedを渡す。
@@ -1248,6 +1254,7 @@ mod tests {
                     chart.identity.file_sha256,
                     crate::ln_policy::LnScorePolicy::AutoLn,
                 ),
+                assist_options: options.assist,
                 assist_runtime: Default::default(),
                 score_save_disabled: true,
                 opponent_chart: None,

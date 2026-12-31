@@ -2,7 +2,7 @@
 
 use crate::chart::ChartInfo;
 use crate::ids::{AttemptId, MembershipId, PlayId, Seat, SessionId};
-use crate::rules::RoomRules;
+use crate::rules::{PlayExtras, PlayedLn, RoomRules};
 use serde::{Deserialize, Serialize};
 
 /// How the picker of the next chart is decided. With two seats `Alternate` and `Rotate` are the
@@ -172,6 +172,43 @@ pub struct SeatResult {
     pub ln_policy: String,
     pub clear: Option<u8>,
     pub forfeited: bool,
+    #[serde(default, skip_serializing_if = "SeatPlay::is_default")]
+    pub play: SeatPlay,
+}
+
+/// What a seat's registered play applied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatPlay {
+    #[serde(default, skip_serializing_if = "PlayExtras::is_default")]
+    pub extras: PlayExtras,
+    /// Plays of one attempt with equal branch hashes share a number. Compare it only within one
+    /// `State` or record: the numbers can change while plays are still being registered.
+    #[serde(default)]
+    pub branch: u8,
+    #[serde(default, skip_serializing_if = "PlayedLn::is_no_ln")]
+    pub played_ln: PlayedLn,
+}
+
+impl SeatPlay {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Whether the plays made different `#RANDOM` / `#SWITCH` choices.
+pub fn branches_differ(mut plays: impl Iterator<Item = SeatPlay>) -> bool {
+    let Some(first) = plays.next() else { return false };
+    plays.any(|play| play.branch != first.branch)
+}
+
+/// Whether the results were made under different conditions, so that comparing their EX is only
+/// for reference.
+pub fn conditions_differ(results: &[(Seat, SeatResult)]) -> bool {
+    let Some(((_, first), rest)) = results.split_first() else { return false };
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    rest.iter().any(|(_, r)| {
+        r.play != first.play || r.max_ex != first.max_ex || !same(&r.rule_mode, &first.rule_mode)
+    })
 }
 
 /// One seat as the host sees it.
@@ -184,6 +221,12 @@ pub struct SeatView {
     pub scene: Scene,
     pub can_start: bool,
     pub busy: Option<ErrorCode>,
+    /// The seat's settings from its latest `Status`, also after the chart is decided.
+    #[serde(default, skip_serializing_if = "PlayExtras::is_default")]
+    pub extras: PlayExtras,
+    /// What the seat's registered play applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<SeatPlay>,
     /// Whether the seat owns the proposed chart.
     pub have: Option<bool>,
     pub ready: bool,
@@ -232,6 +275,16 @@ pub struct Score {
     pub wins: u32,
 }
 
+/// Where the match stood when an attempt settled, as the host decided it. The room can have
+/// moved on to another match by the time a device that was away learns of the attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    /// The round the attempt was.
+    pub round: u32,
+    /// The rounds won, this attempt included.
+    pub scores: Vec<Score>,
+}
+
 /// A finished round of the match.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoundRecord {
@@ -245,6 +298,9 @@ pub struct RoundRecord {
     /// Who played the round: the seats and entries when its start procedure began.
     #[serde(default)]
     pub participants: Vec<Participant>,
+    /// The rounds won as of this one (`Standing.scores`). `None`: the host did not send them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scores: Option<Vec<Score>>,
 }
 
 /// How the latest attempt that settled ended, decided or void. A void attempt is not in the
@@ -258,6 +314,9 @@ pub struct SettledRecord {
     /// Who played the attempt: the seats and entries when its start procedure began.
     #[serde(default)]
     pub participants: Vec<Participant>,
+    /// `None`: the host did not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
 }
 
 /// The state of the room, decided by the host and sent to everyone.

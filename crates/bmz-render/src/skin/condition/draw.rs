@@ -346,6 +346,8 @@ pub(in crate::skin) fn eval_gauge_lead_glow_predicate(
     }
     let max = state.gauge_max.max(1.0);
     let border = match (max > 100.0, state.gauge_type) {
+        // LR2 course GROOVE / EASY clear at 2.
+        (false, 1 | 2) if state.gauge_border == 2.0 => state.gauge_border,
         (true, 0) => 65.0,
         (true, 1 | 2) => 85.0,
         (false, 0) => 60.0,

@@ -25,8 +25,9 @@ BMZ was compared with the unmodified OpenLR2 library at zero tolerance. Within t
 
 ### The OpenLR2 oracle
 
-Earlier comparisons linked the console program (`scripts/legacy-compare/openlr2_oracle.cpp`) directly against the prebuilt OpenLR2 v261101 library (`OpenLR2Lib.lib`).
-The [additional DP FLIP comparison](#dp-flip-comparison) used a Linux build of the loader and judgement code. Both builds call these functions without a window or audio.
+The reference is a console program linked against the OpenLR2 library (`OpenLR2Lib.lib`) built from the unmodified v261101 (4ae445ad) source (`scripts/legacy-compare/openlr2_oracle.cpp`).
+When the comparisons in the tables of this document were run (except the DP FLIP comparison and the comparison of the IR submission), the oracle was not linked against v261101 but against the library of an OpenLR2 research tree (`local/battle-link`, 1a2d086, with changes for battles). The oracle rebuilt on the unmodified v261101 gives the same standard output for the saved replays and the generated inputs (except inputs on which OpenLR2's undefined behaviour makes one oracle give different output from run to run).
+The [additional DP FLIP comparison](#dp-flip-comparison) used a Linux build of the loader and judgement code. All builds call these functions without a window or audio.
 
 - `ParseBmsFile`: chart loading, arrangement, judge windows and gauge tables
 - `ProcNoteOnTiming`: every lane each millisecond, scratch first, then keys. Before it, as `ProcGame` does, the invisible notes earlier than the poll are passed and the lane's last keysound (`noteVal`) is recorded (no other object is processed)
@@ -40,7 +41,7 @@ Given the inputs of a saved replay, the oracle reproduced all 984 judgements Ope
 
 The BMZ side is a runner built on the same chart loader, LR2 judge engine, gauges and score code as the player (`crates/bmz-gameplay/examples/legacy_compare.rs`).
 As in the player's LR2 mode, it judges each lane in order every millisecond and applies each lane's judgements and mine hits to the score and gauges in turn.
-The submission fields are built from the judgement events by the comparison tool (`Lr2ScoreRecorder` in `crates/bmz-gameplay/examples/legacy_compare/lr2_score.rs`). It is not part of the product code.
+The CustomIR fields are built from the judgement events by the comparison tool (`Lr2ScoreRecorder` in `crates/bmz-gameplay/examples/legacy_compare/lr2_score.rs`). It is not part of the product code, so it is not evidence of what BMZ sends to an IR; that is compared in [Comparison of the IR submission](#comparison-of-the-ir-submission).
 
 ### What was compared
 
@@ -90,6 +91,38 @@ LR2 counts these differently from BMZ's own score, so BMZ builds the submission 
 BMZ does not submit to Stellaverse yet.
 An implementation of the CustomIR submission can start from `lr2_score.rs`. Feed every judgement event and mine hit of an LR2 play to `Lr2ScoreRecorder`, call `log_graph` after each poll and `finish` at the end, and you get exactly the values compared here.
 
+## Comparison of the IR submission
+
+The comparisons above do not go through `GameSession` or the code that assembles a submission. The values BMZ would send to an IR are made by the player's own functions (`GameSession`, `play_score_submission` and `score_as_sent`, which converts the lamps LR2 does not have) and compared with the oracle's values for the same chart and inputs: judgement counts, EX, BP, CB, max combo, note count, lamp and gauge, the ways of writing `#TOTAL`, GAS and G-BATTLE. It also checks that a 2P arrangement option left over in a single play does not change the 1P arrangement.
+
+The oracle does not run `SaveResult`, which needs the database and the network, so `minbp`, the condition for saving a play and the result gauge with GAS are compared using copies of OpenLR2's expressions. The sources and the steps are in [scripts/legacy-compare/README.md](../scripts/legacy-compare/README.md#lr2-irの送信値の比較) (Japanese). Charts with a negative BPM are not part of this comparison, because the oracle does not mirror the judging clock.
+
+Results for 11,882 cases (random, seed 1, including 18 made by hand). No difference is left without a known cause. Not only the totals but every judgement (time, lane, judgement, early / late) is compared.
+
+| Comparison | Cases | Equal | Known difference | Saved by neither | Unexplained difference | Excluded |
+|---|---:|---:|---:|---:|---:|---:|
+| Submission values (5 / 7 / 10 / 14 keys, with early exits and mines) | 4,000 | 2,281 | 1,177 | 539 | 0 | 3 |
+| Reading `#TOTAL` (9 note counts × 36 ways of writing) | 324 | 324 | 0 | 0 | 0 | 0 |
+| Plays for each way of writing `#TOTAL` | 2,700 | 1,505 | 893 | 302 | 0 | 0 |
+| GAS | 2,600 | 1,325 | 1,264 | 8 | 0 | 3 |
+| G-BATTLE (5 / 7 keys) | 1,600 | 738 | 340 | 159 | 0 | 363 |
+| Single plays with each 2P arrangement option (5 / 7 keys) | 640 | 354 | 153 | 98 | 0 | 35 |
+| Made by hand | 18 | 5 | 10 | 3 | 0 | 0 |
+
+The known differences have these forms. One play can show two of them.
+
+| Form | Cases | Difference |
+|---|---:|---|
+| A press at an offset of 0 ms | 3,799 | BMZ counts it as FAST, OpenLR2 as late. The total of each judgement is the same. Each of these judgements was also checked to be a press at the very time of a note in OpenLR2 |
+| More notes processed than the chart has | 25 | BMZ's BP does not go below 0; OpenLR2's `minbp` can be negative |
+| A gauge that BMZ's GAS setting cannot choose | 35 | SelectToUnder, HardToGroove, Continue and BestClear with a raised lower limit can end only on some gauges. BMZ's lamp is the best lamp among those gauges by OpenLR2's final HP |
+
+With GAS, BestClear gives the same lamp as OpenLR2. The lamp was lower in 6 of 500 cases for BestClear with the lower limit set to EASY / NORMAL, 4 of 500 for SelectToUnder, 11 of 300 for HardToGroove and 14 of 300 for Continue. It was never higher.
+Mine hits are added to OpenLR2's empty POOR before it is compared with BMZ's.
+
+Of the 404 excluded cases, BMZ does not send 295 to BMS-IR (261 G-BATTLE plays whose arrangement is not made OpenLR2's way and 34 single plays with S-RANDOM on 1P and RANDOM on 2P), 100 have an arrangement of BMZ's own, 8 are plays where OpenLR2 reads outside an array (see the known differences below) and 1 chart is longer than an hour. A play that reads outside an array can change from run to run or crash, so it is excluded as soon as BMZ detects the read.
+OpenLR2 neither saves nor sends a play without a single GOOD or better, or without any processed note. Single songs under BMZ's LR2 rule do the same. "Saved by neither" counts the plays where only this condition was checked; their values are not compared.
+
 ## Scope
 
 | Area | Covered |
@@ -100,13 +133,14 @@ An implementation of the CustomIR submission can start from `lr2_score.rs`. Feed
 | Gauges | GROOVE, HARD, DEATH, EASY |
 | Charts | BMS / BME / BML: LN channels, `#LNOBJ`, mines, invisible notes, `#RANDOM`, extended BPM, STOP, measure length |
 | Play | single songs |
+| [IR submission comparison](#comparison-of-the-ir-submission) only | GAS and the player's side of G-BATTLE on 5 and 7 keys |
 
 Not covered:
 
-- other arrangements such as SPIRAL, H-RANDOM and RANDOM-EX, assist options, battle, playback speed
+- other arrangements such as SPIRAL, H-RANDOM and RANDOM-EX, assist options, playback speed
 - charts where OpenLR2 cannot finish its S-RANDOM placement (no lane is left for an object): OpenLR2 keeps redrawing and never ends, so BMZ detects them and does not use OpenLR2's placement. The comparison tools check that an oracle that does not finish in time and BMZ's detection correspond one to one
 - playing on P-ATTACK / G-ATTACK (BMZ has no such gauges; the values of both gauges in the submission are equal on plays with the other gauges)
-- courses, GAS, maniac options
+- the final lamp of a course, the gauge a grade course forces, maniac options, and all aspects of GAS and battle modes except the IR submission values listed above. The gauges of course stages are compared by `fuzz.py --course` ([Japanese section](legacy-openlr2-parity.md#コースのステージの比較))
 - PMS (9 keys), BMSON, CN / HCN of `#LNMODE`
 - BMZ extensions (dynamic `#CONDITIONAL`, POTION, FREE ZONE, HLN, `#CNOBJ` / `#HCNOBJ` / `#HLNOBJ`) and long notes that the LN setting turns into CN / HCN. OpenLR2 has no such features, so they are outside this comparison. Their LR2 behaviour is BMZ's own specification in [legacy-judge.md](legacy-judge.md) (Japanese), and BMZ's tests guarantee it. The same tests check that adding an extension to a chart does not change the times or judgements of its plain notes. For a chart with a dynamic `#CONDITIONAL`, BMZ's tests check that the times of its notes and events, the stored order of its lanes and its note count match the chart written statically with the branches chosen. A chart written statically is compared with OpenLR2 like any other chart
 
@@ -116,9 +150,9 @@ What has been checked falls into three levels.
 
 | Level | Content |
 |---|---|
-| Checked by the comparison tools | The targets in the table above. The outputs of the oracle and the BMZ runner were compared at zero tolerance. The submission values are the ones `Lr2ScoreRecorder` of the comparison tools builds from the judgement events |
+| Checked by the comparison tools | The targets in the table above. The outputs of the oracle and the BMZ runner were compared at zero tolerance. The CustomIR fields are the ones `Lr2ScoreRecorder` of the comparison tools builds from the judgement events |
 | Checked down to the application's display and stored values | The clear type decided at the result (FULL COMBO on a full combo) and the normal SCORE passed to skins. Tests through the application's own path confirm the same values as OpenLR2's formulas (`CheckClear`, the score in `ApplyJudgeNote`). Other screen values and the score storage do not pass through the comparison tools and have not been compared with OpenLR2 one by one |
-| Kept as BMZ's own behaviour | Among the items not covered above: BMZ extensions, 24K / 48K, PMS, BMSON, battle, assist options, courses, the CB of the result and the score storage. The criterion is that they work as BMZ specifies; differences from OpenLR2 are not aligned. Only serious problems are fixed: a play that does not end, a note total that disagrees with the scored notes, or inconsistent judgements or gauges |
+| Kept as BMZ's own behaviour | BMZ extensions, 24K / 48K, PMS, BMSON, battle modes (except the IR submission values listed above), assist options, courses (except the gauges and clear conditions of the LR2 rule), the result CB and score storage follow BMZ's own specification. Only serious problems are fixed, such as a play that does not end, a note total that disagrees with the scored notes, or inconsistent judgements or gauges |
 
 ## DP FLIP comparison
 
@@ -204,7 +238,7 @@ This needs a folder holding the OpenLR2 source with its prebuilt libraries, and 
 Run the commands from the repository root. Details of each are in [scripts/legacy-compare/README.md](../scripts/legacy-compare/README.md).
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\legacy-compare\build_openlr2_oracle.ps1 -SourceDirectory <OpenLR2 source and build tree>
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\legacy-compare\build_openlr2_oracle.ps1 -SourceDirectory <tree with the unmodified v261101 built>
 ```
 
 ```powershell

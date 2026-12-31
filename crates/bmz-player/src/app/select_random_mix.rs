@@ -5,6 +5,9 @@ const RANDOM_MIX_COURSE_KEY: &str = "random-mix";
 
 impl WinitApp {
     pub(super) fn start_random_mix(&mut self) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         let mut charts = match self.boot.library_db.list_all_charts() {
             Ok(charts) => charts,
             Err(error) => {

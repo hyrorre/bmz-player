@@ -52,6 +52,9 @@ pub struct ChartMetadata {
     pub kaleid: crate::kaleid::KaleidProvenance,
     /// Import sets the source. Applying a play option changes only the transformation.
     pub key_modes: PlayKeyModes,
+    /// Library mode for per-chart profile settings. A different #RANDOM
+    /// branch or an LR2 reread can change the performed chart's key count.
+    pub registered_key_mode: Option<SourceKeyMode>,
     /// Source counts after LN policy and before layout transformations or assists.
     /// Unmodified charts can compute the same counts directly.
     pub source_note_counts: Option<ChartNoteCounts>,
@@ -78,6 +81,10 @@ pub struct ChartMetadata {
     pub lr2_pms_scratch: bool,
     pub conditional_evaluation_times: Vec<TimeUs>,
     pub conditional_revision: usize,
+    /// The time of the first note, mine, potion or free zone the LR2 rule's AUTO SCRATCH took
+    /// from the player in this chart. Undecided branches are in the chart as DEFAULT, so the
+    /// play counts it only once it is settled (`GameSession::lr2_auto_scratch_settled`).
+    pub lr2_auto_scratch_from: Option<TimeUs>,
     /// File syntax used to import the chart. Runtime transforms preserve this provenance.
     pub source_format: ChartSourceFormat,
     pub bmson_source: Option<std::sync::Arc<BmsonSource>>,
@@ -93,6 +100,12 @@ pub struct ChartMetadata {
     pub legacy_judge_rank_spec: Option<JudgeRankSpec>,
     /// Original #RANK for LR2, independent of the effective DEFEXRANK.
     pub lr2_rank: Option<i32>,
+    /// Integer #TOTAL read by LR2 in the selected branch.
+    pub lr2_total: Option<i32>,
+    /// LR2 values on the ordinary reader's branch if a BOM hides a RANDOM directive.
+    pub lr2_branch_headers: Option<Lr2ScoringHeaders>,
+    /// BMZ's interpretation before an OpenLR2 reread replaces the headers.
+    pub pre_lr2_headers: Option<BmsScoringHeaders>,
     /// LR2's scan recognizes a `#FP/DSC` declaration on an otherwise beat-mode chart.
     pub lr2_dsc: bool,
     pub play_level: String,
@@ -167,6 +180,19 @@ pub struct JudgeRankSpec {
     pub kind: JudgeRankKind,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BmsScoringHeaders {
+    pub rank: Option<JudgeRankSpec>,
+    pub legacy_rank: Option<JudgeRankSpec>,
+    pub total: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lr2ScoringHeaders {
+    pub rank: Option<i32>,
+    pub total: Option<i32>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JudgeRankKind {
     /// BMS `#RANK` index, also used for BMSON `judge_rank` 0..=4.
@@ -195,6 +221,7 @@ impl Default for ChartMetadata {
         Self {
             kaleid: Default::default(),
             key_modes: PlayKeyModes::from_import(KeyMode::default()),
+            registered_key_mode: None,
             source_note_counts: None,
             battle_first_player_total: None,
             start_note_margin: TimeUs(0),
@@ -208,6 +235,7 @@ impl Default for ChartMetadata {
             lr2_pms_scratch: false,
             conditional_evaluation_times: Vec::new(),
             conditional_revision: 0,
+            lr2_auto_scratch_from: None,
             source_format: ChartSourceFormat::Unknown,
             bmson_source: None,
             title: String::new(),
@@ -220,6 +248,9 @@ impl Default for ChartMetadata {
             judge_rank_spec: None,
             legacy_judge_rank_spec: None,
             lr2_rank: None,
+            lr2_total: None,
+            lr2_branch_headers: None,
+            pre_lr2_headers: None,
             lr2_dsc: false,
             play_level: String::new(),
             initial_bpm: 0.0,
@@ -255,6 +286,11 @@ pub fn beatoraja_default_total(mode: RuleKeyMode, total_notes: u32) -> f64 {
 }
 
 impl ChartMetadata {
+    pub fn lr2_comparison_headers(&self) -> Lr2ScoringHeaders {
+        self.lr2_branch_headers
+            .unwrap_or(Lr2ScoringHeaders { rank: self.lr2_rank, total: self.lr2_total })
+    }
+
     /// File-level feature, including blocks excluded by the static RANDOM selection.
     pub fn has_conditional(&self) -> bool {
         self.conditional.is_some() || self.bms_headers.contains_key("CONDITIONAL")
@@ -611,6 +647,10 @@ pub struct BgaAssetRef {
 impl PlayableChart {
     pub const fn source_key_mode(&self) -> SourceKeyMode {
         self.metadata.key_modes.source()
+    }
+
+    pub fn profile_key_mode(&self) -> SourceKeyMode {
+        self.metadata.registered_key_mode.unwrap_or(self.source_key_mode())
     }
 
     pub const fn layout_key_mode(&self) -> LayoutKeyMode {

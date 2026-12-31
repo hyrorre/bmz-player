@@ -52,7 +52,18 @@ pub fn scored_note_count_for_play(
     display_only: &[bool; LANE_COUNT],
     independent_opponent: bool,
 ) -> u32 {
-    if rule == RuleMode::Lr2 && chart.metadata.key_modes.has_display_only_opponent() {
+    if rule != RuleMode::Lr2 && chart.metadata.legacy_note_ms.is_some() {
+        // OpenLR2 can subtract a replaced mine from its cap or keep 2P notes
+        // on a single-player layout. Other judges score the active lanes.
+        let counts = scored_notes_by_lane(chart);
+        chart
+            .layout_key_mode()
+            .active_lanes()
+            .iter()
+            .filter(|lane| !display_only[lane.index()])
+            .map(|lane| counts[lane.index()])
+            .sum()
+    } else if rule == RuleMode::Lr2 && chart.metadata.key_modes.has_display_only_opponent() {
         let primary = if independent_opponent {
             chart.total_notes
         } else {
@@ -360,8 +371,9 @@ fn full_combo_clear_type(score: &ScoreState) -> ClearType {
 
 /// The clear type of a play under `rule_mode`. OpenLR2's `CheckClear` takes FULL COMBO before the
 /// gauge: the maximum combo equals the note count, whatever the gauge, the BP or the notes
-/// processed. Otherwise the notes processed must equal the note count before the gauge counts. A
-/// closed play (`failed_state`) stays FAILED, and the other rules are unchanged.
+/// processed. A closed play (`failed_state`) with a full combo is FULL COMBO too, never PERFECT or
+/// MAX. Otherwise the notes processed must equal the note count before the gauge counts, and the
+/// other rules are unchanged.
 pub fn compute_clear_type_for_rule(
     rule_mode: RuleMode,
     scored_total_notes: u32,
@@ -369,14 +381,11 @@ pub fn compute_clear_type_for_rule(
     score: &ScoreState,
     gauge: &GaugeState,
 ) -> ClearType {
-    if rule_mode == RuleMode::Lr2
-        && !failed_state
-        && scored_total_notes > 0
-        && score.max_combo == scored_total_notes
+    if rule_mode == RuleMode::Lr2 && scored_total_notes > 0 && score.max_combo == scored_total_notes
     {
         // beatoraja's LR2 judge and OpenLR2 both give FULL COMBO to a full combo whose gauge
         // missed the border. PERFECT and MAX are BMZ's stages of a cleared one.
-        if !gauge.result_gauge().is_qualified() {
+        if failed_state || !gauge.result_gauge().is_qualified() {
             return ClearType::FullCombo;
         }
         return full_combo_clear_type(score);

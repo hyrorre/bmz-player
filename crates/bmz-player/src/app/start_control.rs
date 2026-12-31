@@ -7,8 +7,11 @@ use tokio::sync::oneshot;
 use winit::event_loop::EventLoopProxy;
 
 use super::chart_query::{QueryError, VerifiedChart};
-use super::{AppUserEvent, WinitApp, playback};
+use super::{AppUserEvent, ChartJumpTarget, WinitApp, playback};
 use crate::select_options::SessionMode;
+
+pub(super) mod timing;
+use timing::ScheduledStart;
 
 #[cfg(test)]
 mod tests;
@@ -16,13 +19,6 @@ mod tests;
 const LOAD_LIMIT: Duration = Duration::from_secs(60);
 const HOLD_LIMIT: Duration = Duration::from_secs(30);
 pub(super) const MAX_DELAY_MS: u32 = 10_000;
-
-// Animated READY presentations temporarily force the native clock to 100%.
-// Otherwise a positive FREQ also speeds up the skin's negative countdown.
-fn countdown(wait_us: i64, animated: bool, rate_percent: u16) -> Duration {
-    let rate = if animated { 100 } else { u64::from(rate_percent.max(1)) };
-    Duration::from_micros((wait_us.max(0) as u64).saturating_mul(100) / rate)
-}
 
 pub(super) enum Action {
     CanStart,
@@ -68,17 +64,17 @@ pub(super) struct Control {
 
 struct Pending {
     reply: oneshot::Sender<Outcome>,
-    hash: [u8; 32],
     stage: Stage,
 }
 
 enum Stage {
     Verifying {
+        hash: [u8; 32],
         attempt: Option<AttemptId>,
         selection: u64,
         result: oneshot::Receiver<Result<VerifiedChart, QueryError>>,
     },
-    Navigating,
+    Navigating(ChartJumpTarget),
 }
 
 struct Gate {
@@ -94,7 +90,7 @@ enum Phase {
     Loading,
     Checking,
     Holding,
-    Released(Instant),
+    Released(ScheduledStart),
 }
 
 impl Gate {
@@ -106,21 +102,49 @@ impl Gate {
         {
             return Outcome::Stale;
         }
-        let target = now + Duration::from_millis(delay_ms.into());
+        let target = ScheduledStart::new(now, delay_ms);
         self.phase = Phase::Released(target);
-        self.deadline = target + HOLD_LIMIT;
+        self.deadline = target.chart_zero + HOLD_LIMIT;
         Outcome::Released
     }
 
     fn may_enter_ready(&self, now: Instant, lead: Duration) -> bool {
         now < self.deadline
-            && matches!(self.phase, Phase::Released(at) if at.saturating_duration_since(now) <= lead)
+            && matches!(self.phase, Phase::Released(start) if start.ready_may_begin(now, lead))
     }
 }
 
 impl Control {
     pub(super) fn reserved(&self) -> bool {
         self.gate.is_some()
+    }
+
+    pub(super) fn ready_sent(&self) -> bool {
+        self.gate
+            .as_ref()
+            .is_some_and(|gate| matches!(gate.phase, Phase::Holding | Phase::Released(_)))
+    }
+
+    /// Lane-cover adjustments can resume during the asynchronous check. Drop
+    /// its permission and check again after key-up, within the original limit.
+    pub(super) fn defer_ready_check(&mut self) -> Option<AttemptId> {
+        let gate = self.gate.as_mut()?;
+        if gate.phase != Phase::Checking {
+            return None;
+        }
+        gate.phase = Phase::Loading;
+        Some(gate.id)
+    }
+
+    pub(super) fn chart_zero_deadline(&self) -> Option<Instant> {
+        match self.gate.as_ref()?.phase {
+            Phase::Released(start) => Some(start.chart_zero),
+            _ => None,
+        }
+    }
+
+    pub(super) fn play_started(&mut self) {
+        self.gate = None;
     }
 
     fn claim(&mut self, id: AttemptId) -> bool {
@@ -141,18 +165,16 @@ impl Request {
         app.check_start_owner();
         let result = match self.action {
             Action::CanStart => Outcome::Available(app.can_start_registered_chart()),
-            Action::Release(id, delay) => {
-                app.notice_control_ready();
-                app.control
-                    .gate
-                    .as_mut()
-                    .map_or(Outcome::Stale, |gate| gate.release(id, delay, Instant::now()))
-            }
+            Action::Release(id, delay) => app
+                .control
+                .gate
+                .as_mut()
+                .map_or(Outcome::Stale, |gate| gate.release(id, delay, Instant::now())),
             Action::Cancel(id) => {
                 if app.control.gate.as_ref().is_some_and(|gate| gate.id == id) {
                     app.control.gate = None;
                     if let Some(events) = &mut app.integrations.playback {
-                        events.cancel();
+                        events.withdraw_start(id);
                     }
                     app.abort_pending_play_start();
                     Outcome::Cancelled
@@ -171,9 +193,9 @@ impl Request {
                     Outcome::Stale
                 } else if let Ok(result) = app.verify_registered_chart(hash) {
                     app.control.pending = Some(Pending {
-                        hash,
                         reply: self.reply,
                         stage: Stage::Verifying {
+                            hash,
                             attempt,
                             selection: app.select.selection_generation,
                             result,
@@ -196,8 +218,14 @@ impl WinitApp {
     }
 
     fn can_start_registered_chart(&self) -> bool {
-        self.control.pending.is_none()
-            && !self.control.reserved()
+        self.control.pending.is_none() && self.control_select_available()
+    }
+
+    fn control_select_available(&self) -> bool {
+        !self.control.reserved()
+            && !self.arena_blocks_ordinary_play()
+            && self.arena.cursor.is_none()
+            && !self.play_launch_busy()
             && self.select_scene_ready()
             && !self.search_text_active()
             && self.select.session_mode == SessionMode::Normal
@@ -207,12 +235,15 @@ impl WinitApp {
     }
 
     pub(super) fn poll_play_control(&mut self) {
-        if let Some(mut pending) = self.control.pending.take() {
-            if pending.reply.is_closed() || !self.control_connected() {
-                if matches!(pending.stage, Stage::Navigating) {
-                    self.select.list_loader.cancel_chart_jump(pending.hash);
-                }
-            } else if let Some(outcome) = self.advance_request(&mut pending) {
+        if self
+            .control
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.reply.is_closed() || !self.control_connected())
+        {
+            self.revoke_pending_selection();
+        } else if let Some(mut pending) = self.control.pending.take() {
+            if let Some(outcome) = self.advance_request(&mut pending) {
                 let _ = pending.reply.send(outcome);
             } else {
                 self.control.pending = Some(pending);
@@ -239,17 +270,35 @@ impl WinitApp {
         }
     }
 
-    pub(super) fn revoke_pending_selection(&mut self) {
-        if let Some(pending) = self.control.pending.take() {
-            if matches!(pending.stage, Stage::Navigating) {
-                self.select.list_loader.cancel_chart_jump(pending.hash);
-            }
-            let _ = pending.reply.send(Outcome::Busy);
+    pub(super) fn accept_controlled_navigation(&mut self, target: ChartJumpTarget) -> bool {
+        let Some(pending) = self.control.pending.as_ref() else { return false };
+        if !matches!(pending.stage, Stage::Navigating(expected) if expected == target) {
+            return false;
         }
+        if pending.reply.is_closed()
+            || !self.control_connected()
+            || !self.control_select_available()
+        {
+            self.revoke_pending_selection();
+            return false;
+        }
+        true
+    }
+
+    /// Return whether a cursor move was cancelled. A ShowChart request may
+    /// also belong to the arena, so leave unrelated navigation alone.
+    pub(super) fn revoke_pending_selection(&mut self) -> bool {
+        let Some(pending) = self.control.pending.take() else { return false };
+        let cancelled = match pending.stage {
+            Stage::Navigating(target) => self.select.list_loader.cancel_chart_jump(target),
+            Stage::Verifying { .. } => false,
+        };
+        let _ = pending.reply.send(Outcome::Busy);
+        cancelled
     }
 
     fn advance_request(&mut self, pending: &mut Pending) -> Option<Outcome> {
-        if let Stage::Verifying { attempt, selection, result } = &mut pending.stage {
+        if let Stage::Verifying { hash, attempt, selection, result } = &mut pending.stage {
             // A check can take seconds on removable storage. Local actions win.
             if !self.can_start_registered_chart() || *selection != self.select.selection_generation
             {
@@ -273,27 +322,26 @@ impl WinitApp {
                 );
                 self.control.gate = Some(Gate {
                     id,
-                    hash: pending.hash,
+                    hash: *hash,
                     generation: self.play.play_preload_generation,
                     deadline: Instant::now() + LOAD_LIMIT,
                     phase: Phase::Loading,
                 });
                 return Some(Outcome::Loading);
             }
-            if !self.select_registered_chart(&chart.folder, pending.hash) {
+            let target = ChartJumpTarget::Verified { chart_id: chart.chart_id, sha256: *hash };
+            if !self.select_registered_chart(&chart.folder, target) {
                 return Some(Outcome::Missing);
             }
-            pending.stage = Stage::Navigating;
+            pending.stage = Stage::Navigating(target);
         }
         if self.select_navigation_pending() {
             return None;
         }
         Some(if !self.can_start_registered_chart() {
             Outcome::Busy
-        } else if self
-            .selected_chart_row()
-            .and_then(|row| row.chart.as_ref())
-            .is_some_and(|chart| chart.sha256 == pending.hash)
+        } else if let Stage::Navigating(target) = pending.stage
+            && self.selected_chart_row().is_some_and(|row| target.matches(row))
         {
             Outcome::Selected
         } else {
@@ -305,14 +353,16 @@ impl WinitApp {
         if let Some(gate) = self.control.gate.take()
             && let Some(events) = &mut self.integrations.playback
         {
-            events.cancel();
             events.cancel_start(gate.id);
         }
     }
 
-    fn notice_control_ready(&mut self) {
+    /// Start the hold timeout in the frame that actually sends `ready`.
+    /// A slow redraw or a delayed release must never extend the hold.
+    pub(super) fn notice_control_ready(&mut self) {
         if let Some(gate) = &mut self.control.gate
             && gate.phase == Phase::Checking
+            && Instant::now() < gate.deadline
             && self.integrations.playback.as_ref().and_then(|events| events.ready_for(gate.id))
                 == Some(true)
         {
@@ -321,9 +371,9 @@ impl WinitApp {
         }
     }
 
-    // Past this point the native audio clock owns the countdown. A late
-    // cancel, timeout or disconnected peer cannot stop a running play.
-    pub(super) fn commit_controlled_launch(&mut self) -> bool {
+    // Keep the reservation through audio and runtime startup. A failure there
+    // must still report cancellation. Once running, the player owns the play.
+    pub(super) fn controlled_launch_allowed(&mut self) -> bool {
         let Some(gate) = &self.control.gate else { return true };
         if !self.control_connected()
             || Instant::now() >= gate.deadline
@@ -334,17 +384,15 @@ impl WinitApp {
             self.abort_pending_play_start();
             return false;
         }
-        self.control.gate = None;
         true
     }
 
     /// Wait before the skin countdown or audio starts. Reuse the observation
     /// permission check so a private or replaced chart can never be released.
-    pub(super) fn permit_ready(&mut self, wait_us: i64, animated: bool) -> bool {
+    pub(super) fn permit_ready(&mut self, lead: Duration) -> bool {
         let Some(gate) = &self.control.gate else { return true };
         let now = Instant::now();
         let Some(active) = &self.play.active_play else { return false };
-        let lead = countdown(wait_us, animated, active.running.playback_rate_percent);
         if !self.control_connected()
             || now >= gate.deadline
             || !active.running.gameplay.prepared_session().is_some_and(|s| {
@@ -356,10 +404,9 @@ impl WinitApp {
         }
         if gate.phase == Phase::Loading {
             let id = gate.id;
-            self.prepare_playback_events(Some((id, lead.as_millis() as u64)));
+            self.prepare_playback_events(Some((id, lead.as_micros().div_ceil(1000) as u64)));
             self.control.gate.as_mut().unwrap().phase = Phase::Checking;
         }
-        self.notice_control_ready();
         let gate = self.control.gate.as_ref().unwrap();
         match self.integrations.playback.as_ref().and_then(|events| events.ready_for(gate.id)) {
             Some(false) => false,

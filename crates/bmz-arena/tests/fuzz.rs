@@ -40,7 +40,8 @@ use std::time::{Duration, Instant};
 
 use bmz_arena::{Action, ArenaCommand, ArenaEvent, CloseReason, Input};
 use bmz_arena_proto::{
-    AttemptId, ErrorCode, Outcome, Participant, Phase, Scene, Seat, SeatLink, SeatResult,
+    AttemptId, ErrorCode, KeyConversion, Outcome, Participant, Phase, PlayExtras, Scene, Seat,
+    SeatLink, SeatResult, Standing,
 };
 use common::*;
 
@@ -89,12 +90,14 @@ enum Act {
     KillHost,
 }
 
-type Fin = (AttemptId, Outcome, Vec<(Seat, SeatResult)>, Vec<Participant>);
+type Fin = (AttemptId, Outcome, Vec<(Seat, SeatResult)>, Vec<Participant>, Option<Standing>);
 
 struct Run {
     cond: Cond,
     net: Net,
     rng: Rng,
+    /// The stream of [`vary`].
+    values: Rng,
     /// The seed plays with a steady stream of ticks.
     seed_ticks: bool,
     t0: Instant,
@@ -114,8 +117,14 @@ fn fins(events: &[ArenaEvent]) -> Vec<Fin> {
     events
         .iter()
         .filter_map(|e| match e {
-            ArenaEvent::RoundFinished { attempt_id, outcome, results, participants } => {
-                Some((*attempt_id, outcome.clone(), results.clone(), participants.clone()))
+            ArenaEvent::RoundFinished { attempt_id, outcome, results, participants, standing } => {
+                Some((
+                    *attempt_id,
+                    outcome.clone(),
+                    results.clone(),
+                    participants.clone(),
+                    standing.clone(),
+                ))
             }
             _ => None,
         })
@@ -161,6 +170,21 @@ fn behave(sim: &mut SimPlayer, rng: &mut Rng) {
     };
 }
 
+/// The values a seat applies to its plays. They are drawn from their own stream, so that the
+/// seeds keep their runs.
+fn vary(sim: &mut SimPlayer, rng: &mut Rng) {
+    let rule = ["beatoraja", "lr2", "dx"][rng.range(0, 3) as usize];
+    sim.rule_mode = rule.into();
+    sim.options.rule_mode = rule.into();
+    sim.branch_hash = bmz_arena_proto::branch_hash(&[i32::from(rng.chance(0.25))], &[]);
+    sim.options.extras = PlayExtras {
+        freq: rng.range(0, 13) as i8,
+        assists: rng.range(0, 1 << 10) as u32,
+        key_mode_conversion: [KeyConversion::Off, KeyConversion::SevenToNine]
+            [rng.range(0, 2) as usize],
+    };
+}
+
 fn heal(sim: &mut SimPlayer) {
     sim.on_prepare = Resp::Accept;
     sim.on_start_chart = Resp::Accept;
@@ -168,6 +192,8 @@ fn heal(sim: &mut SimPlayer) {
     sim.on_release = OnRelease::Start;
     sim.play = Play::Finish { ex: 300 };
     sim.ack_cancel = true;
+    // Different choices under the same rule would abort the round that has to finish.
+    sim.branch_hash = bmz_arena_proto::branch_hash(&[], &[]);
 }
 
 impl Run {
@@ -176,6 +202,10 @@ impl Run {
         let mut rng = Rng(seed ^ 0xDEAD_BEEF);
         for seat in [HOST, GUEST] {
             behave(net.sim(seat), &mut rng);
+        }
+        let mut values = Rng(seed ^ 0x5EED_CAFE);
+        for seat in [HOST, GUEST] {
+            vary(net.sim(seat), &mut values);
         }
         // One seed in four plays with a steady stream of ticks (every 100 ms), the load a real
         // player makes. It takes nothing from the random stream, so the other seeds keep their runs.
@@ -198,6 +228,7 @@ impl Run {
             cond,
             net,
             rng,
+            values,
             t0,
             resume_at: BTreeMap::new(),
             archived: Vec::new(),
@@ -341,6 +372,7 @@ impl Run {
         self.birth.insert(GUEST, newest);
         self.seen_disconnects.insert(GUEST, 0);
         behave(self.net.sim(GUEST), &mut self.rng);
+        vary(self.net.sim(GUEST), &mut self.values);
         if self.seed_ticks {
             self.net.sim(GUEST).tick_interval = Some(Duration::from_millis(100));
         }
@@ -351,14 +383,14 @@ impl Run {
     fn newest_attempt(&self) -> u64 {
         let mut newest = 0;
         for seat in [HOST, GUEST] {
-            for (attempt_id, _, _, _) in fins(self.net.events(seat)) {
+            for (attempt_id, ..) in fins(self.net.events(seat)) {
                 newest = newest.max(attempt_id.0);
             }
             if let Some(a) = self.net.snapshot(seat).room.attempt {
                 newest = newest.max(a.attempt_id.0);
             }
         }
-        for (_, _, (attempt_id, _, _, _)) in &self.archived {
+        for (_, _, (attempt_id, ..)) in &self.archived {
             newest = newest.max(attempt_id.0);
         }
         newest
@@ -570,7 +602,7 @@ impl Run {
         let all = self.announcements();
         // 4. No device announces the same attempt twice (per session).
         let mut seen: BTreeSet<(Seat, usize, u64)> = BTreeSet::new();
-        for (seat, session, (attempt_id, _, _, _)) in &all {
+        for (seat, session, (attempt_id, ..)) in &all {
             if !seen.insert((*seat, *session, attempt_id.0)) {
                 out.push(format!("seat{seat} announced attempt {} twice", attempt_id.0));
             }
@@ -598,7 +630,10 @@ impl Run {
             }
             if let Some((first_seat, first)) = contents.first() {
                 for (seat, fin) in &contents[1..] {
-                    if fin.1 != first.1 || fin.2 != first.2 || fin.3 != first.3 {
+                    // A seat that does not know where the match stood says nothing about it.
+                    let standing_differs = fin.4.is_some() && first.4.is_some() && fin.4 != first.4;
+                    if fin.1 != first.1 || fin.2 != first.2 || fin.3 != first.3 || standing_differs
+                    {
                         out.push(format!(
                             "attempt {attempt}: seat{first_seat} {:?} / seat{seat} {:?}",
                             (&first.1, &first.2, &first.3),
@@ -633,7 +668,7 @@ impl Run {
         for seat in self.present() {
             let latest = fins(self.net.events(seat)).into_iter().rfind(|f| f.0.0 > before);
             match latest {
-                Some((_, Outcome::Decided { .. }, _, _)) => {}
+                Some((_, Outcome::Decided { .. }, ..)) => {}
                 other => out.push(format!(
                     "seat{seat}: the next round did not finish ({other:?}, phase {:?})",
                     self.net.snapshot(seat).room.phase
@@ -821,7 +856,7 @@ fn summary() {
                 closes += closed_reasons(run.net.events(seat)).len();
             }
             let mut seen = BTreeSet::new();
-            for (_, _, (id, outcome, _, _)) in run.announcements() {
+            for (_, _, (id, outcome, ..)) in run.announcements() {
                 if seen.insert(id.0) {
                     attempts += 1;
                     match outcome {

@@ -109,6 +109,9 @@ impl WinitApp {
     /// コースの (current_index が指す) 次の曲を開始する。ゲージ持ち越しや
     /// replay / 同配置 arrange の適用は元の advance_course_after_finish と同じ。
     pub(super) fn start_next_course_chart(&mut self) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         let Some((course_id, entry_index, chart_id, _)) = self.next_course_stage_start() else {
             return;
         };
@@ -147,9 +150,7 @@ impl WinitApp {
         let Some(course) = self.play.active_course.as_ref() else {
             return ResultExitAction::FinishCourse;
         };
-        let failed = course.entry_results.last().is_some_and(|entry| {
-            entry.finished.result.clear_type == bmz_core::clear::ClearType::Failed
-        });
+        let failed = course.entry_results.last().is_some_and(|entry| entry.finished.ends_course());
         let has_next_chart = course.next_stage_start().is_some();
         course_intermediate_exit_action_for_state(failed, has_next_chart)
     }
@@ -216,8 +217,9 @@ impl WinitApp {
         };
         let chart_id = self.play.last_started_chart_id.unwrap_or(0);
         // Beatoraja behavior: if any chart in the course is Failed, the course
-        // ends immediately and remaining charts are skipped.
-        let failed = finished.result.clear_type == bmz_core::clear::ClearType::Failed;
+        // ends immediately and remaining charts are skipped. LR2 courses also
+        // end on a gauge below 2.
+        let failed = finished.ends_course();
         course.folder_ir_disabled |= finished.summary.folder_ir_disabled;
         course.entry_results.push(CourseEntryResult { chart_id, finished });
         course.current_index += 1;

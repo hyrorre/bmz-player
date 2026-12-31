@@ -35,19 +35,19 @@ pub(in crate::app) fn select_explorer_file_path(
 impl WinitApp {
     /// The folder comes from the verified library row. A jump is accepted here
     /// but only succeeds once the loader installs a matching row.
-    pub(super) fn select_registered_chart(&mut self, folder: &str, sha256: [u8; 32]) -> bool {
+    pub(super) fn select_registered_chart(
+        &mut self,
+        folder: &str,
+        target: ChartJumpTarget,
+    ) -> bool {
         if !self.select_scene_ready() || self.search_text_active() {
             return false;
         }
-        if self
-            .selected_chart_row()
-            .and_then(|row| row.chart.as_ref())
-            .is_some_and(|chart| chart.sha256 == sha256)
-        {
+        if self.selected_chart_row().is_some_and(|row| target.matches(row)) {
             return true;
         }
         let items = &self.select.select_items;
-        if let Some(index) = registered_chart_index(items, sha256) {
+        if let Some(index) = target.index(items) {
             let rows = select_row_scroll_rows(self.select.selected_index, index, items.len());
             self.move_selection_with_scroll(
                 SelectMove::Next,
@@ -57,9 +57,9 @@ impl WinitApp {
             return true;
         }
         !folder.is_empty()
-            && self.change_select_list(SelectListAction::EnterChart {
+            && self.change_select_list(SelectListAction::ShowChart {
                 path: same_folder_path(folder),
-                target: SelectChartTarget::Sha256(sha256),
+                target,
             })
     }
 
@@ -556,6 +556,9 @@ impl WinitApp {
     }
 
     pub(super) fn start_autoplay_folder_selected(&mut self) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         if self.select.course_builder.is_some() {
             self.show_select_course_builder_chart_required();
             return;
@@ -607,6 +610,10 @@ impl WinitApp {
     }
 
     pub(super) fn advance_autoplay_folder(&mut self) {
+        if self.arena_refuses_ordinary_play() {
+            self.abort_pending_play_start();
+            return;
+        }
         let Some(chart_id) = self.next_autoplay_folder_chart() else {
             self.abort_pending_play_start();
             return;
@@ -697,6 +704,9 @@ impl WinitApp {
     }
 
     pub(super) fn start_random_select(&mut self, chart_ids: &[i64]) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         if let Some(chart_id) = choose_random_chart_id(chart_ids) {
             let policy = self.chart_play_source_policy_for_select(None);
             self.start_chart_with_policy(chart_id, policy);
@@ -705,12 +715,17 @@ impl WinitApp {
 
     pub(super) fn enter_or_play_selected(&mut self) {
         match self.select.select_items.get(self.select.selected_index).cloned() {
+            _ if self.arena_select_locked() => {}
             Some(SelectItem::Folder { path, .. }) => {
                 self.enter_select_folder(path);
             }
             Some(SelectItem::Chart(row)) => {
                 if self.select.course_builder.is_some() {
                     self.add_chart_to_select_course(&row);
+                } else if row.in_library() && self.arena_blocks_ordinary_play() {
+                    if let Some(chart) = row.chart.as_ref() {
+                        self.arena_decide_chart(chart);
+                    }
                 } else if row.in_library() {
                     let policy = self.chart_play_source_policy_for_select(Some(&row));
                     self.start_chart_with_policy(

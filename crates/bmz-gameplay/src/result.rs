@@ -387,16 +387,23 @@ mod tests {
         }
     }
 
-    /// O12-1e to g: not a full combo, a closed play and a play that stopped early stay FAILED.
+    /// O12-1e to g: without a full combo, a closed play and a play that stopped early stay FAILED.
     #[test]
-    fn o12_1e_to_g_lr2_keeps_failed_when_it_is_not_a_full_combo_or_closed() {
+    fn o12_1e_to_g_lr2_keeps_failed_when_it_is_not_a_full_combo() {
         let finished = PlayState::Finished;
         assert_eq!(
             clear_of(RuleMode::Lr2, &[Judge::PGreat, Judge::Poor], 2, NORMAL, 21.0, finished),
             ClearType::Failed
         );
         assert_eq!(
-            clear_of(RuleMode::Lr2, &[Judge::PGreat], 1, GaugeType::Hard, 21.0, PlayState::Failed),
+            clear_of(
+                RuleMode::Lr2,
+                &[Judge::PGreat, Judge::Poor],
+                2,
+                GaugeType::Hard,
+                0.0,
+                PlayState::Failed
+            ),
             ClearType::Failed
         );
         // One of two notes played: the maximum combo is 1 of 2.
@@ -404,6 +411,24 @@ mod tests {
             clear_of(RuleMode::Lr2, &[Judge::PGreat], 2, NORMAL, 21.0, finished),
             ClearType::Failed
         );
+    }
+
+    /// A closed full combo is FULL COMBO under LR2, never PERFECT or MAX, as OpenLR2's
+    /// `CheckClear` decides before the gauge. The other rules keep FAILED.
+    #[test]
+    fn a_closed_full_combo_is_full_combo_only_under_lr2() {
+        for judge in [Judge::PGreat, Judge::Great, Judge::Good] {
+            for value in [0.0, 100.0] {
+                let clear =
+                    clear_of(RuleMode::Lr2, &[judge], 1, GaugeType::Hard, value, PlayState::Failed);
+                assert_eq!(clear, ClearType::FullCombo, "{judge:?} {value}");
+            }
+        }
+        for rule in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
+            let clear =
+                clear_of(rule, &[Judge::PGreat], 1, GaugeType::Hard, 0.0, PlayState::Failed);
+            assert_eq!(clear, ClearType::Failed, "{rule:?}");
+        }
     }
 
     /// O12-1h: the other rules are unchanged.
@@ -546,9 +571,12 @@ mod tests {
             auto_shift: false,
             auto_shift_mode: crate::gauge::GaugeAutoShiftMode::Off,
             bottom_shiftable_gauge: GaugeType::AssistEasy,
+            configured_assist_easy_equal_damage: false,
             assist_easy_equal_damage: false,
+            legacy_course: None,
             gauges: vec![SingleGaugeState {
                 death_point: None,
+                latched_dead: false,
                 definition: GaugeRuntimeDefinition {
                     gauge_type: GaugeType::Normal,
                     clear_type: Some(ClearType::Normal),

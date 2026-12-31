@@ -7,6 +7,7 @@ impl WinitApp {
             && event.state == ElementState::Released
         {
             self.select.select_exit_hold_started_at = None;
+            self.arena.escape_guard = false;
         }
         if self.jobs.profile_change.is_some() {
             return;
@@ -43,6 +44,13 @@ impl WinitApp {
             || event
                 .device()
                 .is_none_or(|device_event| self.filter_app_input_bounce(device_event).is_some());
+        // Something is decided in an arena room: only back does anything.
+        if matches!(self.view_state(), AppViewState::Select) && self.arena_select_locked() {
+            if accepted && !self.ui.egui.as_ref().is_some_and(|ui| ui.blocks_game_input(false)) {
+                self.arena_route_locked_input(&input);
+            }
+            return;
+        }
         if accepted && self.route_viewer_keyboard(event) {
             return;
         }

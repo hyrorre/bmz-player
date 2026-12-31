@@ -24,11 +24,15 @@ fn options() -> PlayOptions {
         ln_mode: "auto".into(),
         srandom_algorithm: Some("normal".into()),
         constant: false,
+        extras: Default::default(),
+        sides: 1,
     }
 }
 
 fn start() -> PlayStart {
     PlayStart {
+        played_ln: Default::default(),
+        sides: 1,
         play_id: PlayId(7),
         chart: chart(),
         total_notes: 2,
@@ -41,6 +45,7 @@ fn start() -> PlayStart {
         gauge: "hard".into(),
         srandom_algorithm: Some("normal".into()),
         constant: true,
+        extras: Default::default(),
         end_time_us: 5_000_000,
         lane_count: 8,
         scratch_lanes: vec![0],
@@ -63,6 +68,7 @@ fn seat_result() -> SeatResult {
         ln_policy: "auto".into(),
         clear: Some(5),
         forfeited: false,
+        play: Default::default(),
     }
 }
 
@@ -72,6 +78,10 @@ fn participants() -> Vec<Participant> {
         Participant { seat: 1, membership_id: MembershipId(3) },
         Participant { seat: 2, membership_id: MembershipId(4) },
     ]
+}
+
+fn tally() -> Vec<Score> {
+    vec![Score { seat: 1, wins: 2 }, Score { seat: 2, wins: 0 }]
 }
 
 fn state() -> RoomState {
@@ -108,6 +118,8 @@ fn state() -> RoomState {
             scene: Scene::Select,
             can_start: true,
             busy: None,
+            extras: PlayExtras { freq: 2, ..Default::default() },
+            play: Some(SeatPlay { branch: 1, ..Default::default() }),
             have: Some(true),
             ready: true,
             start: Some(SeatStart::Held),
@@ -122,6 +134,7 @@ fn state() -> RoomState {
             outcome: Outcome::Decided { winner: Some(1), forfeits: vec![2] },
             results: vec![(1, seat_result())],
             participants: participants(),
+            scores: Some(tally()),
         }],
         last_settled: Some(SettledRecord {
             attempt_id: AttemptId(3),
@@ -130,6 +143,7 @@ fn state() -> RoomState {
             },
             results: vec![(1, seat_result())],
             participants: participants(),
+            standing: Some(Standing { round: 2, scores: tally() }),
         }),
         notice: None,
     }
@@ -146,6 +160,7 @@ fn all_messages() -> Vec<PeerMessage> {
         outcome: Outcome::Decided { winner: Some(1), forfeits: vec![] },
         results: vec![(1, seat_result())],
         participants: participants(),
+        scores: Some(tally()),
     };
     let at = |body| PeerMessage::Attempt { attempt_id: a, body };
     vec![
@@ -155,7 +170,16 @@ fn all_messages() -> Vec<PeerMessage> {
             name: "n".into(),
             caps: vec![cap::START_TRANSACTION.into(), cap::ROOM_OPTIONS.into()],
         },
-        PeerMessage::Status { scene: Scene::Play, can_start: false, reason: Some(ErrorCode::Busy) },
+        PeerMessage::Status {
+            scene: Scene::Play,
+            can_start: false,
+            reason: Some(ErrorCode::Busy),
+            extras: PlayExtras {
+                freq: 3,
+                assists: assist::EXTRA_NOTE,
+                key_mode_conversion: KeyConversion::SevenToNine,
+            },
+        },
         PeerMessage::State(state()),
         PeerMessage::Sync { id: 3, request_id: Some(11) },
         PeerMessage::SyncDone { id: 3, host_seq: 9 },
@@ -442,6 +466,22 @@ fn participants_round_trip_in_the_attempt_the_record_and_last_settled() {
     assert_eq!(back.attempt.unwrap().participants, participants());
 }
 
+#[test]
+fn the_round_and_the_tally_of_a_settlement_are_optional() {
+    let json = serde_json::to_value(state()).unwrap();
+    let tally = json!([{"seat":1,"wins":2},{"seat":2,"wins":0}]);
+    assert_eq!(json["history"][0]["scores"], tally);
+    assert_eq!(json["last_settled"]["standing"], json!({"round":2,"scores":tally}));
+
+    let mut older = json;
+    older["history"][0].as_object_mut().unwrap().remove("scores").expect("written");
+    older["last_settled"].as_object_mut().unwrap().remove("standing").expect("written");
+    let read: RoomState = serde_json::from_value(older.clone()).unwrap();
+    assert_eq!(read.history[0].scores, None);
+    assert_eq!(read.last_settled.as_ref().unwrap().standing, None);
+    assert_eq!(serde_json::to_value(&read).unwrap(), older, "nothing is written for them");
+}
+
 /// Review 5, point M: a state of a host that does not know `participants` still reads (empty),
 /// and an empty `AttemptView.participants` is not written.
 #[test]
@@ -475,4 +515,63 @@ fn the_attempt_names_the_seat_that_picked_it() {
     // `None` is not written.
     let json = serde_json::to_value(read).unwrap();
     assert!(json["attempt"].get("picker").is_none());
+}
+
+/// The forms written before `PlayExtras` and `SeatPlay` read with their defaults.
+#[test]
+fn p1_messages_without_extras_and_play_read_as_default() {
+    fn old<T: serde::Serialize + serde::de::DeserializeOwned>(value: &T) -> T {
+        let mut json = serde_json::to_value(value).expect("value");
+        let object = json.as_object_mut().expect("object");
+        object.remove("extras");
+        object.remove("play");
+        serde_json::from_value(json).expect("old form")
+    }
+    let extras = PlayExtras { freq: 1, ..Default::default() };
+    assert_eq!(old(&PlayOptions { extras, ..options() }).extras, PlayExtras::default());
+    assert_eq!(old(&PlayStart { extras, ..start() }).extras, PlayExtras::default());
+    let status =
+        PeerMessage::Status { scene: Scene::Select, can_start: true, reason: None, extras };
+    let PeerMessage::Status { extras: read, .. } = old(&status) else { panic!("status") };
+    assert_eq!(read, PlayExtras::default());
+    let view = old(&state().seats[0]);
+    assert_eq!((view.extras, view.play), (PlayExtras::default(), None));
+    let play = SeatPlay { extras, branch: 1, ..Default::default() };
+    assert_eq!(old(&SeatResult { play, ..seat_result() }).play, SeatPlay::default());
+}
+
+#[test]
+fn p2_play_extras_round_trip_and_keep_what_is_unknown() {
+    let extras = PlayExtras {
+        freq: 12,
+        assists: 1 << 31,
+        key_mode_conversion: KeyConversion::SevenToNineKeys9,
+    };
+    let json = serde_json::to_value(extras).expect("value");
+    assert_eq!(json["key_mode_conversion"], "seven_to_nine_keys9");
+    assert_eq!(serde_json::from_value::<PlayExtras>(json).expect("read"), extras);
+    let read: PlayExtras =
+        serde_json::from_str(r#"{"key_mode_conversion":"seven_to_five"}"#).expect("unknown");
+    assert_eq!(read.key_mode_conversion, KeyConversion::Unknown);
+    assert!(serde_json::from_str::<PlayExtras>(r#"{"freq":300}"#).is_err());
+}
+
+#[test]
+fn p6_a_default_seat_play_is_not_written() {
+    let json = serde_json::to_value(seat_result()).expect("value");
+    assert!(json.get("play").is_none());
+    let play = SeatPlay { branch: 1, ..Default::default() };
+    let json = serde_json::to_value(SeatResult { play, ..seat_result() }).expect("value");
+    assert_eq!(json["play"], json!({"branch": 1}));
+}
+
+#[test]
+fn a_play_start_passes_its_sides_to_the_applied_options() {
+    let start = PlayStart { sides: 2, ..start() };
+    assert_eq!(start.applied_options().sides, 2);
+    let text = serde_json::to_string(&start).expect("text");
+    assert_eq!(serde_json::from_str::<PlayStart>(&text).expect("back"), start);
+    let mut value = serde_json::to_value(&start).expect("value");
+    value.as_object_mut().expect("object").remove("sides");
+    assert_eq!(serde_json::from_value::<PlayStart>(value).expect("old form").sides, 0);
 }

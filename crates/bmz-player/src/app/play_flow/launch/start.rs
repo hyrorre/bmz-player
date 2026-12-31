@@ -288,6 +288,10 @@ impl WinitApp {
         self.play.pre_start_rearrange_requested = false;
         self.play.decide_sound_stopped_for_chart_start = false;
         self.play.active_play = None;
+        // Discard the previous result before it can be published during retry loading.
+        if let Some(events) = &mut self.integrations.playback {
+            events.cancel();
+        }
         self.clear_play_control_holds();
         // begin_decide_for_chart_with_snapshot で先行ロードした stagefile / backbmp は保持する。
         // boot / retry など Decide を通らない経路でも、この呼び出しで補完する。
@@ -498,6 +502,15 @@ impl WinitApp {
         chart_id: i64,
         mut active_play: StartedInputPlaySession,
     ) {
+        let arena_tag = self
+            .play
+            .pending_play_start
+            .as_ref()
+            .filter(|pending| pending.chart_id == chart_id)
+            .and_then(|pending| pending.options.arena);
+        if self.arena_refuses_at_lowest_level(chart_id, arena_tag) {
+            return;
+        }
         let chart_sha256 = active_play.running.session.chart.identity.file_sha256;
         let privacy = &mut active_play.running.ir_privacy;
         if let Some(course) = &mut self.play.active_course {
@@ -653,5 +666,6 @@ impl WinitApp {
         // 曲情報なしで送った Presence を実際の譜面情報で置き換える。
         self.publish_discord_presence_for_scene(AppSceneKind::Play);
         self.update_play_exit_hold_timer();
+        self.arena_announce_play();
     }
 }

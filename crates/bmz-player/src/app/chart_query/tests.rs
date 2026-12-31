@@ -65,10 +65,13 @@ fn verification_pins_bytes_skips_replaced_files_and_checks_private_duplicates() 
     let first = data.paths.data_dir.join("first");
     let second = data.paths.data_dir.join("second");
     let (mut snapshot, _) = import(&mut boot, &first);
-    let first_id = snapshot.verify().unwrap().chart_id;
+    let first_id = snapshot.verify(None).unwrap().chart_id;
     import(&mut boot, &second);
+    let second_id = snapshot.verify(None).unwrap().chart_id;
+    assert_ne!(first_id, second_id);
+    assert_eq!(snapshot.verify(Some(first_id)).unwrap().chart_id, first_id);
     fs::write(second.join("song.bms"), b"#TITLE Replaced").unwrap();
-    let verified = snapshot.verify().unwrap();
+    let verified = snapshot.verify(Some(second_id)).unwrap();
     assert_eq!(verified.chart_id, first_id);
     snapshot.blocked_roots.push(PathEntry {
         path: second.to_string_lossy().into_owned(),
@@ -76,10 +79,10 @@ fn verification_pins_bytes_skips_replaced_files_and_checks_private_duplicates() 
         recursive: true,
         disable_ir: true,
     });
-    assert!(snapshot.verify().is_none());
+    assert!(snapshot.verify(None).is_none());
     snapshot.blocked_roots.clear();
     fs::write(first.join("song.bms"), b"#TITLE Changed").unwrap();
-    assert!(snapshot.verify().is_none());
+    assert!(snapshot.verify(None).is_none());
     assert_eq!(verified.bytes.as_slice(), CHART);
 }
 
@@ -240,6 +243,67 @@ fn playback_still_checks_other_copies_when_the_loaded_source_is_public() {
     assert!(play.resolve_with(|_| panic!("private copy in disabled root")).is_none());
     play.blocked_roots.clear();
     assert!(play.resolve().is_some());
+}
+
+#[test]
+fn playback_rechecks_copies_registered_while_verifying_the_source() {
+    for saved_only in [false, true] {
+        let data = ProfileTestDir::new();
+        let mut boot = data.boot();
+        let public = data.paths.data_dir.join("public");
+        let private = data.paths.data_dir.join("private");
+        let (mut play, _) = import(&mut boot, &public);
+        play.play_source = Some(public.join("song.bms").into());
+        let excluded = PathEntry {
+            path: private.to_string_lossy().into_owned(),
+            enabled: false,
+            recursive: true,
+            disable_ir: true,
+        };
+        if saved_only {
+            boot.app_config.songs.roots.push(excluded);
+            save_app_config(&data.paths.config_toml, &boot.app_config).unwrap();
+        } else {
+            play.blocked_roots.push(excluded);
+        }
+        assert!(play.resolve().is_some());
+        let result = play.resolve_with(|source| {
+            import(&mut boot, &private);
+            source.readable()
+        });
+        assert!(result.is_none());
+        assert!(play.resolve().is_none());
+    }
+}
+
+#[test]
+fn lookup_allows_a_new_public_copy_without_reopening_the_source() {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let (query, _) = import(&mut boot, &data.paths.data_dir.join("first"));
+    let mut probes = 0;
+    let result = query.resolve_with(|source| {
+        probes += 1;
+        import(&mut boot, &data.paths.data_dir.join("second"));
+        source.readable()
+    });
+    assert_eq!(result.unwrap().title, "Example");
+    assert_eq!(probes, 1);
+}
+
+#[test]
+fn lookup_rejects_a_source_replaced_during_the_check() {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let (query, _) = import(&mut boot, &data.paths.data_dir.join("songs"));
+    let result = query.resolve_with(|source| {
+        assert!(source.readable());
+        fs::write(&source.path, b"#TITLE Replaced\n#BPM 120\n#00111:01\n").unwrap();
+        import_chart_file(&mut boot.library_db, &source.path, None, None, 2).unwrap();
+        true
+    });
+    assert!(result.is_none());
+    assert!(query.resolve().is_none());
 }
 
 #[test]

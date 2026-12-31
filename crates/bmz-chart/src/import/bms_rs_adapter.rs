@@ -222,25 +222,38 @@ pub(super) fn import_bms_bytes_to_intermediate(
         lr2_random_state,
         warnings,
     )?;
-    correct_lr2_rank(&mut chart, source_path, source, &text, random_source)?;
+    correct_lr2_headers(&mut chart, source_path, source, &text, random_source)?;
     Ok(chart)
 }
 
-fn correct_lr2_rank(
+fn correct_lr2_headers(
     chart: &mut IntermediateChart,
     source_path: &Path,
     source: (&[u8], Option<BmsTextEncoding>),
     text: &str,
     random_source: &BmsRandomSource,
 ) -> Result<(), ImportError> {
+    use super::openlr2::{rank_header, total_header};
     if super::openlr2::wide_text_bom(source.0) {
         chart.metadata.lr2_rank = None;
+        chart.metadata.lr2_total = None;
     } else if source.0.starts_with(&[0xEF, 0xBB, 0xBF])
         && (chart.metadata.has_bms_random
-            || text.lines().next().and_then(super::openlr2::rank_header).is_some())
+            || text
+                .lines()
+                .next()
+                .is_some_and(|line| rank_header(line).is_some() || total_header(line).is_some()))
     {
         // The first line was visible to BMZ but not to OpenLR2. It may even
         // select a different branch. Resolve the same bytes as the play loader.
+        if text.lines().next().is_some_and(declares_bms_random) {
+            // A comparison follows the performed branch. Keep its values before
+            // computing the independent LR2 scan used by the song list.
+            chart.metadata.lr2_branch_headers = Some(crate::model::Lr2ScoringHeaders {
+                rank: chart.metadata.lr2_rank,
+                total: chart.metadata.lr2_total,
+            });
+        }
         let mut resolved = openlr2_resolved_source(source_path, source.0, source.1, random_source)?;
         if chart.metadata.conditional.is_none()
             && let Some(narrowed) =
@@ -249,12 +262,41 @@ fn correct_lr2_rank(
             // A dropped #CONDITIONAL program is read as its common part and DEFAULT branches.
             resolved = narrowed;
         }
-        chart.metadata.lr2_rank = blank_extension_lines(&resolved)
-            .lines()
-            .filter_map(super::openlr2::rank_header)
-            .next_back();
+        let text = blank_extension_lines(&resolved);
+        chart.metadata.lr2_rank = text.lines().filter_map(rank_header).next_back();
+        chart.metadata.lr2_total = text.lines().filter_map(total_header).next_back();
     }
     Ok(())
+}
+
+/// A BOM hid a RANDOM directive from the LR2 loader. Read the ordinary
+/// scoring headers on the lines LR2 actually kept, without drawing again.
+pub(super) fn scoring_headers_on_lr2_branch(
+    text: &str,
+    raw_headers: &BTreeMap<String, String>,
+) -> crate::model::BmsScoringHeaders {
+    let mut headers = String::new();
+    for line in text.lines() {
+        let Some(body) = line.trim_start().strip_prefix('#') else { continue };
+        let (name, _) = split_bms_header_command(body.trim_start());
+        if (name.eq_ignore_ascii_case("RANK") || name.eq_ignore_ascii_case("TOTAL"))
+            && !is_empty_metadata_command(line)
+        {
+            headers.push_str(line);
+            headers.push('\n');
+        }
+    }
+    // Keep bms-rs' TOTAL parsing and the rank used by older replays.
+    let bms = parse_bms::<KeyLayoutBeat, _, _, _>(
+        &headers,
+        default_config_with_rng(JavaRandom::new(0)).key_mapper::<KeyLayoutBeat>(),
+    );
+    let parsed = bms.bms.as_ref().map(build_metadata).unwrap_or_default();
+    crate::model::BmsScoringHeaders {
+        rank: text.lines().filter_map(parse_rank_header).next_back(),
+        legacy_rank: legacy_defexrank(raw_headers).or(parsed.judge_rank_spec),
+        total: parsed.total,
+    }
 }
 
 /// Whether the LR2 `#RANDOM` resolver moves its `#IF` state at `line`, so the lines after it can
@@ -347,7 +389,7 @@ pub(super) fn import_pms_bytes_to_intermediate(
             warnings,
         ),
     }?;
-    correct_lr2_rank(&mut chart, source_path, source, &text, random_source)?;
+    correct_lr2_headers(&mut chart, source_path, source, &text, random_source)?;
     Ok(chart)
 }
 
@@ -557,6 +599,7 @@ fn parse_prepared_with_layout<T: KeyLayoutMapper>(
     intermediate.metadata.miss_text = source_texts.miss_text;
     apply_rank_headers(&mut intermediate, source.judge_rank, &bms_headers);
     intermediate.metadata.lr2_rank = source.lr2_rank;
+    intermediate.metadata.lr2_total = source.lr2_total;
     intermediate.metadata.source_url = bms
         .metadata
         .url

@@ -1,5 +1,7 @@
 use super::*;
+use crate::gauge::{GaugeAutoShiftMode, GaugeRules, GaugeState, LegacyCourseType};
 use bmz_audio::queue::ScheduledSoundQueue;
+use bmz_core::clear::GaugeType;
 use bmz_core::replay::ReplayEvent;
 use std::io::Write;
 
@@ -638,4 +640,107 @@ fn negative_offset_queues_branch_bgm_when_the_audio_reaches_the_branch() {
     assert_eq!(s.conditional.decisions.len(), 1);
     assert_eq!(sounds.len(), 1);
     assert_eq!(sounds[0].start_frame, 96_000);
+}
+
+/// An LR2 non-class course gauge built, as at the start of a play, from
+/// `notes` scored notes.
+fn lr2_course_gauge(mode: GaugeAutoShiftMode, notes: u32) -> GaugeState {
+    GaugeState::for_play(
+        GaugeType::Normal,
+        mode,
+        200.0,
+        notes,
+        GaugeRules {
+            property: Default::default(),
+            rule_mode: RuleMode::Lr2,
+            key_mode: bmz_core::key_mode::RuleKeyMode::K7,
+            legacy_beatoraja_gauge: false,
+            assist_easy_equal_damage: false,
+            legacy_course: Some(LegacyCourseType::Other),
+        },
+    )
+}
+
+fn course_hp(gauge: &GaugeState) -> Vec<(GaugeType, f64)> {
+    gauge.gauges.iter().map(|g| (g.definition.gauge_type, g.legacy_hp.unwrap())).collect()
+}
+
+#[test]
+fn lr2_course_judges_move_the_gauge_once_a_branch_brings_notes_to_an_empty_stage() {
+    let chart =
+        imported("#CONDITIONAL 0\n#WHEN RATE==100\n#00211:0101010101\n#DEFAULT\n#ENDCONDITIONAL");
+    for replay in [false, true] {
+        let mut session = session_with_autoplay(chart.clone());
+        session.autoplay = None;
+        session.rule_mode = RuleMode::Lr2;
+        session.gauge = lr2_course_gauge(GaugeAutoShiftMode::BestClear, 0);
+        session.opponent.gauge = Some(lr2_course_gauge(GaugeAutoShiftMode::Off, 0));
+        // HP carried from the stage before.
+        let mut carried = session.gauge.carry_values();
+        for value in &mut carried {
+            value.legacy_hp = Some(50.000000001);
+            value.value = 50.0;
+        }
+        session.gauge.set_initial_values(&carried);
+        if replay {
+            session.replay_player = Some(ReplayPlayer {
+                branch_decisions: Some(vec![bmz_core::replay::BranchDecision {
+                    block: 0,
+                    branch: 0,
+                    time: TimeUs(1),
+                }]),
+                ..Default::default()
+            });
+            session.conditional = super::super::conditional::ConditionalRuntime::from_player(
+                session.replay_player.as_ref(),
+            );
+        }
+        let mut audio = ScheduledSoundQueue::new();
+        advance(&mut session, 1_000_000, &mut audio);
+        assert_eq!(session.scored_total_notes, 5);
+        assert!(course_hp(&session.gauge).iter().all(|&(_, hp)| hp == 50.000000001));
+        advance(&mut session, 12_000_000, &mut audio);
+
+        // Five POORs: -2, -2, -10 and -100 a note.
+        let hp = course_hp(&session.gauge);
+        for (gauge_type, loss) in [(GaugeType::Easy, 8.0), (GaugeType::Normal, 10.0)] {
+            let value = hp.iter().find(|(t, _)| *t == gauge_type).unwrap().1;
+            assert!((value - (50.000000001 - loss)).abs() < 1e-9, "{gauge_type:?} {value}");
+        }
+        // HARD: -10 a note, at 0.6 from HP 30. HAZARD dies on the first.
+        let hard = hp.iter().find(|(t, _)| *t == GaugeType::Hard).unwrap().1;
+        assert!((hard - 12.000000001).abs() < 1e-9, "{hard}");
+        assert_eq!(hp.iter().find(|(t, _)| *t == GaugeType::Hazard).unwrap().1, 0.0);
+        assert_eq!(session.gauge.selected, GaugeType::Hard);
+    }
+}
+
+#[test]
+fn a_branch_keeps_the_lr2_course_damage_of_a_stage_that_started_with_notes() {
+    for (branch, notes) in [("", 0), ("#00211:0101\n", 2)] {
+        let mut session = session_with_autoplay(imported(&format!(
+            "#00111:01\n#CONDITIONAL 1\n#WHEN COMBO>=0\n{branch}#DEFAULT\n#00211:01\n#ENDCONDITIONAL"
+        )));
+        session.rule_mode = RuleMode::Lr2;
+        session.gauge = lr2_course_gauge(GaugeAutoShiftMode::Off, 2);
+        let initial = session.gauge.clone();
+        advance(&mut session, 3_000_000, &mut ScheduledSoundQueue::new());
+        assert_eq!(session.scored_total_notes, 1 + notes);
+        let damage = |gauge: &GaugeState| {
+            gauge.gauges.iter().map(|g| g.definition.legacy).collect::<Vec<_>>()
+        };
+        assert_eq!(damage(&session.gauge), damage(&initial));
+    }
+}
+
+#[test]
+fn a_branch_to_a_stage_still_without_notes_keeps_the_zero_table() {
+    let mut session = session_with_autoplay(imported(
+        "#CONDITIONAL 0\n#WHEN COMBO>=0\n#00201:01\n#DEFAULT\n#ENDCONDITIONAL",
+    ));
+    session.rule_mode = RuleMode::Lr2;
+    session.gauge = lr2_course_gauge(GaugeAutoShiftMode::Off, 0);
+    advance(&mut session, 1_000_000, &mut ScheduledSoundQueue::new());
+    assert_eq!(session.scored_total_notes, 0);
+    assert!(session.gauge.gauges.iter().all(|g| g.definition.legacy.unwrap().damage == [0.0; 6]));
 }

@@ -5,11 +5,13 @@ use std::time::{Duration, Instant};
 
 use bmz_arena_proto::{AttemptId, PlayEndReason, PlayId, PlayResult, Tick};
 use bmz_gameplay::rule::RuleMode;
-use bmz_gameplay::session::PlayState;
+use bmz_gameplay::session::{GameSession, PlayState};
+use bmz_render::snapshot::RenderSnapshot;
 use tokio::sync::{mpsc, oneshot};
 
 use super::WinitApp;
 use super::chart_query::{Query, QueryError};
+use crate::gameplay_runtime::PlaySessionObservation;
 use crate::screens::play_finish::FinishSessionSnapshot;
 use crate::select_options::SessionMode;
 
@@ -79,22 +81,13 @@ impl WinitApp {
             || running.practice_mode
             || running.score_save_disabled
             || running.ir_privacy.disabled
-            || session.replay_player.is_some()
-            || session.autoplay.as_ref().is_some_and(|auto| auto.is_full())
         {
             return;
         }
-        let chart = Chart {
-            sha256: session.chart.identity.file_sha256,
-            length_ms: session.chart.end_time.0 / 1_000,
-            rule: session.rule_mode,
-            start,
-        };
         // Without the actual source, a different copy could authorize this play.
         let Some(source) = running.ir_privacy.source.as_deref() else { return };
+        let Some((chart, allow)) = events.begin_check(session, start) else { return };
         let source = Arc::<std::path::Path>::from(source);
-        let (allow, permission) = oneshot::channel();
-        events.attempt = Some(Attempt { chart, phase: Phase::Checking(permission) });
         let proxy = self.event_proxy.clone();
         let deadline = tokio::time::Instant::now() + PRIVACY_TIMEOUT;
         tokio::spawn(async move {
@@ -133,14 +126,74 @@ impl WinitApp {
         }
         let Some(active) = active else { return events.cancel() };
         let game = &active.running.gameplay;
-        let state = game.session.state;
-        let terminal = matches!(state, PlayState::Finished | PlayState::Failed);
-        if self.play.play_ending.is_some() && !terminal {
-            events.cancel();
-            return;
+        events.publish_frame(
+            &game.session,
+            self.play.play_ending.is_some(),
+            || game.end_request_active(),
+            game.published_snapshot(),
+            game.result.as_ref().map(|result| &result.snapshot),
+        );
+        self.notice_control_ready();
+    }
+}
+
+impl Publisher {
+    fn begin_check(
+        &mut self,
+        session: &GameSession,
+        start: Option<(AttemptId, u64)>,
+    ) -> Option<(Chart, oneshot::Sender<()>)> {
+        // Clear-only plays can still save the lamp and play count. Use the same
+        // effective assist level as score history before publishing any events.
+        if !session.result_assist().score_update_enabled()
+            || session.replay_player.is_some()
+            || session.autoplay.as_ref().is_some_and(|auto| auto.is_full())
+        {
+            return None;
         }
-        let frame = game.published_snapshot();
-        events.observe(frame.is_some_and(|snapshot| snapshot.time.0 >= 0), Instant::now(), |id| {
+        let chart = Chart {
+            sha256: session.chart.identity.file_sha256,
+            length_ms: session.chart.end_time.0 / 1_000,
+            rule: session.rule_mode,
+            start,
+        };
+        let (allow, permission) = oneshot::channel();
+        self.attempt = Some(Attempt { chart, phase: Phase::Checking(permission) });
+        Some((chart, allow))
+    }
+
+    fn publish_frame(
+        &mut self,
+        session: &PlaySessionObservation,
+        ending: bool,
+        end_request_active: impl FnOnce() -> bool,
+        frame: Option<&RenderSnapshot>,
+        result: Option<&FinishSessionSnapshot>,
+    ) {
+        // LR2 CONSTANT and a chosen AUTO SCRATCH branch can change eligibility
+        // after READY. Check before consuming permission or sampling this frame.
+        if !session.result_assist.score_update_enabled()
+            || result.is_some_and(|snapshot| !snapshot.score_update_enabled())
+        {
+            return self.cancel();
+        }
+        let state = session.state;
+        let terminal = matches!(state, PlayState::Finished | PlayState::Failed);
+        if ending && !terminal {
+            return self.cancel();
+        }
+        if matches!(self.attempt, Some(Attempt { phase: Phase::Checking(_), .. })) {
+            // Resolve the end before observe() can publish a score during shutdown.
+            if terminal {
+                return self.finish(state, result);
+            }
+            // The window may still see Playing after Esc. Keep the original check
+            // and deadline in case the gameplay thread refuses the request.
+            if end_request_active() {
+                return;
+            }
+        }
+        self.observe(frame.is_some_and(|snapshot| snapshot.time.0 >= 0), Instant::now(), |id| {
             frame.map(|snapshot| Tick {
                 play_id: id,
                 time_us: snapshot.time.0,
@@ -155,7 +208,7 @@ impl WinitApp {
         });
         // Scores can settle during the outro, before the play really ends.
         if terminal {
-            events.finish(state, game.result.as_ref().map(|result| &result.snapshot));
+            self.finish(state, result);
         }
     }
 }
@@ -209,7 +262,16 @@ impl Publisher {
         }
     }
 
+    /// A cancelled load may still be accompanied by an unrelated result
+    /// check. Withdraw only the observation prepared by this reservation.
+    pub(super) fn withdraw_start(&mut self, id: AttemptId) {
+        if self.ready_for(id).is_some() {
+            self.cancel();
+        }
+    }
+
     pub(super) fn cancel_start(&mut self, id: AttemptId) {
+        self.withdraw_start(id);
         self.send(Event::Cancelled(id));
     }
 

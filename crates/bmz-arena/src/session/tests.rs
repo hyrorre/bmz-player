@@ -30,7 +30,12 @@ fn seats() -> Seats {
             true,
             Default::default(),
         );
-        entry.status = PlayerStatus { scene: Scene::Select, can_start: true, reason: None };
+        entry.status = PlayerStatus {
+            scene: Scene::Select,
+            can_start: true,
+            reason: None,
+            extras: Default::default(),
+        };
         seats.insert(seat, entry);
     }
     seats
@@ -78,6 +83,7 @@ fn attempt() -> Attempt {
 
 fn play(seat: Seat) -> CheckedPlay {
     CheckedPlay {
+        played_ln: Default::default(),
         play_id: PlayId(u64::from(seat)),
         total_notes: 10,
         end_time_us: 1_000_000,
@@ -85,6 +91,7 @@ fn play(seat: Seat) -> CheckedPlay {
         ln_policy: "auto".into(),
         lane_hash: None,
         branch_hash: String::new(),
+        extras: Default::default(),
     }
 }
 
@@ -464,7 +471,12 @@ fn attempt_msg(id: u64, body: AttemptBody) -> PeerMessage {
 fn admit_rows_1_and_2_reject_by_origin_and_kind() {
     let host = session(HOST);
     let guest = session(GUEST);
-    let status = PeerMessage::Status { scene: Scene::Select, can_start: true, reason: None };
+    let status = PeerMessage::Status {
+        scene: Scene::Select,
+        can_start: true,
+        reason: None,
+        extras: Default::default(),
+    };
     // 1: not in the table, or another `conn`.
     assert_eq!(host.admit(9, Conn(9), &status), Admit::Reject);
     assert_eq!(host.admit(GUEST, Conn(77), &status), Admit::Reject);
@@ -639,7 +651,12 @@ fn host_back_decides_once_after_every_fact() {
 fn a_seat_that_joined_during_the_confirmation_does_not_hold_the_start() {
     let mut rig = Rig::new();
     let mut late = SeatEntry::new("p3", Presence::Up { conn: Conn(3) }, true, Default::default());
-    late.status = PlayerStatus { scene: Scene::Select, can_start: true, reason: None };
+    late.status = PlayerStatus {
+        scene: Scene::Select,
+        can_start: true,
+        reason: None,
+        extras: Default::default(),
+    };
     rig.seats.insert(3, late);
     let mut p = proposal();
     p.invited = [HOST, GUEST].into_iter().collect();
@@ -672,7 +689,12 @@ fn a_status_given_while_the_link_was_down_is_sent_when_it_is_back() {
     let mut guest = session(GUEST);
     let now = Instant::now();
     guest.handle(now, Input::LinkDown);
-    let status = PlayerStatus { scene: Scene::Select, can_start: true, reason: None };
+    let status = PlayerStatus {
+        scene: Scene::Select,
+        can_start: true,
+        reason: None,
+        extras: Default::default(),
+    };
     guest.handle(now, Input::Command(ArenaCommand::Status(status)));
     let welcome = Welcome {
         seat: GUEST,
@@ -903,6 +925,7 @@ mod answers {
                 scene: Scene::Select,
                 can_start: true,
                 reason: None,
+                extras: Default::default(),
             })),
         );
         s.commit_view();

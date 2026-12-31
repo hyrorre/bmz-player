@@ -307,6 +307,27 @@ impl JudgeEngine {
         self.rule.legacy().is_some_and(|legacy| legacy.inline_mines)
     }
 
+    /// A miss can leave a mine at the head of an otherwise exhausted lane.
+    pub(crate) fn next_legacy_mine_time(&self, chart: &PlayableChart) -> Option<TimeUs> {
+        let legacy = self.rule.legacy()?;
+        chart
+            .layout_key_mode()
+            .active_lanes()
+            .iter()
+            .filter_map(|&lane| {
+                let from = self.core.lanes[lane.index()].next_mine_index;
+                chart
+                    .notes_for_lane(lane)
+                    .get(from..)?
+                    .iter()
+                    .find(|note| {
+                        note.kind == NoteKind::Mine && !legacy.consumed_mines.contains(&note.id)
+                    })
+                    .map(|note| note.time)
+            })
+            .min()
+    }
+
     /// Whether this play reached a lane state where OpenLR2 reads memory past
     /// a lane buffer, so its further result is undefined.
     pub fn legacy_read_past_lane_buffer(&self) -> bool {

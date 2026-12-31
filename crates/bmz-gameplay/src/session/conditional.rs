@@ -66,6 +66,19 @@ pub fn next_evaluation(session: &GameSession) -> Option<TimeUs> {
     next_evaluation_for(&session.chart, &session.conditional)
 }
 
+/// Records the LR2 AUTO SCRATCH assist once it is settled. The comparisons inherit the
+/// primary's, as at the start.
+pub(super) fn settle_auto_scratch(session: &mut GameSession) {
+    if !session.lr2_auto_scratch_settled() {
+        return;
+    }
+    session.assist.level = session.assist.level.max(AssistLevel::Assist);
+    for comparison in &mut session.comparisons {
+        let other = &mut comparison.session;
+        other.assist.level = other.assist.level.max(AssistLevel::Assist);
+    }
+}
+
 pub(super) fn uses_ordered_timeline(chart: &PlayableChart) -> bool {
     chart.metadata.conditional.is_some()
         || !chart.metadata.free_zones.is_empty()
@@ -262,8 +275,12 @@ fn select_chart(
     let auto = runtime
         .replay_auto
         .unwrap_or_else(|| autoplay.as_ref().is_some_and(AutoplayController::is_full));
+    // With a negative input offset the first branch can precede the
+    // initial LR2 poll. Preserve that empty prefix so a negative-time
+    // press is replayed on the selected chart, after the branch.
     let score_position = runtime
         .processed_time
+        .or_else(|| judge.is_legacy().then_some(TimeUs(-1)))
         .map(|time| bmz_core::replay::ReplayScorePosition { time, input_count });
     let mut mismatch = false;
     let mut choices = vec![None; program.blocks.len()];
@@ -305,14 +322,7 @@ fn select_chart(
             from_replay: runtime.replay_decisions.is_some(),
         });
     }
-    if judge.is_legacy() {
-        // Only a millisecond that was polled before the evaluation has potions to hold back: one
-        // at an integer millisecond is polled for the first time with the replacing chart.
-        let ms = at.0.div_euclid(1000) * 1000;
-        if runtime.processed_time.is_some_and(|polled| polled.0 >= ms) {
-            runtime.legacy_potion_settle = Some(TimeUs(ms));
-        }
-    }
+    defer_legacy_potions(runtime, judge, at);
     if mismatch {
         let message =
             "Replayの記録枝または評価時刻が再計算と一致しません。記録枝で参考再生しています。";
@@ -333,6 +343,13 @@ fn select_chart(
         }
     };
     chart.metadata.source_format = old.metadata.source_format;
+    chart.metadata.registered_key_mode = old.metadata.registered_key_mode;
+    // A BOM can hide the first #RANK or #TOTAL from LR2. The initial import has
+    // already applied that correction to the common header.
+    chart.metadata.lr2_rank = old.metadata.lr2_rank;
+    chart.metadata.lr2_total = old.metadata.lr2_total;
+    chart.metadata.lr2_branch_headers = old.metadata.lr2_branch_headers;
+    chart.metadata.pre_lr2_headers = old.metadata.pre_lr2_headers;
     chart.metadata.total = old.metadata.total;
     chart.metadata.bmson_total_percent = old.metadata.bmson_total_percent;
     for diagnostic in &old.metadata.kaleid.diagnostics {
@@ -355,6 +372,14 @@ fn select_chart(
     Some(chart)
 }
 
+fn defer_legacy_potions(runtime: &mut ConditionalRuntime, judge: &JudgeEngine, at: TimeUs) {
+    // Only a millisecond already polled before a branch has potions to hold back.
+    let ms = at.0.div_euclid(1000) * 1000;
+    if judge.is_legacy() && runtime.processed_time.is_some_and(|polled| polled.0 >= ms) {
+        runtime.legacy_potion_settle = Some(TimeUs(ms));
+    }
+}
+
 pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
     let input_count = session
         .replay_player
@@ -372,7 +397,9 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
         input_count,
     );
     for comparison in &mut session.comparisons {
-        comparison.session.conditional.decisions.clone_from(&session.conditional.decisions);
+        let other = &mut comparison.session;
+        other.conditional.decisions.clone_from(&session.conditional.decisions);
+        defer_legacy_potions(&mut other.conditional, &other.judge, at);
     }
     let Some(chart) = chart else {
         return;
@@ -387,14 +414,16 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
         &session.display_only_lane_mask,
         session.opponent.independent.is_some(),
     );
-    session.timing_map = Arc::new(TimingMap::from_chart_timing_events(
-        chart.metadata.initial_bpm,
-        &chart.timing_events,
-    ));
+    session.gauge.enable_course_judgements(session.scored_total_notes);
+    if let Some(gauge) = &mut session.opponent.gauge {
+        gauge.enable_course_judgements(session.scored_total_notes);
+    }
     if session.result_wait_end_time.is_some() {
         session.result_wait_end_time = Some(chart.last_placement_time(true));
     }
     let previous_chart = std::mem::replace(&mut session.chart, Arc::new(chart));
+    let shared_index = session.judge.index_branch(&session.chart, None);
+    session.timing_map = shared_index.timing_map().clone();
     for comparison in &mut session.comparisons {
         let other = &mut comparison.session;
         if other.scoring_closed_at.is_some() {
@@ -403,22 +432,27 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
         let cursors = Cursors::of(&other.judge);
         // The branch choice is shared. A wider FAST window may already have
         // consumed a different head or captured a long note with another tail.
-        let chart = if !Arc::ptr_eq(&other.chart, &previous_chart)
+        let mut chart = if !Arc::ptr_eq(&other.chart, &previous_chart)
             || started_notes_changed(&other.chart, &other.judge, &session.chart, at)
         {
             let mut chart = (*session.chart).clone();
             preserve_history(&other.chart, &other.judge, &mut chart, at);
-            other.scored_total_notes = crate::score::scored_note_count_for_play(
-                &chart,
-                other.rule_mode,
-                &other.display_only_lane_mask,
-                other.opponent.independent.is_some(),
-            );
             Arc::new(chart)
         } else {
-            other.scored_total_notes = session.scored_total_notes;
             session.chart.clone()
         };
+        other.judge.prepare_comparison_lanes(&mut chart);
+        other.judge.index_branch(&chart, Some(&shared_index));
+        // The gauge keeps the initial DEFAULT count. Even a shared chart
+        // can have different score denominators because only LR2 has a cap.
+        other.conditional.reference_total.get_or_insert(other.scored_total_notes);
+        other.scored_total_notes = crate::score::scored_note_count_for_play(
+            &chart,
+            other.rule_mode,
+            &other.display_only_lane_mask,
+            other.opponent.independent.is_some(),
+        );
+        other.gauge.enable_course_judgements(other.scored_total_notes);
         other.judge.rebind_chart(&other.chart, &chart);
         cursors.restore(&mut other.judge, &chart, at);
         other.chart = chart;
@@ -440,6 +474,7 @@ pub(super) fn evaluate_opponent(opponent: &mut BattleOpponentSession, at: TimeUs
         input_count,
     ) {
         opponent.scored_total_notes = crate::score::scored_note_count(&chart);
+        opponent.gauge.enable_course_judgements(opponent.scored_total_notes);
         opponent.chart = Arc::new(chart);
     }
 }

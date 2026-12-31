@@ -37,6 +37,7 @@ BMZ Player の継続開発で常に参照する作業方針です。機能の詳
 | [bmz-song-resource](crates/bmz-song-resource/src/lib.rs) | 書庫内譜面の資源をメモリに置くregistry。`pack.zip!/entry` パスの判定と読み込み |
 | [bmz-arena-proto](crates/bmz-arena-proto/src/lib.rs) | 対戦の端末間メッセージ・識別子・部屋の条件・譜面の判定列の型、中継との通信型（`ToRelay`・`FromRelay`・`Welcome`・`CloseReason`） |
 | [bmz-arena](crates/bmz-arena/src/lib.rs) | 入出力を持たない対戦セッション（ホストが確定する状態機械）。詳細は [arena.md](docs/arena.md) |
+| [bmz-arena-client](crates/bmz-arena-client/src/lib.rs) | 対戦の通信タスク。中継への接続、`Session` の所有、期限、再接続、本体とのキュー。詳細は [arena.md](docs/arena.md#通信タスクbmz-arena-client) |
 | [bmz-skin-document](crates/bmz-skin-document/src/lib.rs) | SkinDocumentのschema、JSON load/include、runtime値型 |
 | [bmz-skin](crates/bmz-skin/src/lib.rs) | JSON / Lua / LR2 skin decode、sandbox、Lua推論・runtime callback |
 | [bmz-skin-convert](crates/bmz-skin-convert/src/main.rs) | bmz-skinを呼ぶLua-to-JSON CLI |
@@ -50,6 +51,7 @@ BMZ Player の継続開発で常に参照する作業方針です。機能の詳
 
 `bmz-player/src/app/` がapp側の連携、`screens/` が画面・プレイ状態、
 `skin_loader/` がdecode/install、`ui/` が設定UIの主な入口です。
+対戦（アリーナ）の部屋と通常プレイの排他は `app/arena_flow.rs` です。プレイを始める入口を足すときは、そこの門を通します（[arena.md](docs/arena.md#本体への組み込みbmz-player)）。
 
 ## 3. 重要な設計制約
 

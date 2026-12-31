@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 use bmz_chart::model::{NoteKind, PlayableChart, SoundEvent};
 use bmz_core::lane::Lane;
+use bmz_core::time::TimeUs;
 
 /// 指定レーンのノーツを採点対象から外し、キー音をBGMへ移す。
 ///
@@ -61,10 +62,23 @@ pub fn move_auto_scratch_notes_to_background(chart: &mut PlayableChart, lanes: &
 
 /// 指定レーンに、まだ採点対象から外していないノーツやフリーゾーンがあるか。
 pub fn has_auto_scratch_notes(chart: &PlayableChart, lanes: &[Lane]) -> bool {
-    chart.metadata.free_zones.iter().any(|zone| lanes.contains(&zone.lane))
-        || lanes.iter().any(|lane| {
-            chart.lane_notes[lane.index()].iter().any(|note| display_only_kind(note.kind).is_some())
-        })
+    first_auto_scratch_time(chart, lanes).is_some()
+}
+
+/// The time of the first object [`has_auto_scratch_notes`] finds.
+pub(super) fn first_auto_scratch_time(chart: &PlayableChart, lanes: &[Lane]) -> Option<TimeUs> {
+    let zones = chart
+        .metadata
+        .free_zones
+        .iter()
+        .filter(|zone| lanes.contains(&zone.lane))
+        .map(|zone| zone.start_time);
+    let notes = lanes
+        .iter()
+        .flat_map(|lane| &chart.lane_notes[lane.index()])
+        .filter(|note| display_only_kind(note.kind).is_some())
+        .map(|note| note.time);
+    zones.chain(notes).min()
 }
 
 const fn display_only_kind(kind: NoteKind) -> Option<NoteKind> {

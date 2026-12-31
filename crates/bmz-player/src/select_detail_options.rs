@@ -5,7 +5,7 @@ use bmz_render::scene::detail_options::{DetailOptionChoice, DetailOptionRow, Det
 use crate::config::play::{FREQ_SEMITONES_MAX, FREQ_SEMITONES_MIN};
 use crate::config::profile_config::*;
 use crate::config::settings_registry::{
-    RULE_MODES, SettingsEntryId, adjust_settings_value, format_settings_value,
+    RULE_MODES, SettingsAvailability, SettingsEntryId, adjust_settings_value, format_settings_value,
 };
 use crate::i18n::Localizer;
 use crate::ir::provider_key::{
@@ -17,7 +17,8 @@ pub struct DetailContext {
     pub mode: Option<InputKeyMode>,
     pub gas: GaugeAutoShiftConfig,
     pub practice: bool,
-    pub course: bool,
+    /// Set when a course is selected; true for a dan course.
+    pub course: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -401,8 +402,8 @@ impl DetailOptionDef {
         let editable = mode_resolved && availability.is_available();
         let reason_key = if !mode_resolved {
             Some("detail-options-no-mode")
-        } else if let Some(key) = availability.reason_key() {
-            Some(key)
+        } else if let SettingsAvailability::Unavailable { reason_key } = availability {
+            Some(reason_key)
         } else if self.setting == SettingsEntryId::PrimaryIr
             && !p.ir.primary_provider.trim().is_empty()
             && primary_provider_config(&p.ir).is_none()
@@ -412,7 +413,10 @@ impl DetailOptionDef {
             } else {
                 "detail-options-ir-disabled"
             })
-        } else if self.setting == SettingsEntryId::BottomShiftableGauge && course {
+        } else if self.setting == SettingsEntryId::BottomShiftableGauge
+            // Only an LR2 course other than a dan course has a GAS floor.
+            && course.is_some_and(|dan| dan || p.play.rule_mode != bmz_gameplay::rule::RuleMode::Lr2)
+        {
             Some("detail-options-gas-course")
         } else if self.setting == SettingsEntryId::BottomShiftableGauge
             && !matches!(gas, GaugeAutoShiftConfig::BestClear | GaugeAutoShiftConfig::SelectToUnder)
@@ -536,7 +540,10 @@ impl DetailOptionDef {
                 SettingsEntryId::AssistScrollMode => "detail-options-scroll-description",
                 SettingsEntryId::AssistLongNoteMode => "detail-options-ln-description",
                 SettingsEntryId::AssistMineMode => "detail-options-mine-description",
-                _ => self.setting.description_key(),
+                _ => match availability {
+                    SettingsAvailability::AvailableWithNote { note_key } => note_key,
+                    _ => self.setting.description_key(),
+                },
             }),
             reason,
             auxiliary,
@@ -592,9 +599,9 @@ fn primary_ir_choices(ir: &IrConfig, value: i64, text: &Localizer) -> Vec<Detail
         .collect()
 }
 
-/// 各行の適用可否。行キャッシュのキーに含め、主ルール変更などで行を作り直す。
-pub fn availability_signature(p: &ProfileConfig) -> [bool; CATALOG.len()] {
-    std::array::from_fn(|index| CATALOG[index].setting.availability(p).is_available())
+/// 編集可否が同じでも、比較ルールの変更で補足が変われば行を作り直す。
+pub fn availability_signature(p: &ProfileConfig) -> [SettingsAvailability; CATALOG.len()] {
+    std::array::from_fn(|index| CATALOG[index].setting.availability(p))
 }
 
 #[cfg(test)]
@@ -645,13 +652,13 @@ mod tests {
     }
 
     #[test]
-    fn lr2_locks_judge_algorithm_row_but_shows_stored_value() {
+    fn lr2_alone_locks_judge_algorithm_row_but_shows_stored_value() {
         let text = Localizer::new(AppLocale::En);
         let context = DetailContext {
             mode: Some(InputKeyMode::K7),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         let mut p = profile();
         p.judge.judge_algorithm = JudgeAlgorithmConfig::Duration;
@@ -668,6 +675,15 @@ mod tests {
         assert!(!item.select_choice(&mut p, Some(InputKeyMode::K7), 2));
         assert_eq!(p.judge.judge_algorithm, JudgeAlgorithmConfig::Duration);
 
+        p.play.additional_rules.push(RuleMode::Lr2Oraja);
+        let row = item.row(&p, context, &text);
+        assert!(row.editable && row.effective);
+        assert!(row.status.is_empty() && row.reason.is_empty());
+        assert_eq!(row.description, text.text("settings-entry-note-judge-algorithm-lr2"));
+        assert!(item.select_choice(&mut p, Some(InputKeyMode::K7), 0));
+        assert_eq!(p.judge.judge_algorithm, JudgeAlgorithmConfig::Combo);
+
+        p.play.additional_rules.clear();
         p.play.rule_mode = RuleMode::Lr2Oraja;
         let row = item.row(&p, context, &text);
         assert!(row.editable && row.effective);
@@ -676,13 +692,13 @@ mod tests {
     }
 
     #[test]
-    fn availability_signature_tracks_primary_rule_for_row_cache() {
+    fn availability_signature_tracks_primary_and_comparison_rules_for_row_cache() {
         let text = Localizer::new(AppLocale::En);
         let context = DetailContext {
             mode: Some(InputKeyMode::K7),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         let index = CATALOG.iter().position(|item| item.id == 703).unwrap();
         let item = def(703);
@@ -692,15 +708,25 @@ mod tests {
         p.play.rule_mode = RuleMode::Lr2Oraja;
         let open = availability_signature(&p);
         let open_row = item.row(&p, context, &text);
-        assert!(open[index]);
+        assert!(open[index].is_available());
         assert!(open_row.editable && open_row.reason.is_empty());
 
+        p.play.additional_rules.push(RuleMode::Lr2);
+        let mixed = availability_signature(&p);
+        let mixed_row = item.row(&p, context, &text);
+        assert_ne!(open, mixed);
+        assert!(mixed[index].is_available());
+        assert!(mixed_row.editable && mixed_row.effective && mixed_row.reason.is_empty());
+        assert_eq!(mixed_row.description, text.text("settings-entry-note-judge-algorithm-lr2"));
+        assert_ne!(open_row.description, mixed_row.description);
+
+        p.play.additional_rules.clear();
         p.play.rule_mode = RuleMode::Lr2;
         let locked = availability_signature(&p);
         let locked_row = item.row(&p, context, &text);
         // 値・カーソル・ロケールが同じでも、キーが変わって行が再構築される。
         assert_ne!(open, locked);
-        assert!(!locked[index]);
+        assert!(!locked[index].is_available());
         assert!(!locked_row.editable);
         assert!(!locked_row.reason.is_empty());
         assert_eq!(open_row.value, locked_row.value);
@@ -762,7 +788,7 @@ mod tests {
             mode: Some(InputKeyMode::K14),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         let text = Localizer::new(AppLocale::En);
         let labels: Vec<_> =
@@ -809,7 +835,7 @@ mod tests {
             mode: Some(InputKeyMode::K9),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         let text = Localizer::new(AppLocale::En);
         for (id, scope) in [
@@ -864,7 +890,7 @@ mod tests {
             mode: None,
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         assert!(ir.adjust(&mut p, None, -1));
         let row = ir.row(&p, context, &text);
@@ -904,7 +930,7 @@ mod tests {
             mode: None,
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         let text = Localizer::new(AppLocale::En);
         assert!(ir.adjust(&mut p, None, 1));
@@ -938,7 +964,7 @@ mod tests {
             mode: None,
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         let row = ir.row(&p, context, &Localizer::new(AppLocale::En));
         assert_eq!((row.value_index, row.choice_count), (-1, 1));
@@ -979,7 +1005,7 @@ mod tests {
                     mode: None,
                     gas: GaugeAutoShiftConfig::Off,
                     practice: false,
-                    course: false,
+                    course: None,
                 },
                 &text,
             );
@@ -1009,7 +1035,7 @@ mod tests {
         ] {
             let row = item.row(
                 &p,
-                DetailContext { mode: None, gas, practice: false, course: false },
+                DetailContext { mode: None, gas, practice: false, course: None },
                 &Localizer::new(AppLocale::En),
             );
             assert!(row.editable);
@@ -1040,7 +1066,7 @@ mod tests {
                 mode: None,
                 gas: GaugeAutoShiftConfig::Off,
                 practice: false,
-                course: false,
+                course: None,
             },
             &Localizer::new(AppLocale::En),
         );
@@ -1079,7 +1105,7 @@ mod tests {
             mode: Some(InputKeyMode::K7),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         for item in CATALOG {
             assert!(item.choices as usize <= bmz_render::skin::SKIN_DETAIL_OPTIONS_CHOICES);
@@ -1131,7 +1157,7 @@ mod tests {
             mode: Some(InputKeyMode::K7),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         for (offset_ms, label) in [(12, "+12 ms"), (0, "0 ms"), (-7, "-7 ms")] {
             p.judge.visual_offset_us = offset_ms * 1000;
@@ -1158,7 +1184,7 @@ mod tests {
             mode: None,
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         for (direction, semitones, label) in
             [(1, 1, "+1 (106%)"), (-1, 0, "0 (100%)"), (-1, -1, "-1 (94%)")]
@@ -1214,12 +1240,36 @@ mod tests {
                 mode: Some(InputKeyMode::K7),
                 gas: GaugeAutoShiftConfig::BestClear,
                 practice: false,
-                course: true,
+                course: Some(false),
             },
             &Localizer::new(AppLocale::En),
         );
         assert!(row.editable);
         assert!(!row.effective);
-        assert!(row.reason.contains("CLASS"));
+        assert!(row.reason.contains("course"));
+    }
+
+    #[test]
+    fn lr2_course_other_than_dan_has_a_gas_floor() {
+        let mut p = profile();
+        let effective = |p: &ProfileConfig, dan| {
+            def(201)
+                .row(
+                    p,
+                    DetailContext {
+                        mode: Some(InputKeyMode::K7),
+                        gas: GaugeAutoShiftConfig::BestClear,
+                        practice: false,
+                        course: Some(dan),
+                    },
+                    &Localizer::new(AppLocale::En),
+                )
+                .effective
+        };
+        p.play.rule_mode = RuleMode::Lr2;
+        assert!(effective(&p, false));
+        assert!(!effective(&p, true));
+        p.play.rule_mode = RuleMode::Lr2Oraja;
+        assert!(!effective(&p, false));
     }
 }

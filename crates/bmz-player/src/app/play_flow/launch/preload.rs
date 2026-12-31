@@ -172,6 +172,17 @@ impl WinitApp {
         self.reload_select_items();
     }
 
+    /// Shared by arena reservations and local tools, both at preflight and
+    /// immediately before accepting a chart for Decide.
+    pub(super) fn play_launch_busy(&self) -> bool {
+        self.play.pending_decide.is_some()
+            || self.play.pending_play_start.is_some()
+            || self.play.pending_play_preload.is_some()
+            || self.play.active_play.is_some()
+            || self.play.play_ending.is_some()
+            || self.play.active_course.is_some()
+    }
+
     pub(super) fn begin_decide_for_chart(&mut self, chart_id: i64, options: PlayStartOptions) {
         let Some(resolved) = self.resolve_play_chart(chart_id) else {
             return;
@@ -223,7 +234,10 @@ impl WinitApp {
         }
         self.normalize_key_mode_conversion_options(chart_id, options);
         self.resolve_play_target_from_cache(chart_id, options);
-        self.apply_rival_play_overrides(chart_id, options);
+        // A play of an arena room keeps the lanes decided for it.
+        if options.arena.is_none() {
+            self.apply_rival_play_overrides(chart_id, options);
+        }
     }
 
     fn apply_rival_play_overrides(&self, chart_id: i64, options: &mut PlayStartOptions) {
@@ -1070,6 +1084,7 @@ fn apply_rival_score_replication(
     }
     options.arrange_pattern = None;
     options.random_trainer_seed = None;
+    options.mirrored_copy = false;
 
     let mut copied_chart = false;
     if replication.copies_chart()
@@ -1091,6 +1106,7 @@ fn apply_rival_score_replication(
         }
     }
     if replication == ChartReplicationModeConfig::RivalChartMirror {
+        options.mirrored_copy = true;
         mirror_replicated_chart(options, key_mode, copied_chart);
     }
 }
@@ -1121,6 +1137,7 @@ fn apply_battle_target_replication(
     options.random_trainer_seed = None;
     options.lr2_seed = None;
     options.mirror_lr2_arrangement = false;
+    options.mirrored_copy = false;
 
     if !replication.copies_chart() {
         return;
@@ -1180,6 +1197,7 @@ fn apply_battle_target_replication(
         );
     }
     if replication == ChartReplicationModeConfig::RivalChartMirror {
+        options.mirrored_copy = true;
         // A recorded branch can change the number of keys even without an LR2 seed.
         if options.lr2_seed.is_some() || (lr2_chart.is_some() && copied_chart) {
             options.mirror_lr2_arrangement = true;
@@ -1325,6 +1343,10 @@ fn key_mode_conversion_for_replay_playback(options: &PlayStartOptions) -> KeyMod
         options.key_mode_conversion
     }
 }
+
+#[cfg(test)]
+#[path = "preload/lr2_ir_parity_export.rs"]
+mod lr2_ir_parity_export;
 
 #[cfg(test)]
 mod replay_key_mode_conversion_tests {
@@ -3378,13 +3400,12 @@ mod openlr2_battle_placement_tests {
         let mut network_db = NetworkDatabase::from_connection(network);
         let mut session = crate::screens::play_finish::fixture_finished_session();
         session.chart = std::sync::Arc::clone(&played.chart);
-        if !auto_save {
-            let notes = bmz_gameplay::score::scored_note_count(&session.chart);
-            session.scored_total_notes = notes;
-            session.score.judges.fast_pgreat = notes;
-            session.score.past_notes = notes;
-            session.score.ghost = vec![0; notes as usize];
-        }
+        // An LR2 play without a GOOD or better is not saved.
+        let notes = bmz_gameplay::score::scored_note_count(&session.chart);
+        session.scored_total_notes = notes;
+        session.score.judges.fast_pgreat = notes;
+        session.score.past_notes = notes;
+        session.score.ghost = vec![0; notes as usize];
         session.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
         session.replay_recorder.record(bmz_core::input::InputEvent {
             lane: Lane::Key1,

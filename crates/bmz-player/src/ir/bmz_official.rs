@@ -998,7 +998,7 @@ mod tests {
         };
         let error = fetch_course_ranking(root, "bmz-test", &base, None, &target).await.unwrap_err();
         assert!(error.is::<LocalOnlyRule>());
-        for rule in RuleMode::ALL {
+        for rule in RuleMode::ALL.into_iter().filter(|&rule| rule != RuleMode::Lr2) {
             target.rule_mode = rule;
             let serve = async {
                 let path = format!(

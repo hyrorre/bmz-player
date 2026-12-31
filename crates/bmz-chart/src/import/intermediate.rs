@@ -59,6 +59,8 @@ pub struct IntermediateMetadata {
     pub judge_rank_spec: Option<JudgeRankSpec>,
     pub legacy_judge_rank_spec: Option<JudgeRankSpec>,
     pub lr2_rank: Option<i32>,
+    pub lr2_total: Option<i32>,
+    pub lr2_branch_headers: Option<crate::model::Lr2ScoringHeaders>,
     pub initial_bpm: f64,
     pub total: Option<f64>,
     /// BMSON `info.total` is a percentage of beatoraja's default BMS TOTAL.

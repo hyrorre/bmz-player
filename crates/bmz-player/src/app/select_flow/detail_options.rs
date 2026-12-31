@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::settings_registry::SettingsAvailability;
 use crate::select_detail_options::{CATALOG, DetailContext, DetailEffects, DetailOptionDef};
 use bmz_core::key_mode::InputKeyMode;
 use bmz_render::scene::detail_options::{
@@ -37,8 +38,8 @@ struct DetailOptionsCacheKey {
     source_mode: bmz_core::key_mode::SourceKeyMode,
     nine_key: bool,
     geometry: Option<[usize; 2]>,
-    /// 行の editable / 理由は他設定（主ルール等）から決まるため、値と別に持つ。
-    availability: [bool; CATALOG.len()],
+    /// 他の設定で変わる編集可否・補足・理由を値と別に持つ。
+    availability: [SettingsAvailability; CATALOG.len()],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -532,6 +533,7 @@ impl WinitApp {
             self.boot.profile_config.play.gauge_auto_shift = self.select.gauge_auto_shift_option;
         }
         let before = SelectScoreContext::from_profile(&self.boot.profile_config);
+        let freq_before = self.boot.profile_config.play.freq_semitones;
         let previous_ir = (item.effects == DetailEffects::PrimaryIr)
             .then(|| crate::app::profile_settings::ir_primary_identity(&self.boot.profile_config));
         let changed = match edit {
@@ -546,6 +548,11 @@ impl WinitApp {
             }
         };
         if !changed {
+            return false;
+        }
+        if self.arena_limit_freq(freq_before)
+            && self.boot.profile_config.play.freq_semitones == freq_before
+        {
             return false;
         }
         // Only synchronize the setting that changed; E1 options may have newer
@@ -608,10 +615,10 @@ impl WinitApp {
         }
         let p = &self.boot.profile_config;
         let mode = Some(self.detail_options_mode());
-        let course = matches!(
-            self.select.select_items.get(self.select.selected_index),
-            Some(SelectItem::Course(_))
-        );
+        let course = match self.select.select_items.get(self.select.selected_index) {
+            Some(SelectItem::Course(row)) => Some(row.constraints.is_dan()),
+            _ => None,
+        };
         let context = DetailContext {
             mode,
             gas: self.select.gauge_auto_shift_option,
@@ -1101,7 +1108,7 @@ mod tests {
                 mode: Some(target),
                 gas: GaugeAutoShiftConfig::Off,
                 practice: false,
-                course: true,
+                course: Some(true),
             },
             &Localizer::new(crate::i18n::AppLocale::En),
         );

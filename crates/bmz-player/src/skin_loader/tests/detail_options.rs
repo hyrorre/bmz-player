@@ -265,7 +265,7 @@ pub(super) fn snapshot(locale: AppLocale, cursor: usize) -> SelectSnapshot {
                             mode: Some(InputKeyMode::K7),
                             gas: GaugeAutoShiftConfig::Off,
                             practice: false,
-                            course: false,
+                            course: None,
                         },
                         &text,
                     )

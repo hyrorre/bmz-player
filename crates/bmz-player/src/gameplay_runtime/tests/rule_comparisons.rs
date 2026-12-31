@@ -5,25 +5,74 @@ use crate::storage::play_result::StoredPlayResult;
 use bmz_gameplay::rule::RuleMode;
 use bmz_gameplay::session::advance_session_frame;
 
+#[test]
+fn finishing_after_the_primary_misses_both_notes_drains_the_lr2_comparison() {
+    use bmz_core::key_mode::PlayKeyModes;
+    for (mode, primary) in [
+        (KeyMode::K5, RuleMode::Beatoraja),
+        (KeyMode::K9, RuleMode::Beatoraja),
+        (KeyMode::K9, RuleMode::Dx),
+    ] {
+        let mut profile =
+            crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);
+        profile.play.rule_mode = primary;
+        profile.play.additional_rules = vec![RuleMode::Lr2];
+        let mut chart = (*super::result_settlement::single_note_chart()).clone();
+        chart.metadata.key_modes = PlayKeyModes::from_import(mode);
+        let lane = &mut chart.lane_notes[Lane::Key1.index()];
+        lane[0].time = TimeUs(1_000_250);
+        let mut note = lane[0].clone();
+        note.time = TimeUs(1_000_750);
+        note.id = NoteId(2);
+        note.sub_tick = 1;
+        lane.push(note);
+        chart.total_notes = 2;
+        chart.end_time = TimeUs(1_000_750);
+        let chart = Arc::new(chart);
+        for finish in [false, true] {
+            let mut s = prepared_for_rules(SharedInputBackend::default(), chart.clone(), &profile);
+            let mut audio = AudioEngine::new(1_000_000);
+            s.audio_clock.current_frame.store(1_190_000, Ordering::Relaxed);
+            advance_session_frame(&mut s, &mut audio);
+            assert_eq!(s.score.past_notes, 2);
+            assert!(s.judge.is_exhausted(&s.chart));
+            if finish {
+                s.play_end.request(bmz_gameplay::session::PlayEndRequest::Finish);
+            }
+            s.audio_clock
+                .current_frame
+                .store(if finish { 1_191_000 } else { 2_500_000 }, Ordering::Relaxed);
+            advance_session_frame(&mut s, &mut audio);
+            let other = &s.comparisons[0].session;
+            assert!(other.judge.is_exhausted(&other.chart));
+            assert_eq!(
+                (other.score.past_notes, other.score.bp()),
+                (2, 2),
+                "{mode:?} {primary:?} finish={finish}"
+            );
+        }
+    }
+}
+
 fn summary(s: &GameSession) -> ResultSummary {
     ResultSummary::from_play_result(
         &play_result_from_session(s),
         &StoredPlayResult::default(),
         &s.chart,
-        bmz_gameplay::session::skin_judge_percent(&s.chart, s.replay_player.as_ref(), s.rule_mode),
+        s.skin_judge_percent(),
     )
 }
 
 #[test]
-fn scoring_rules_resume_after_reloading_an_lr2_profile() {
+fn lr2_and_other_rules_compare_in_both_directions_after_reloading_a_profile() {
     use crate::config::profile_config::ProfileConfig;
     let mut profile = ProfileConfig::new_default("test", "Test", 1);
-    profile.play.additional_rules.push(RuleMode::Dx);
+    profile.play.additional_rules = vec![RuleMode::Dx, RuleMode::Lr2];
     profile.play.rule_mode = RuleMode::Lr2;
     let mut loaded: ProfileConfig = toml::from_str(&toml::to_string(&profile).unwrap()).unwrap();
     assert_eq!(loaded.play.rule_mode, RuleMode::Lr2);
-    assert_eq!(loaded.play.additional_rules, [RuleMode::Dx]);
-    for primary in [RuleMode::Lr2, RuleMode::Dx, RuleMode::Lr2Oraja, RuleMode::Beatoraja] {
+    assert_eq!(loaded.play.additional_rules, [RuleMode::Dx, RuleMode::Lr2]);
+    for primary in RuleMode::ALL {
         loaded.play.rule_mode = primary;
         let session = prepared_for_rules(
             SharedInputBackend::default(),
@@ -31,12 +80,8 @@ fn scoring_rules_resume_after_reloading_an_lr2_profile() {
             &loaded,
         );
         assert_eq!(session.rule_mode, primary);
-        if matches!(primary, RuleMode::Lr2 | RuleMode::Dx) {
-            assert!(session.comparisons.is_empty());
-        } else {
-            assert_eq!(session.comparisons.len(), 1);
-            assert_eq!(session.comparisons[0].session.rule_mode, RuleMode::Dx);
-        }
+        let expected = [RuleMode::Dx, RuleMode::Lr2].into_iter().filter(|&r| r != primary);
+        assert!(session.comparisons.iter().map(|c| c.session.rule_mode).eq(expected));
     }
 }
 
@@ -44,17 +89,17 @@ fn scoring_rules_resume_after_reloading_an_lr2_profile() {
 fn finish_after_last_note_settles_comparisons_instead_of_interrupting_them() {
     use super::result_settlement::{key, single_note_chart};
     let mut profile = crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);
-    profile.play.additional_rules = vec![RuleMode::Lr2Oraja, RuleMode::Dx];
+    profile.play.additional_rules = vec![RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2];
     let input = SharedInputBackend::default();
     let mut session = prepared_for_rules(input.clone(), single_note_chart(), &profile);
-    // Leave one comparison with its final note still pending at the stop.
-    let pending = session.comparisons.pop().unwrap();
+    // Leave the final note pending on both the DX and LR2 clocks at the stop.
+    let pending = session.comparisons.split_off(1);
     let mut audio = AudioEngine::new(1_000_000);
     session.audio_clock.current_frame.store(1_000_000, Ordering::Relaxed);
     input.push_shared_event(key(InputKind::Press, 1000));
     advance_session_frame(&mut session, &mut audio);
     assert_eq!(session.score.ex_score(), 2);
-    session.comparisons.push(pending);
+    session.comparisons.extend(pending);
     assert!(session.request_finish());
     session.audio_clock.current_frame.store(1_100_000, Ordering::Relaxed);
     advance_session_frame(&mut session, &mut audio);
@@ -62,10 +107,13 @@ fn finish_after_last_note_settles_comparisons_instead_of_interrupting_them() {
     assert!(!comparison.interrupted);
     assert_eq!(summary(&comparison.session).clear_type, bmz_core::clear::ClearType::Max);
     assert!(comparison.session.scoring_closed_at.is_some());
-    let pending = &session.comparisons[1];
-    assert!(!pending.interrupted);
-    assert_eq!(pending.session.score.past_notes, 1);
-    assert_eq!(pending.session.score.bp(), 1);
+    assert_eq!(session.comparisons.len(), 3);
+    for pending in &session.comparisons[1..] {
+        assert!(!pending.interrupted);
+        assert_eq!(pending.session.score.past_notes, 1);
+        assert_eq!(pending.session.score.bp(), 1);
+        assert!(pending.session.scoring_closed_at.is_some());
+    }
 }
 
 #[test]
@@ -110,7 +158,7 @@ fn later_rule_keeps_receiving_inputs_after_primary_settlement() {
         (session.judge.core.window_set.result_settle_margin_us(), rule)
     });
     margins.sort_by_key(|(margin, _)| *margin);
-    let [(short, primary), _, (long, secondary)] = margins;
+    let [(short, primary), .., (long, secondary)] = margins;
     assert!(short < long);
     let make_run = |rule, additional_rules| {
         let mut profile = profile.clone();
@@ -218,11 +266,11 @@ fn measure_dense_chart_rule_scoring() {
             });
         }
     }
-    let mut frames = [vec![], vec![], vec![]];
+    let mut frames = RuleMode::ALL.map(|_| Vec::new());
     let mut input_frames = frames.clone();
-    for pass in 0..4 {
-        for step in 0..3 {
-            let count = (step + pass) % 3;
+    for pass in 0..=frames.len() {
+        for step in 0..frames.len() {
+            let count = (step + pass) % frames.len();
             let mut profile =
                 crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);
             profile.play.additional_rules = RuleMode::ALL[1..=count].to_vec();
@@ -279,7 +327,7 @@ fn simultaneous_rules_match_single_runs_including_ln_cn_hcn_mines_and_all_gauges
         let singles = RuleMode::ALL.map(|rule| run_rules(chart.clone(), rule, &[]));
         for primary in RuleMode::ALL {
             let (multi, graphs) = run_rules(chart.clone(), primary, &RuleMode::ALL);
-            assert_eq!(multi.comparisons.len(), 2);
+            assert_eq!(multi.comparisons.len(), RuleMode::ALL.len() - 1);
             for (i, s) in std::iter::once(&multi)
                 .chain(multi.comparisons.iter().map(|c| &c.session))
                 .enumerate()

@@ -83,6 +83,35 @@ pub fn gauge_total_for_play(
     total_notes: u32,
     rule_mode: RuleMode,
 ) -> f64 {
+    gauge_total_with_header(metadata, metadata.total, total_notes, rule_mode)
+}
+
+/// Use the same selected branch, but read its TOTAL as the comparing rule
+/// does. A primary, including an old replay, keeps its own loader's value.
+pub fn gauge_total_for_comparison(
+    chart: &bmz_chart::model::PlayableChart,
+    total_notes: u32,
+    rule_mode: RuleMode,
+) -> f64 {
+    let metadata = &chart.metadata;
+    let total = if rule_mode == RuleMode::Lr2 {
+        if bmz_chart::import::openlr2::reads_lr2_headers_in_play(chart) {
+            metadata.lr2_comparison_headers().total.map(f64::from)
+        } else {
+            metadata.total
+        }
+    } else {
+        metadata.pre_lr2_headers.map_or(metadata.total, |headers| headers.total)
+    };
+    gauge_total_with_header(metadata, total, total_notes, rule_mode)
+}
+
+fn gauge_total_with_header(
+    metadata: &bmz_chart::model::ChartMetadata,
+    total: Option<f64>,
+    total_notes: u32,
+    rule_mode: RuleMode,
+) -> f64 {
     if rule_mode == RuleMode::Beatoraja
         && let Some(total) = metadata.beatoraja_modifier_total
     {
@@ -97,7 +126,7 @@ pub fn gauge_total_for_play(
         return if percent > 0.0 { base * (percent / 100.0) } else { base };
     }
     if rule_mode == RuleMode::Beatoraja {
-        return gauge_total_for_key_mode(metadata.key_modes.rule(), metadata.total, total_notes);
+        return gauge_total_for_key_mode(metadata.key_modes.rule(), total, total_notes);
     }
-    gauge_total_for_chart_and_rule_mode(metadata.total, total_notes, rule_mode)
+    gauge_total_for_chart_and_rule_mode(total, total_notes, rule_mode)
 }

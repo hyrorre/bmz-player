@@ -1,38 +1,60 @@
 use super::*;
 
-#[derive(Debug, Clone)]
-pub(in crate::app) enum SelectChartTarget {
-    Difficulty(u8),
-    Sha256([u8; 32]),
+/// A room proposes a hash. A file check additionally identifies the exact
+/// registered copy whose contents matched, even if other copies are stale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum ChartJumpTarget {
+    Hash([u8; 32]),
+    Verified { chart_id: i64, sha256: [u8; 32] },
 }
 
-/// Ignore table hints and uninstalled rows, even if their hash matches.
-pub(in crate::app) fn registered_chart_index(
-    items: &[SelectItem],
-    sha256: [u8; 32],
-) -> Option<usize> {
-    items.iter().position(|item| {
-        let SelectItem::Chart(row) = item else { return false };
-        row.chart.as_ref().is_some_and(|chart| chart.sha256 == sha256)
-    })
+impl ChartJumpTarget {
+    pub(in crate::app) fn matches(self, row: &SelectChartRow) -> bool {
+        let Some(chart) = &row.chart else { return false };
+        match self {
+            Self::Hash(hash) => chart.sha256 == hash,
+            Self::Verified { chart_id, sha256 } => {
+                chart.chart_id == chart_id && chart.sha256 == sha256
+            }
+        }
+    }
+
+    pub(in crate::app) fn index(self, items: &[SelectItem]) -> Option<usize> {
+        items.iter().position(|item| matches!(item, SelectItem::Chart(row) if self.matches(row)))
+    }
 }
 
 #[derive(Debug, Clone)]
 pub(in crate::app) enum SelectListAction {
     Enter(String),
-    EnterChart { path: String, target: SelectChartTarget },
+    EnterDifficulty {
+        path: String,
+        difficulty: u8,
+    },
     CycleOwnedKeys(bool),
     Refresh,
     RefreshDownloads,
     RefreshSelectedChartFolder(String),
     Exit,
+    /// Opens `path` with the chart under the cursor, whatever the key and difficulty filters are.
+    ShowChart {
+        path: String,
+        target: ChartJumpTarget,
+    },
+    /// Goes back to a place left earlier.
+    Restore(Box<super::arena_flow::select::CursorPlace>),
 }
 
 impl SelectListAction {
     pub(in crate::app) fn is_navigation(&self) -> bool {
         matches!(
             self,
-            Self::Enter(_) | Self::EnterChart { .. } | Self::CycleOwnedKeys(_) | Self::Exit
+            Self::Enter(_)
+                | Self::EnterDifficulty { .. }
+                | Self::CycleOwnedKeys(_)
+                | Self::Exit
+                | Self::ShowChart { .. }
+                | Self::Restore(_)
         )
     }
 }
@@ -54,18 +76,19 @@ impl PreparedSelectList {
         parent_items: &[SelectItem],
         titles: &mut Vec<Option<String>>,
     ) {
-        titles.resize(self.folder_stack.len(), None);
-        if let SelectListAction::Enter(path) | SelectListAction::EnterChart { path, .. } = action
-            && let Some(title) = titles.last_mut()
-        {
-            let item = match action {
-                SelectListAction::EnterChart { target: SelectChartTarget::Sha256(_), .. } => {
-                    self.items.get(self.selected_index)
-                }
-                _ => self.selected_index_stack.last().and_then(|&index| parent_items.get(index)),
-            };
-            *title = item.and_then(|item| select_flow_navigation::entered_folder_title(item, path));
+        if let SelectListAction::Restore(place) = action {
+            titles.clone_from(&place.titles);
         }
+        titles.resize(self.folder_stack.len(), None);
+        let Some(title) = titles.last_mut() else { return };
+        let (path, item) = match action {
+            SelectListAction::Enter(path) | SelectListAction::EnterDifficulty { path, .. } => {
+                (path, self.selected_index_stack.last().and_then(|&i| parent_items.get(i)))
+            }
+            SelectListAction::ShowChart { path, .. } => (path, self.items.get(self.selected_index)),
+            _ => return,
+        };
+        *title = item.and_then(|item| select_flow_navigation::entered_folder_title(item, path));
     }
 }
 
@@ -85,25 +108,16 @@ pub(in crate::app) fn prepare_select_list(
     let mut index = selected_index;
     let mut key = selected_key;
     match action {
-        SelectListAction::Enter(path) => {
-            stack.push(path.clone());
-            indices.push(index);
+        SelectListAction::Enter(path) | SelectListAction::EnterDifficulty { path, .. } => {
+            if !matches!(action, SelectListAction::EnterDifficulty { .. })
+                || stack.last() != Some(path)
+            {
+                stack.push(path.clone());
+                indices.push(index);
+            }
             index = 0;
             if parse_same_folder_path(path).is_none() {
                 key = None;
-            }
-        }
-        SelectListAction::EnterChart { path, target } => {
-            // Repeated external selections reuse a single same-folder view.
-            // Escape still returns to the original parent and cursor.
-            if matches!(target, SelectChartTarget::Sha256(_))
-                && let Some(current) = stack.last_mut()
-                && parse_same_folder_path(current).is_some()
-            {
-                current.clone_from(path);
-            } else if stack.last() != Some(path) {
-                stack.push(path.clone());
-                indices.push(index);
             }
         }
         SelectListAction::Exit => {
@@ -116,6 +130,23 @@ pub(in crate::app) fn prepare_select_list(
         SelectListAction::RefreshSelectedChartFolder(folder_path) => {
             key = Some(SelectItemKey::ChartFolder(folder_path.clone()));
         }
+        SelectListAction::ShowChart { path, .. } => {
+            // Repeated requests share one same-folder view. Escape goes back
+            // to the original parent and cursor, not to every previous request.
+            if let Some(current) = stack.last_mut().filter(|p| parse_same_folder_path(p).is_some())
+            {
+                current.clone_from(path);
+            } else {
+                stack.push(path.clone());
+                indices.push(index);
+            }
+        }
+        SelectListAction::Restore(place) => {
+            stack.clone_from(&place.folder_stack);
+            indices.clone_from(&place.selected_index_stack);
+            index = place.selected_index;
+            key.clone_from(&place.selected_key);
+        }
         SelectListAction::Refresh
         | SelectListAction::RefreshDownloads
         | SelectListAction::CycleOwnedKeys(_) => {}
@@ -123,16 +154,20 @@ pub(in crate::app) fn prepare_select_list(
     let mut left_empty_folder = false;
     loop {
         let (items, mode_filter) = load(&stack)?;
-        if let SelectListAction::EnterChart { path, target } = action {
+        if let SelectListAction::EnterDifficulty { path, difficulty } = action {
             let Some(folder) = parse_same_folder_path(path) else { return Ok(None) };
-            let position = match target {
-                SelectChartTarget::Difficulty(difficulty) => {
-                    sibling_chart_index(&items, folder, *difficulty)
-                }
-                SelectChartTarget::Sha256(hash) => registered_chart_index(&items, *hash),
+            let Some(target) = sibling_chart_index(&items, folder, *difficulty) else {
+                return Ok(None);
             };
-            let Some(position) = position else { return Ok(None) };
-            index = position;
+            index = target;
+            key = Some(select_item_key(&items[index]));
+        } else if let SelectListAction::ShowChart { target, .. } = action {
+            // A rescan may have removed the requested chart while the list was loading.
+            // Do not install an unrelated row or an unowned table entry in its place.
+            let Some(target) = target.index(&items) else {
+                return Ok(None);
+            };
+            index = target;
             key = Some(select_item_key(&items[index]));
         }
         if !items.is_empty()
@@ -169,9 +204,17 @@ mod tests {
         hint.entry_sha256 = Some([7; 32]);
         hint.chart = None;
         let mut items = vec![SelectItem::Chart(hint), SelectItem::Chart(select_chart_row(2))];
-        assert_eq!(registered_chart_index(&items, [7; 32]), None);
+        let hash = ChartJumpTarget::Hash([7; 32]);
+        assert_eq!(hash.index(&items), None);
         items.push(SelectItem::Chart(select_chart_row(7)));
-        assert_eq!(registered_chart_index(&items, [7; 32]), Some(2));
+        assert_eq!(hash.index(&items), Some(2));
+        let verified = ChartJumpTarget::Verified { chart_id: 8, sha256: [7; 32] };
+        // Row 7 still carries the old hash after the file was replaced.
+        assert_eq!(verified.index(&items), None);
+        let mut other = select_chart_row(8);
+        other.chart.as_mut().unwrap().sha256 = [7; 32];
+        items.push(SelectItem::Chart(other));
+        assert_eq!(verified.index(&items), Some(3));
     }
 
     #[test]
@@ -181,9 +224,9 @@ mod tests {
         let mut cursor = 3;
         for folder in ["one", "two", "two"] {
             let path = same_folder_path(folder);
-            let action = SelectListAction::EnterChart {
+            let action = SelectListAction::ShowChart {
                 path: path.clone(),
-                target: SelectChartTarget::Sha256([7; 32]),
+                target: ChartJumpTarget::Verified { chart_id: 7, sha256: [7; 32] },
             };
             let load = |_: &[String]| {
                 Ok((vec![SelectItem::Chart(select_chart_row(1))], SelectModeFilter::All))

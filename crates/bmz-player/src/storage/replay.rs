@@ -5,8 +5,8 @@ use super::common::hash_to_hex;
 use anyhow::{Result, bail};
 use bmz_chart::kaleid::KaleidPlayEvidence;
 use bmz_core::clear::GaugeType;
-use bmz_core::replay::ReplayEvent;
-use bmz_gameplay::gauge::GaugeAutoShiftMode;
+use bmz_core::replay::{ReplayEvent, ReplayScorePosition};
+use bmz_gameplay::gauge::{GaugeAutoShiftMode, LegacyCourseType};
 use bmz_gameplay::judge::model::JudgeAlgorithm;
 use bmz_gameplay::judge::window::DxPopJudgeRevision;
 use bmz_gameplay::replay::ReplayPlayer;
@@ -45,8 +45,10 @@ const BMZ_MODIFIERS_REPLAY_VERSION: u32 = 13;
 /// LR2 (older replays play them on BMZ's clock).
 /// Revision 9 matches beatoraja 0.9.0 recovery precision, FiveKeys EX-HARD and GAUGE_LR2 damage.
 /// Revision 10 uses LR2's nine-key chart reader for native PMS and DSC.
-pub const REPLAY_JUDGE_REVISION: u32 = 10;
+/// Revision 11 scores LR2 courses with OpenLR2's course gauges.
+pub const REPLAY_JUDGE_REVISION: u32 = 11;
 const LR2_NINE_KEY_REVISION: u32 = 10;
+const LR2_COURSE_GAUGE_REVISION: u32 = 11;
 
 /// The first judge revision that reads the branches of a dynamic `#CONDITIONAL` chart with
 /// OpenLR2's clock under LR2.
@@ -77,6 +79,10 @@ pub struct ReplayFile {
     pub recorded_judge_assist: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judge_window_rates: Option<bmz_gameplay::judge::window::JudgeWindowRates>,
+    /// DX records its effective rates above and any different user settings here.
+    /// Older readers can ignore this field without changing the primary score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured_judge_window_rates: Option<bmz_gameplay::judge::window::JudgeWindowRates>,
     pub chart_sha256: String,
     #[serde(default)]
     pub ln_policy: String,
@@ -107,6 +113,10 @@ pub struct ReplayFile {
     /// Missing on older native and imported replays: preserve standard damage.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub assist_easy_equal_damage: bool,
+    /// Set when `gauge_type` was an LR2 course gauge: `grade` or `other`.
+    /// Readers that do not know the field or the value play the single gauge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lr2_course_gauge: Option<String>,
     /// beatoraja H-RANDOM/ALL-SCR key-lane threshold. The source `.brd`
     /// does not carry it, so importers may recover it from config_player.json.
     #[serde(default)]
@@ -158,6 +168,16 @@ pub struct ReplayFile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
     pub events: Vec<ReplayEvent>,
+    /// Zero-based indices into `events` followed by `post_settlement_events`.
+    /// LR2 polls late batches at the same scoring boundary separately.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub late_batch_starts: Vec<usize>,
+    /// Passive scoring clock before late inputs that arrived in the delivery allowance.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_grace: Vec<ReplayScorePosition>,
+    /// Inputs after primary settlement are only consumed by comparisons.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub post_settlement_events: Vec<ReplayEvent>,
 }
 
 /// Only the steps sharing the native SCROLL → LN → MINE random stream.
@@ -195,7 +215,15 @@ impl RecordedBmzModifiers {
         assist.mine_mode = self.mine_mode;
     }
 
-    pub(super) fn active(self) -> bool {
+    /// Whether a setting here rebuilds the chart even where it has nothing to do. LN and mine
+    /// removal leave a chart without them as it was, and count as an assist where they do not.
+    pub(crate) fn changes_unassisted_chart(self) -> bool {
+        self.scroll_mode != AssistScrollMode::Off
+            || !matches!(self.long_note_mode, AssistLongNoteMode::Off | AssistLongNoteMode::Remove)
+            || !matches!(self.mine_mode, AssistMineMode::Off | AssistMineMode::Remove)
+    }
+
+    pub(crate) fn active(self) -> bool {
         self.scroll_mode != AssistScrollMode::Off
             || self.long_note_mode != AssistLongNoteMode::Off
             || self.mine_mode != AssistMineMode::Off
@@ -254,15 +282,19 @@ fn default_double_option() -> String {
     "Off".to_string()
 }
 
+#[derive(Default)]
 pub struct ReplayInputs {
     pub ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
     pub events: Vec<ReplayEvent>,
+    pub late_batch_starts: Vec<usize>,
+    pub input_grace: Vec<ReplayScorePosition>,
+    pub post_settlement_events: Vec<ReplayEvent>,
     pub kaleid: Option<KaleidPlayEvidence>,
 }
 
 impl From<Vec<ReplayEvent>> for ReplayInputs {
     fn from(events: Vec<ReplayEvent>) -> Self {
-        Self { events, ready_holds: Vec::new(), kaleid: None }
+        Self { events, ..Default::default() }
     }
 }
 
@@ -381,12 +413,21 @@ impl ReplayFile {
             ready_holds: self.ready_holds.clone(),
             kaleid: self.kaleid.clone(),
             events: self.events.clone(),
+            late_batch_starts: self.late_batch_starts.clone(),
+            input_grace: self.input_grace.clone(),
+            post_settlement_events: self.post_settlement_events.clone(),
             judge_algorithm: self.judge_algorithm,
             // Imported beatoraja replays already used rank indices, including revision 0.
             legacy_bmson_rank: self.judge_revision < 6 && !self.input_excludes_start_margin,
             legacy_rank_headers: self.judge_revision < 7 && !self.input_excludes_start_margin,
             legacy_beatoraja_gauge: self.judge_revision < 9,
+            legacy_lr2_course_gauge: self.judge_revision < LR2_COURSE_GAUGE_REVISION,
             assist_easy_equal_damage: self.assist_easy_equal_damage,
+            recorded_lr2_course: self.recorded_lr2_course(),
+            recorded_lr2_course_auto_shift: self
+                .recorded_lr2_course()
+                .and_then(|_| self.recorded_gauge_auto_shift())
+                .map(|recorded| (recorded.mode, recorded.bottom_shiftable_gauge)),
             dx_pop_judge_revision: match self.judge_revision {
                 0 => DxPopJudgeRevision::Legacy,
                 1..=4 => DxPopJudgeRevision::V1ToV4,
@@ -396,12 +437,14 @@ impl ReplayFile {
             branch_decisions: self.branch_decisions.clone(),
             conditional_branches: self.conditional_branches.clone(),
             next_index: 0,
+            next_post_settlement_index: 0,
             next_scoring_time: None,
             display_presses: None,
             practice_section: None,
             recorded_rule_mode: self.playback_rule(),
             recorded_judge_assist: self.recorded_judge_assist,
             judge_window_rates: self.judge_window_rates,
+            configured_judge_window_rates: self.configured_judge_window_rates,
         }
     }
 
@@ -455,8 +498,28 @@ impl ReplayFile {
         lane_shuffle_pattern: Option<Vec<u8>>,
         inputs: impl Into<ReplayInputs>,
     ) -> Self {
-        let ReplayInputs { mut events, ready_holds, kaleid } = inputs.into();
-        sort_replay_events(&mut events, kaleid.as_ref());
+        let ReplayInputs {
+            mut events,
+            ready_holds,
+            kaleid,
+            mut input_grace,
+            mut late_batch_starts,
+            mut post_settlement_events,
+        } = inputs.into();
+        sort_recorded_inputs(
+            &mut events,
+            kaleid.as_ref(),
+            0,
+            &mut late_batch_starts,
+            &mut input_grace,
+        );
+        sort_recorded_inputs(
+            &mut post_settlement_events,
+            None,
+            events.len(),
+            &mut late_batch_starts,
+            &mut input_grace,
+        );
         Self {
             kaleid,
             branch_decisions: None,
@@ -467,6 +530,7 @@ impl ReplayFile {
             recorded_beatoraja_rule: false,
             recorded_judge_assist: false,
             judge_window_rates: None,
+            configured_judge_window_rates: None,
             chart_sha256: hash_to_hex(&chart_sha256),
             ln_policy: ln_policy.as_str().to_string(),
             played_at,
@@ -479,6 +543,7 @@ impl ReplayFile {
             gauge_auto_shift: None,
             bottom_shiftable_gauge: None,
             assist_easy_equal_damage: false,
+            lr2_course_gauge: None,
             h_random_threshold_ms: None,
             seven_to_nine: None,
             beatoraja_chart_modifiers: None,
@@ -498,6 +563,9 @@ impl ReplayFile {
             lane_shuffle_pattern,
             ready_holds,
             events,
+            late_batch_starts,
+            input_grace,
+            post_settlement_events,
         }
     }
 
@@ -622,6 +690,30 @@ impl ReplayFile {
         gauge_type_from_str(&self.gauge_type)
     }
 
+    pub fn with_lr2_course_gauge(mut self, course: Option<LegacyCourseType>) -> Self {
+        self.lr2_course_gauge = course.map(|course| {
+            match course {
+                LegacyCourseType::Grade => "grade",
+                LegacyCourseType::Other => "other",
+            }
+            .to_string()
+        });
+        self
+    }
+
+    fn recorded_lr2_course(&self) -> Option<(LegacyCourseType, GaugeType)> {
+        let course = match self.lr2_course_gauge.as_deref()? {
+            "grade" => LegacyCourseType::Grade,
+            "other" => LegacyCourseType::Other,
+            _ => return None,
+        };
+        let gauge = self.recorded_gauge_type()?;
+        // A course has no other gauges; ignore an inconsistent (edited) file.
+        let offered = matches!(gauge, GaugeType::Normal | GaugeType::Hard | GaugeType::Hazard)
+            || (gauge == GaugeType::Easy && course == LegacyCourseType::Other);
+        offered.then_some((course, gauge))
+    }
+
     pub fn with_gauge_auto_shift(mut self, auto_shift: RecordedGaugeAutoShift) -> Self {
         self.gauge_auto_shift = Some(gauge_auto_shift_as_str(auto_shift.mode).to_string());
         self.bottom_shiftable_gauge = Some(auto_shift.bottom_shiftable_gauge.as_str().to_string());
@@ -702,7 +794,46 @@ fn gauge_auto_shift_from_str(value: &str) -> Option<GaugeAutoShiftMode> {
     }
 }
 
+/// An LR2 repoll can have an earlier delivery time than a stroke in
+/// the original poll. Move the recorded positions with their events.
+fn sort_recorded_inputs(
+    events: &mut [ReplayEvent],
+    kaleid: Option<&KaleidPlayEvidence>,
+    base: usize,
+    splits: &mut [usize],
+    grace: &mut [ReplayScorePosition],
+) {
+    if events.is_sorted_by_key(ReplayEvent::delivery_time) {
+        return;
+    }
+    if splits.is_empty() && grace.is_empty() {
+        return sort_replay_events(events, kaleid);
+    }
+    let mut ordered: Vec<_> = events.iter().copied().enumerate().collect();
+    sort_within_branches(&mut ordered, kaleid, |(_, event)| event.delivery_time());
+    let mut positions = vec![0; events.len()];
+    for (new, (old, event)) in ordered.into_iter().enumerate() {
+        events[new] = event;
+        positions[old] = base + new;
+    }
+    for index in splits.iter_mut().chain(grace.iter_mut().map(|p| &mut p.input_count)) {
+        if let Some(&new) = index.checked_sub(base).and_then(|old| positions.get(old)) {
+            *index = new;
+        }
+    }
+    splits.sort_unstable();
+    grace.sort_unstable_by_key(|p| p.input_count);
+}
+
 pub(crate) fn sort_replay_events(events: &mut [ReplayEvent], kaleid: Option<&KaleidPlayEvidence>) {
+    sort_within_branches(events, kaleid, ReplayEvent::delivery_time);
+}
+
+fn sort_within_branches<T>(
+    events: &mut [T],
+    kaleid: Option<&KaleidPlayEvidence>,
+    delivery_time: impl Fn(&T) -> bmz_core::time::TimeUs,
+) {
     // Each recorded count identifies the input prefix already applied at a
     // branch. Sort by delivery time only within those boundaries.
     // External replays can store evaluations out of order.
@@ -715,10 +846,10 @@ pub(crate) fn sort_replay_events(events: &mut [ReplayEvent], kaleid: Option<&Kal
     boundaries.sort_unstable();
     let mut start = 0;
     for end in boundaries {
-        events[start..end].sort_by_key(ReplayEvent::delivery_time);
+        events[start..end].sort_by_key(&delivery_time);
         start = end;
     }
-    events[start..].sort_by_key(ReplayEvent::delivery_time);
+    events[start..].sort_by_key(delivery_time);
 }
 
 pub fn save_replay(path: &Path, replay: &ReplayFile) -> Result<()> {
@@ -886,7 +1017,7 @@ pub(crate) fn load_verified_history_replay(path: &Path, hash: &str) -> Result<Re
 
 /// Parse a replay received from local storage or a trusted IR transport.
 pub fn parse_replay(text: &str) -> Result<ReplayFile> {
-    let replay: ReplayFile = toml::from_str(text)?;
+    let mut replay: ReplayFile = toml::from_str(text)?;
     if replay.version != BMZ_MODIFIERS_REPLAY_VERSION
         && replay.assist_easy_equal_damage != (replay.version == ASSIST_EASY_DAMAGE_REPLAY_VERSION)
     {
@@ -931,6 +1062,7 @@ pub fn parse_replay(text: &str) -> Result<ReplayFile> {
             || replay
                 .events
                 .iter()
+                .chain(&replay.post_settlement_events)
                 .any(|event| !lanes.contains(&event.lane) || event.scratch_direction.is_some())
             || replay
                 .ready_holds
@@ -961,6 +1093,46 @@ pub fn parse_replay(text: &str) -> Result<ReplayFile> {
     }
     replay.effective_s_random_scheme()?;
     replay.effective_s_random_scheme_2p()?;
+    // Validate the stored indices before reordering the suffix. The remap
+    // sorts both tables, including entries that refer to the main stream.
+    if !replay.late_batch_starts.is_sorted_by(|a, b| a < b) {
+        bail!("invalid replay late input batch index order");
+    }
+    if !replay.input_grace.is_sorted_by(|a, b| a.input_count < b.input_count) {
+        bail!("invalid replay input delivery allowance order");
+    }
+    sort_recorded_inputs(
+        &mut replay.post_settlement_events,
+        None,
+        replay.events.len(),
+        &mut replay.late_batch_starts,
+        &mut replay.input_grace,
+    );
+    for &start in &replay.late_batch_starts {
+        if !bmz_gameplay::replay::valid_late_batch_start(
+            &replay.events,
+            &replay.post_settlement_events,
+            start,
+        ) {
+            bail!("invalid replay late input batch index or delivery boundary");
+        }
+    }
+    for position in &replay.input_grace {
+        let index = position.input_count;
+        let event = replay
+            .events
+            .get(index)
+            .or_else(|| replay.post_settlement_events.get(index - replay.events.len()));
+        if !event.and_then(|e| e.applied_after).is_some_and(|at| {
+            bmz_gameplay::replay::in_delivery_allowance(
+                position.time,
+                at,
+                index < replay.events.len() && replay.rule_mode == Some(RuleMode::Lr2),
+            )
+        }) {
+            bail!("invalid replay input delivery allowance");
+        }
+    }
     Ok(replay)
 }
 
@@ -1137,6 +1309,46 @@ fn hex_digit(byte: u8) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn lr2_course_gauge_is_restored_only_with_a_gauge_of_that_course() {
+        use GaugeType as G;
+        let replay = ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, vec![]);
+        for gauge in [
+            G::AssistEasy,
+            G::Easy,
+            G::Normal,
+            G::Hard,
+            G::ExHard,
+            G::Hazard,
+            G::Class,
+            G::ExClass,
+            G::ExHardClass,
+        ] {
+            for course in [LegacyCourseType::Grade, LegacyCourseType::Other] {
+                let recorded = replay
+                    .clone()
+                    .with_playback_metadata(DoubleOption::Off, gauge, None)
+                    .with_lr2_course_gauge(Some(course))
+                    .player()
+                    .recorded_lr2_course;
+                let offered = matches!(gauge, G::Normal | G::Hard | G::Hazard)
+                    || (gauge == G::Easy && course == LegacyCourseType::Other);
+                assert_eq!(recorded, offered.then_some((course, gauge)), "{course:?} {gauge:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn replay_revision_selects_lr2_course_gauge() {
+        let mut replay =
+            ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, vec![]);
+        assert!(!replay.player().legacy_lr2_course_gauge);
+        for (revision, legacy) in [(0, true), (10, true), (REPLAY_JUDGE_REVISION, false)] {
+            replay.judge_revision = revision;
+            assert_eq!(replay.player().legacy_lr2_course_gauge, legacy, "revision {revision}");
+        }
+    }
+
+    #[test]
     fn conditional_clock_follows_the_judge_revision() {
         let mut replay =
             ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, vec![]);
@@ -1163,7 +1375,9 @@ mod tests {
         let replay = ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, vec![])
             .with_judge_window_rates(Some(rates));
         let text = toml::to_string(&replay).unwrap();
+        assert!(!text.contains("configured_judge_window_rates"));
         let current = parse_replay(&text).unwrap();
+        assert_eq!(current.player().configured_judge_window_rates, None);
         assert_eq!(current.judge_revision, REPLAY_JUDGE_REVISION);
         assert_eq!(current.player().dx_pop_judge_revision, DxPopJudgeRevision::Current);
         assert_eq!(current.player().judge_window_rates.unwrap().keys, [100, 100, 0]);
@@ -1219,6 +1433,7 @@ mod tests {
                     evaluations: vec![evaluation.clone()],
                     ..Default::default()
                 }),
+                ..Default::default()
             },
         )
         .with_branch_decisions(Some(vec![decision]));
@@ -1281,6 +1496,84 @@ mod tests {
     }
 
     #[test]
+    fn replay_rejects_invalid_late_batch_starts() {
+        let press = ReplayEvent {
+            applied_after: None,
+            lane: Lane::Key1,
+            kind: InputKind::Press,
+            time: TimeUs(10),
+            device_kind: InputDeviceKind::Keyboard,
+            scratch_direction: None,
+        };
+        let late = ReplayEvent { applied_after: Some(TimeUs(20)), ..press };
+        let later = ReplayEvent { applied_after: Some(TimeUs(30)), ..press };
+        let mut replay = ReplayFile::new(
+            [1; 32],
+            1,
+            None,
+            ArrangeOption::Normal,
+            None,
+            None,
+            vec![press, press, late, late, late, later],
+        );
+        for starts in [vec![0], vec![1], vec![2], vec![5], vec![6], vec![3, 3], vec![4, 3]] {
+            replay.late_batch_starts = starts;
+            assert!(parse_replay(&toml::to_string(&replay).unwrap()).is_err());
+        }
+        replay.late_batch_starts = vec![3];
+        let grace = |input_count, time| bmz_core::replay::ReplayScorePosition {
+            time: TimeUs(time),
+            input_count,
+        };
+        for invalid in [
+            vec![grace(0, 0)],
+            vec![grace(3, 20)],
+            vec![grace(6, 0)],
+            vec![grace(3, 5), grace(3, 6)],
+            vec![grace(4, 5), grace(2, 6)],
+        ] {
+            replay.input_grace = invalid;
+            assert!(parse_replay(&toml::to_string(&replay).unwrap()).is_err());
+        }
+        replay.input_grace = vec![grace(2, 15)];
+        assert!(parse_replay(&toml::to_string(&replay).unwrap()).is_ok());
+        replay.events[3].time = TimeUs(21);
+        assert!(parse_replay(&toml::to_string(&replay).unwrap()).is_err());
+    }
+
+    #[test]
+    fn replay_checks_delivery_indices_before_sorting_post_settlement_events() {
+        let late = ReplayEvent {
+            applied_after: Some(TimeUs(20)),
+            lane: Lane::Key1,
+            kind: InputKind::Press,
+            time: TimeUs(10),
+            device_kind: InputDeviceKind::Keyboard,
+            scratch_direction: None,
+        };
+        let mut replay =
+            ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, vec![late; 3]);
+        let earlier = ReplayEvent { applied_after: Some(TimeUs(30)), ..late };
+        let later = ReplayEvent { applied_after: Some(TimeUs(40)), ..late };
+        let grace = |input_count, time| ReplayScorePosition { input_count, time: TimeUs(time) };
+        replay.post_settlement_events = vec![later, earlier, earlier];
+
+        // An unsorted suffix must not repair reversed indices in the main stream.
+        replay.late_batch_starts = vec![2, 1];
+        assert!(parse_replay(&toml::to_string(&replay).unwrap()).is_err());
+        replay.late_batch_starts = vec![1, 5];
+        replay.input_grace = vec![grace(2, 15), grace(1, 16)];
+        assert!(parse_replay(&toml::to_string(&replay).unwrap()).is_err());
+
+        // Valid indices still follow the corresponding events after sorting.
+        replay.input_grace = vec![grace(3, 35), grace(4, 25)];
+        let parsed = parse_replay(&toml::to_string(&replay).unwrap()).unwrap();
+        assert_eq!(parsed.post_settlement_events, [earlier, earlier, later]);
+        assert_eq!(parsed.late_batch_starts, [1, 4]);
+        assert_eq!(parsed.input_grace, [grace(3, 25), grace(5, 35)]);
+    }
+
+    #[test]
     fn replay_constructor_stably_orders_input_events() {
         let event = |lane, time| ReplayEvent {
             applied_after: None,
@@ -1313,6 +1606,9 @@ mod tests {
         assert_eq!(replay.events[0].lane, Lane::Key2);
         assert_eq!(replay.events[1].lane, Lane::Key3);
         let encoded = toml::to_string(&replay).unwrap();
+        assert!(!encoded.contains("late_batch_starts"));
+        assert!(!encoded.contains("input_grace"));
+        assert!(!encoded.contains("post_settlement_events"));
         assert_eq!(encoded.matches("applied_after").count(), 1);
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("play.bmzreplay");
@@ -1339,7 +1635,10 @@ mod tests {
         }
         let loaded = load_replay(&path).unwrap();
         assert_eq!(loaded.events, replay.events);
+        assert!(loaded.post_settlement_events.is_empty());
         let mut player = loaded.player();
+        assert!(player.late_batch_starts.is_empty());
+        assert!(player.input_grace.is_empty());
         player.skip_before(TimeUs(35));
         assert!(player.poll_until(TimeUs(39)).is_empty());
         assert_eq!(player.poll_until(TimeUs(40))[0].time, TimeUs(10));

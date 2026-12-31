@@ -4,6 +4,9 @@
 //! clock: each poll applies its judgements in order, then its mine hits, and
 //! a closing gauge stops play before the next poll. After the `E` line, the
 //! play part of the CustomIR submission comes from `Lr2ScoreRecorder`.
+//!
+//! A course stage has no submission: after `E` comes only `R,clear`, the
+//! stage lamp in OpenLR2's `clearType` numbers.
 use std::{
     fs::File,
     io::{BufWriter, Write},
@@ -13,12 +16,20 @@ use std::{
 use crate::lr2_score::{Lr2Judgements, Lr2ScoreRecorder};
 use anyhow::{Result, bail};
 use bmz_chart::model::PlayableChart;
-use bmz_core::{clear::GaugeType, lane::Lane};
+use bmz_core::{
+    clear::{ClearType, GaugeType},
+    lane::Lane,
+};
 use bmz_gameplay::{
-    gauge::{GaugeProperty, GaugeState, gauge_total_for_play},
+    gauge::{
+        GaugeAutoShiftMode, GaugeCarryValue, GaugeProperty, GaugeRules, GaugeState,
+        LegacyCourseType, gauge_total_for_play,
+    },
     judge::model::JudgementEvent,
+    result::PlayResult,
     rule::RuleMode,
     score::ScoreState,
+    session::PlayState,
 };
 
 /// OpenLR2 gauge index -> BMZ gauge. P-ATTACK / G-ATTACK have no BMZ gauge.
@@ -40,19 +51,51 @@ pub struct OracleOut {
     dirty: bool,
     submission: Lr2ScoreRecorder,
     columns: [[u32; 2]; 20],
+    /// Set for a course stage, to decide its lamp.
+    course_chart: Option<PlayableChart>,
 }
 
 impl OracleOut {
-    pub fn new(path: &Path, chart: &PlayableChart, openlr2_gauge: i32) -> Result<Self> {
-        let total = gauge_total_for_play(&chart.metadata, chart.total_notes, RuleMode::Lr2);
-        let gauge = GaugeState::new_with_property_and_rule_mode_and_keymode(
-            bmz_gauge(openlr2_gauge)?,
+    pub fn new(
+        path: &Path,
+        chart: &PlayableChart,
+        openlr2_gauge: i32,
+        course: Option<(LegacyCourseType, Option<[f64; 6]>)>,
+        gauge_notes: Option<u32>,
+    ) -> Result<Self> {
+        let notes = gauge_notes.unwrap_or(chart.total_notes);
+        let total = gauge_total_for_play(&chart.metadata, notes, RuleMode::Lr2);
+        let selected = bmz_gauge(openlr2_gauge)?;
+        if selected == GaugeType::Easy && matches!(course, Some((LegacyCourseType::Grade, _))) {
+            bail!("an LR2 grade course has no EASY gauge");
+        }
+        let mut gauge = GaugeState::for_play(
+            selected,
+            GaugeAutoShiftMode::Off,
             total,
-            chart.total_notes,
-            GaugeProperty::Lr2,
-            RuleMode::Lr2,
-            chart.metadata.key_modes.rule(),
+            notes,
+            GaugeRules {
+                property: GaugeProperty::Lr2,
+                rule_mode: RuleMode::Lr2,
+                key_mode: chart.metadata.key_modes.rule(),
+                legacy_beatoraja_gauge: false,
+                assist_easy_equal_damage: false,
+                legacy_course: course.map(|(course, _)| course),
+            },
         );
+        if let Some((_, Some(hp))) = course {
+            let values: Vec<_> = [GaugeType::Normal, GaugeType::Hard, GaugeType::Hazard]
+                .into_iter()
+                .chain([GaugeType::Easy])
+                .zip(hp)
+                .map(|(gauge_type, hp)| GaugeCarryValue {
+                    gauge_type,
+                    value: hp as f32,
+                    legacy_hp: Some(hp),
+                })
+                .collect();
+            gauge.set_initial_values(&values);
+        }
         let mut this = Self {
             out: BufWriter::new(File::create(path)?),
             gauge,
@@ -61,6 +104,7 @@ impl OracleOut {
             dirty: false,
             submission: Lr2ScoreRecorder::new(chart, openlr2_gauge as usize, total),
             columns: [[0; 2]; 20],
+            course_chart: course.map(|_| chart.clone()),
         };
         writeln!(this.out, "H,totalnotes,{}", chart.total_notes)?;
         writeln!(this.out, "H,gauge_total,{total:.17}")?;
@@ -165,6 +209,28 @@ impl OracleOut {
 
     pub fn finish(mut self, ms: i64, reason: &str) -> Result<()> {
         writeln!(self.out, "E,{ms},{reason}")?;
+        if let Some(chart) = &self.course_chart {
+            let state = if reason == "closed" { PlayState::Failed } else { PlayState::Finished };
+            let result = PlayResult::from_states_with_total_notes(
+                chart,
+                &self.score,
+                &self.gauge,
+                chart.total_notes,
+                state,
+                false,
+                RuleMode::Lr2,
+            );
+            let clear = match result.clear_type {
+                ClearType::FullCombo | ClearType::Perfect | ClearType::Max => 5,
+                ClearType::Hard => 4,
+                ClearType::Normal => 3,
+                ClearType::Easy => 2,
+                _ => 1,
+            };
+            writeln!(self.out, "R,clear,{clear}")?;
+            self.out.flush()?;
+            return Ok(());
+        }
         let score = self.submission.finish();
         let stats = |out: &mut BufWriter<File>, name: &str, s: &Lr2Judgements| {
             let values: Vec<_> = s.values().iter().map(u32::to_string).collect();

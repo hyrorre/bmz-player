@@ -17,7 +17,9 @@ use super::{
     openlr2_objects::{self, Loaded, NoteIds, SequentialIds, SourcePos},
 };
 use crate::conditional::{BgmKey, DroppedProgramLines, LineOwner, OpenLr2Source};
-use crate::model::{ChartSourceFormat, JudgeRankKind, JudgeRankSpec, PlayableChart, SoundEvent};
+use crate::model::{
+    BmsScoringHeaders, ChartSourceFormat, JudgeRankKind, JudgeRankSpec, PlayableChart, SoundEvent,
+};
 
 pub use super::openlr2_placement::Lr2Placement;
 
@@ -764,6 +766,18 @@ fn finish(
     }
     chart.end_time =
         chart.lane_notes.iter().flatten().map(|n| n.time).max().unwrap_or(chart.end_time);
+    // The other judges share this chart but keep the headers the ordinary
+    // reader resolved for this branch, including an absent rank or TOTAL.
+    if chart.metadata.lr2_branch_headers.take().is_some() {
+        chart.metadata.pre_lr2_headers =
+            Some(bms_rs_adapter::scoring_headers_on_lr2_branch(text, &chart.metadata.bms_headers));
+    } else {
+        chart.metadata.pre_lr2_headers.get_or_insert(BmsScoringHeaders {
+            rank: chart.metadata.judge_rank_spec,
+            legacy_rank: chart.metadata.legacy_judge_rank_spec,
+            total: chart.metadata.total,
+        });
+    }
     // LR2 recognizes #RANK here, not beatoraja's #DEFEXRANK.
     // Like #TOTAL: the first six characters are "#RANK ", the value is read by
     // atol and a later line overrides.
@@ -771,14 +785,8 @@ fn finish(
     chart.metadata.lr2_rank = rank;
     // LR2 stores #TOTAL as an int read by atol: "160.5" is 160. A missing
     // value is left for the gauge to replace with LR2's integer default.
-    chart.metadata.total = text
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim_start();
-            let head = line.get(..7)?;
-            head.eq_ignore_ascii_case("#TOTAL ").then(|| f64::from(atol(&line[7..])))
-        })
-        .next_back();
+    chart.metadata.lr2_total = text.lines().filter_map(total_header).next_back();
+    chart.metadata.total = chart.metadata.lr2_total.map(f64::from);
     chart.metadata.judge_rank = rank;
     chart.metadata.judge_rank_spec =
         rank.map(|value| JudgeRankSpec { value, kind: JudgeRankKind::BmsRank });
@@ -924,6 +932,11 @@ fn rebuild_events(
 pub(super) fn rank_header(line: &str) -> Option<i32> {
     let line = line.trim_start();
     line.get(..6)?.eq_ignore_ascii_case("#RANK ").then(|| atol(&line[6..]))
+}
+
+pub(super) fn total_header(line: &str) -> Option<i32> {
+    let line = line.trim_start();
+    line.get(..7)?.eq_ignore_ascii_case("#TOTAL ").then(|| atol(&line[7..]))
 }
 
 /// C `atol` limited to `int`: leading white space, an optional sign, then
@@ -1493,6 +1506,26 @@ mod tests {
         assert_eq!(super::atol("99999999999"), i32::MAX);
     }
 
+    /// `#TOTAL` writings compared with OpenLR2 (`fuzz.py --parity B1`): a line is read when its
+    /// first seven characters are `#TOTAL `, and the last read one wins.
+    #[test]
+    fn total_lines_are_selected_like_openlr2() {
+        let total = |extra: &str| load(&format!("#BPM 120\n{extra}\n#00111:01\n")).metadata.total;
+        assert_eq!(total("#TOTAL  200"), Some(200.0));
+        assert_eq!(total(" #TOTAL 200"), Some(200.0));
+        assert_eq!(total("#TOTAL\t200"), None);
+        assert_eq!(total("#TOTAL\u{3000}200"), None);
+        assert_eq!(total("#TOTAL +200"), Some(200.0));
+        assert_eq!(total("#TOTAL 1e3"), Some(1.0));
+        assert_eq!(total("#TOTAL 200abc"), Some(200.0));
+        assert_eq!(total("#TOTAL 100\n#TOTAL 300"), Some(300.0));
+        assert_eq!(total("#TOTAL 300\n#TOTAL abc"), Some(0.0));
+        // The seed of `load_bytes` takes one of the two branches; only that line is read.
+        let branches =
+            "#RANDOM 2\n#IF 1\n#TOTAL 100\n#ENDIF\n#IF 2\n#TOTAL 300\n#ENDIF\n#ENDRANDOM";
+        assert!(matches!(total(branches), Some(value) if value == 100.0 || value == 300.0));
+    }
+
     /// S4: `#RANK` is read like `#TOTAL`: the first six characters, atol, the last line wins.
     #[test]
     fn rank_is_read_like_lr2_atol() {
@@ -1548,6 +1581,35 @@ mod tests {
             assert_eq!(played.metadata.judge_rank, expected);
             assert_eq!(played.metadata.legacy_judge_rank_spec, played.metadata.judge_rank_spec);
         }
+    }
+
+    #[test]
+    fn scan_keeps_the_lr2_rank_when_the_played_branch_has_different_headers() {
+        let path = Path::new("legacy.bms");
+        let bytes = with_utf8_bom(
+            "#RANDOM 2\n#IF 1\n#RANK 0\n#TOTAL 42.5\n#00111:01\n#ENDIF\n\
+             #IF 2\n#RANK 3\n#DEFEXRANK 50\n#TOTAL 86.5\n#00112:01\n#ENDIF\n\
+             #ENDRANDOM\n#BPM 120\n#00219:01\n",
+        );
+        let source = BmsRandomSource::Choices { random: vec![1], switches: vec![] };
+        let mut chart =
+            import_chart_bytes_with_assets(path, &bytes, source.clone(), AssetLookup::Declared)
+                .unwrap()
+                .chart;
+        // The ordinary play takes branch 1. The scan loses #RANDOM, leaving
+        // both #IF bodies visible to the recorded-choice resolver.
+        let scan = (chart.metadata.lr2_rank, chart.metadata.lr2_total);
+        assert_eq!(scan, (Some(3), Some(86)));
+        let comparison = chart.metadata.lr2_comparison_headers();
+        assert_eq!((comparison.rank, comparison.total), (Some(0), Some(42)));
+        apply_from_bytes(&mut chart, path, &bytes, &source, None).unwrap();
+        assert_eq!((chart.metadata.judge_rank, chart.metadata.lr2_total), scan);
+        let ordinary = chart.metadata.pre_lr2_headers.unwrap();
+        assert_eq!(ordinary.total, Some(86.5));
+        assert_eq!(
+            ordinary.rank,
+            Some(JudgeRankSpec { value: 50, kind: JudgeRankKind::DefExRank })
+        );
     }
 
     /// S7-2: the key mode scan and the re-read both lose the BOM line.

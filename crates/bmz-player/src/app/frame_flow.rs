@@ -241,6 +241,7 @@ impl WinitApp {
         let profile_change_available = self.profile_change_allowed();
         if let Some(egui) = self.ui.egui.as_mut() {
             egui.set_profile_change_available(profile_change_available);
+            egui.set_profile_switch_locked(self.arena.session.is_some());
         }
         let Some(window) = self.window.clone() else {
             return;
@@ -286,6 +287,7 @@ impl WinitApp {
 
         // コース graph は egui を Option から取り出した後、clone せず参照で渡す。
         let download_scope = self.bulk_download_scope();
+        let arena = self.arena_ui_view();
         let course_result = self.result.finished_course.as_ref().filter(|_| is_result);
         let play_result = self.result.finished_play.as_ref().filter(|_| is_result);
         let course_preview = self.egui_course_preview(scene_kind);
@@ -421,6 +423,7 @@ impl WinitApp {
                 },
                 practice,
                 update_dialog,
+                arena,
                 chart_tools: EguiChartTools {
                     target: chart_tool_target,
                     profile: &export_profile,
@@ -428,8 +431,8 @@ impl WinitApp {
                 },
             },
         );
-        if egui.finish_ir_auth(&mut self.boot.profile_config, &self.boot.profile_paths, || {
-            self.jobs.config_saver.flush();
+        if self.finish_egui_profile_edits(&profile_before.settings, |profile, paths, flush| {
+            egui.finish_ir_auth(profile, paths, flush)
         }) {
             // The auth commit already saved this frame's profile edits.
             output.settings.save_profile = false;
@@ -952,6 +955,18 @@ impl WinitApp {
         }
     }
 
+    /// Runs as soon as the BMZ menu has taken this frame's input. An IR login or logout that
+    /// finishes now writes the profile to disk by itself, so the arena's FREQ limit comes first.
+    pub(super) fn finish_egui_profile_edits(
+        &mut self,
+        before: &ProfileSettingsSnapshot,
+        finish_ir_auth: impl FnOnce(&mut ProfileConfig, &crate::paths::ProfilePaths, &dyn Fn()) -> bool,
+    ) -> bool {
+        self.arena_limit_freq(before.freq_semitones());
+        let saver = &self.jobs.config_saver;
+        finish_ir_auth(&mut self.boot.profile_config, &self.boot.profile_paths, &|| saver.flush())
+    }
+
     fn apply_egui_output(
         &mut self,
         window: &Window,
@@ -966,6 +981,7 @@ impl WinitApp {
             self.cancel_select_option_session();
             self.reload_skins(SkinReloadRequest { select: true, ..Default::default() });
         }
+        self.arena_limit_freq(profile_before.settings.freq_semitones());
         self.apply_profile_settings_changes(&profile_before.settings, None);
         self.apply_egui_input_config(window, &profile_before.app_input);
         self.renderer.set_egui_frame(frame);
@@ -979,6 +995,9 @@ impl WinitApp {
             }
             PracticeCursorAction::Start => self.start_practice_round(),
             PracticeCursorAction::None => self.refresh_practice_preview_snapshot(),
+        }
+        for action in scene.arena {
+            self.apply_arena_ui_action(action);
         }
         if let Some(action) = scene.course_editor {
             self.apply_course_editor_action(action);

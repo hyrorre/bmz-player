@@ -577,12 +577,15 @@ impl JudgeEngine {
                 match active.mode {
                     LongNoteMode::Hln => unreachable!("HLN is scored per pair"),
                     LongNoteMode::Ln => {
-                        let elapsed = if is_legacy {
-                            legacy_offset(judge_time, active.end.end_time)
+                        // After a BPM reflection the clock can be negative
+                        // while a distant tail is near the upper time limit.
+                        // Compare positions in the rule's own time unit.
+                        let passed_end = if is_legacy {
+                            judge_time.0 / 1_000 > active.end.end_time.0 / 1_000
                         } else {
-                            judge_time.0 - active.end.end_time.0
+                            judge_time > active.end.end_time
                         };
-                        if elapsed > 0 && (held || !is_legacy) {
+                        if passed_end && (held || !is_legacy) {
                             lane_state.active_long = None;
                             self.core.judged_notes.insert(active.start_note_id, active.start_judge);
                             outcome.events.push(ln_final_event(

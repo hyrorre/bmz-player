@@ -229,6 +229,7 @@ impl Session {
                     scene: status.scene,
                     can_start: status.can_start,
                     reason: status.reason,
+                    extras: status.extras,
                 },
             );
         }
@@ -282,7 +283,8 @@ impl Session {
         if self.status_given
             && (view.scene != status.scene
                 || view.can_start != status.can_start
-                || view.busy != status.reason)
+                || view.busy != status.reason
+                || view.extras != status.extras)
         {
             self.relay(
                 host,
@@ -290,6 +292,7 @@ impl Session {
                     scene: status.scene,
                     can_start: status.can_start,
                     reason: status.reason,
+                    extras: status.extras,
                 },
             );
             return;
@@ -384,7 +387,10 @@ impl Session {
         let Some(view) = self.mirror.room.seats.iter().find(|v| v.seat == self.my_seat) else {
             return;
         };
-        if view.scene != sent.scene || view.can_start != sent.can_start || view.busy != sent.reason
+        if view.scene != sent.scene
+            || view.can_start != sent.can_start
+            || view.busy != sent.reason
+            || view.extras != sent.extras
         {
             self.relay(
                 Recipient::Seat(self.host_seat),
@@ -392,6 +398,7 @@ impl Session {
                     scene: sent.scene,
                     can_start: sent.can_start,
                     reason: sent.reason,
+                    extras: sent.extras,
                 },
             );
         }

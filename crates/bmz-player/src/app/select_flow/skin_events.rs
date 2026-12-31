@@ -35,10 +35,7 @@ impl WinitApp {
             );
         } else {
             let path = same_folder_path(folder);
-            self.change_select_list(SelectListAction::EnterChart {
-                path,
-                target: SelectChartTarget::Difficulty(difficulty),
-            });
+            self.change_select_list(SelectListAction::EnterDifficulty { path, difficulty });
         }
     }
 
@@ -46,6 +43,8 @@ impl WinitApp {
         // Lua custom events can request play without a fresh key or pointer event.
         if self.select_navigation_pending()
             || self.ui.egui.as_ref().is_some_and(EguiLayer::import_deletion_blocks_input)
+            // The volumes of the mixer stay adjustable while something is decided in a room.
+            || (self.arena_select_locked() && !(20..=29).contains(&event_id))
         {
             return;
         }
@@ -122,10 +121,17 @@ impl WinitApp {
             13 => self.open_key_config_from_select(),
             // beatoraja EventFactory: play / autoplay / practice.
             15 => {
-                if !self.owned_key_filter_active() || !self.select.session_mode.is_battle() {
+                // In an arena room `enter_or_play_selected` says why nothing starts: the
+                // session mode is left as it is.
+                if !self.arena_blocks_ordinary_play()
+                    && (!self.owned_key_filter_active() || !self.select.session_mode.is_battle())
+                {
                     self.set_session_mode(SessionMode::Normal);
                 }
                 self.enter_or_play_selected();
+            }
+            16 | 315 if self.arena_blocks_ordinary_play() => {
+                self.arena_refuses_ordinary_play();
             }
             16 => {
                 self.set_session_mode(SessionMode::Autoplay);
@@ -680,7 +686,7 @@ impl WinitApp {
     }
 
     pub(super) fn toggle_select_constant(&mut self) {
-        if !self.begin_selected_play_mode_edit() {
+        if self.arena_options_fixed() || !self.begin_selected_play_mode_edit() {
             return;
         }
         self.boot.profile_config.lane.constant_enabled =
