@@ -115,6 +115,23 @@ async fn watch_connection(
     }
 }
 
+fn hello(token: String, playback: bool, control: bool) -> anyhow::Result<Value> {
+    let mut hello =
+        json!({"event":"hello","version":1,"token":token,"commands":["selected","lookup"]});
+    if playback {
+        hello["events"] = json!(["ready", "started", "progress", "finished", "aborted"]);
+    }
+    if control {
+        let Some(events) = hello["events"].as_array_mut() else {
+            anyhow::bail!("start control requires playback notifications");
+        };
+        events.push(json!("cancelled"));
+        hello["commands"] =
+            json!(["selected", "lookup", "can_start", "select", "play", "release", "cancel"]);
+    }
+    Ok(hello)
+}
+
 async fn serve<F: Future<Output = Result<ChartInfo, QueryError>> + Send>(
     mut reader: Input<'_>,
     mut write: WriteHalf<'_>,
@@ -123,26 +140,16 @@ async fn serve<F: Future<Output = Result<ChartInfo, QueryError>> + Send>(
     mut events: Option<playback::Receiver>,
     control: Option<EventLoopProxy<AppUserEvent>>,
 ) -> anyhow::Result<()> {
-    let mut hello =
-        json!({"event":"hello","version":1,"token":token,"commands":["selected","lookup"]});
-    if events.is_some() {
-        hello["events"] = json!(["ready", "started", "progress", "finished", "aborted"]);
-    }
-    if control.is_some() {
-        hello["commands"] =
-            json!(["selected", "lookup", "can_start", "select", "play", "release", "cancel"]);
-        hello["events"].as_array_mut().unwrap().push(json!("cancelled"));
-    }
+    let hello = hello(token, events.is_some(), control.is_some())?;
     // A request may still own a partial input line while we send progress.
     let mut line = Vec::with_capacity(256);
     write_line(&mut write, &mut line, hello).await?;
     let mut buf = Vec::new();
-    let mut next_request = Instant::now();
+    let mut pacing = RequestPacing::default();
     loop {
         // Keep the whole request alive across notifications, including a partial
         // line, the pacing delay and the timeout of a running query.
-        let request =
-            next_reply(&mut reader, &mut buf, &mut next_request, &mut query, control.as_ref());
+        let request = next_reply(&mut reader, &mut buf, &mut pacing, &mut query, control.as_ref());
         tokio::pin!(request);
         let reply = if let Some(events) = &mut events {
             loop {
@@ -176,10 +183,37 @@ async fn write_line(
     Ok(())
 }
 
+#[derive(Default)]
+struct RequestPacing {
+    regular: Option<Instant>,
+    release: Option<Instant>,
+    cancel: Option<Instant>,
+}
+
+impl RequestPacing {
+    async fn command(&mut self, line: &[u8], control: bool) -> Option<Command> {
+        let command = serde_json::from_slice(line).ok();
+        // Keep FIFO order, but a poll must not postpone release, nor release
+        // postpone cancellation. Repeated commands still share a limit across IDs.
+        let next = match (control, &command) {
+            (true, Some(Command::Release { delay_ms: ..=MAX_DELAY_MS, .. })) => &mut self.release,
+            (true, Some(Command::Cancel { .. })) => &mut self.cancel,
+            _ => &mut self.regular,
+        };
+        if let Some(at) = *next
+            && at > Instant::now()
+        {
+            sleep_until(at).await;
+        }
+        *next = Some(Instant::now() + MIN_INTERVAL);
+        command
+    }
+}
+
 async fn next_reply<F: Future<Output = Result<ChartInfo, QueryError>>>(
     reader: &mut Input<'_>,
     buf: &mut Vec<u8>,
-    next_request: &mut Instant,
+    pacing: &mut RequestPacing,
     query: &mut impl FnMut(Query) -> F,
     control: Option<&EventLoopProxy<AppUserEvent>>,
 ) -> anyhow::Result<Option<Value>> {
@@ -196,21 +230,15 @@ async fn next_reply<F: Future<Output = Result<ChartInfo, QueryError>>>(
             *buf = line;
         }
     }
-    // A polling client must not wake the window once per buffered line
-    // in a burst, even when the current scene immediately returns busy.
-    if *next_request > Instant::now() {
-        sleep_until(*next_request).await;
-    }
-    *next_request = Instant::now() + MIN_INTERVAL;
-    let (id, target) = match serde_json::from_slice(buf) {
-        Ok(Command::Selected { id }) => (id, Query::Selected),
-        Ok(Command::Lookup { id, sha256 }) => {
+    let (id, target) = match pacing.command(buf, control.is_some()).await {
+        Some(Command::Selected { id }) => (id, Query::Selected),
+        Some(Command::Lookup { id, sha256 }) => {
             let Ok(hash) = hex_to_hash(&sha256) else {
                 return Ok(Some(json!({"event":"error","id":id,"code":"invalid"})));
             };
             (id, Query::Lookup(hash))
         }
-        Ok(command) if let Some(proxy) = control => {
+        Some(command) if let Some(proxy) = control => {
             let (id, action) = match control_action(command) {
                 Ok(request) => request,
                 Err(id) => return Ok(Some(json!({"event":"error","id":id,"code":"invalid"}))),

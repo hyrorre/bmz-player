@@ -1,5 +1,6 @@
 use super::*;
 use bmz_arena_proto::PlayId;
+use futures_util::FutureExt;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 
@@ -115,6 +116,79 @@ async fn invalid_commands_and_partial_lines_never_reach_the_player() {
     peer.get_mut().write_all(br#"{"cmd":"selected","id":1}"#).await.unwrap();
     peer.get_mut().shutdown().await.unwrap();
     timeout(IO_TIMEOUT, worker).await.unwrap().unwrap().unwrap();
+}
+
+#[test]
+fn control_greeting_requires_playback_and_advertises_cancellation_once() {
+    assert!(hello("nonce".into(), false, true).is_err());
+    let greeting = hello("nonce".into(), true, true).unwrap();
+    assert_eq!(
+        greeting["commands"],
+        json!(["selected", "lookup", "can_start", "select", "play", "release", "cancel"])
+    );
+    assert_eq!(
+        greeting["events"],
+        json!(["ready", "started", "progress", "finished", "aborted", "cancelled"])
+    );
+}
+
+#[tokio::test]
+async fn release_and_cancel_do_not_wait_for_play_or_lookup_or_reset_query_pacing() {
+    for cmd in ["play", "lookup"] {
+        let mut pacing = RequestPacing::default();
+        let first = json!({"cmd":cmd,"id":7,"sha256":"ab".repeat(32)}).to_string();
+        assert!(pacing.command(first.as_bytes(), true).await.is_some());
+        assert!(pacing.regular.is_some());
+        // A distant deadline makes a single poll deterministic even on a slow runner.
+        let pending = Instant::now() + QUERY_TIMEOUT;
+        pacing.regular = Some(pending);
+        let release = br#"{"cmd":"release","id":7,"delay_ms":500}"#;
+        let cancel = br#"{"cmd":"cancel","id":7}"#;
+        assert!(matches!(
+            pacing.command(release, true).now_or_never(),
+            Some(Some(Command::Release { id: 7, delay_ms: 500 }))
+        ));
+        assert!(pacing.release.is_some());
+        pacing.release = Some(pending);
+        assert!(matches!(
+            pacing.command(cancel, true).now_or_never(),
+            Some(Some(Command::Cancel { id: 7 }))
+        ));
+        assert!(pacing.cancel.is_some());
+        assert_eq!(pacing.regular, Some(pending));
+        assert!(pacing.command(first.as_bytes(), true).now_or_never().is_none());
+    }
+}
+
+#[tokio::test]
+async fn changing_attempt_ids_cannot_bypass_release_or_cancel_pacing() {
+    let pending = Instant::now() + QUERY_TIMEOUT;
+    let mut pacing =
+        RequestPacing { release: Some(pending), cancel: Some(pending), ..Default::default() };
+    for id in [1, 2] {
+        let release = json!({"cmd":"release","id":id,"delay_ms":MAX_DELAY_MS}).to_string();
+        let cancel = json!({"cmd":"cancel","id":id}).to_string();
+        for command in [release, cancel] {
+            assert!(pacing.command(command.as_bytes(), true).now_or_never().is_none());
+        }
+    }
+    assert!(pacing.regular.is_none());
+}
+
+#[tokio::test]
+async fn disabled_or_invalid_control_commands_still_wait_with_ordinary_requests() {
+    let mut pacing =
+        RequestPacing { regular: Some(Instant::now() + QUERY_TIMEOUT), ..Default::default() };
+    for (line, control) in [
+        (r#"{"cmd":"release","id":7,"delay_ms":0}"#, false),
+        (r#"{"cmd":"cancel","id":7}"#, false),
+        (r#"{"cmd":"release","id":7,"delay_ms":10001}"#, true),
+        (r#"{"cmd":"cancel","id":7,"extra":1}"#, true),
+        (r#"{"cmd":"can_start","id":1}"#, true),
+        (r#"{"cmd":"selected","id":1}"#, true),
+    ] {
+        assert!(pacing.command(line.as_bytes(), control).now_or_never().is_none());
+    }
 }
 
 #[test]
