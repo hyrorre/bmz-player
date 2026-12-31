@@ -190,7 +190,7 @@ pub fn apply_placeholder_session_visuals(
     snapshot.practice_mode = options.session_mode.is_practice();
     snapshot.autoplay = !replay_playback
         && !snapshot.practice_mode
-        && (options.session_mode.primary_autoplay() || profile.play.auto_play || options.autoplay);
+        && (options.session_mode.primary_autoplay() || options.autoplay);
     snapshot.replay_playback = replay_playback;
     snapshot.assist_flags = options.assist.flags();
     snapshot.assist_extra_note_depth = options.assist.extra_note_depth;
@@ -337,7 +337,6 @@ pub(crate) fn build_game_session_reusing_chart_index(
     let compare = options.compare_rules
         && options.session_mode == SessionMode::Normal
         && !options.autoplay
-        && (!profile.play.auto_play || options.replay_player.is_some())
         && options.battle_opponent.is_none()
         && !options.viewer_replay_seek;
     let additional = profile.additional_rules_for(chart.profile_key_mode());
@@ -466,7 +465,7 @@ fn build_rule_session(
     let is_full_replay = is_replay && replay_lane_mask.is_none();
     let autoplay_enabled = !is_replay
         && !session_mode.is_practice()
-        && (session_mode.primary_autoplay() || profile.play.auto_play || options.autoplay);
+        && (session_mode.primary_autoplay() || options.autoplay);
     // AUTO SCRATCH はリプレイ再生ではキーログと食い違うため掛けない。
     let auto_scratch = !matches!(
         options.beatoraja_replay_layout,

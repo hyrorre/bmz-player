@@ -261,6 +261,30 @@ pub(in crate::app) fn session_mode_from_profile(play: &PlayDefaultsConfig) -> Se
     })
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(in crate::app) struct AutoplayStartFacts {
+    pub(in crate::app) started: SessionMode,
+    pub(in crate::app) setting: SessionMode,
+    /// AUTO / PRACTICE button (or a course retry) that chose the mode of this start only.
+    pub(in crate::app) once: bool,
+    pub(in crate::app) replay: bool,
+    pub(in crate::app) folder_autoplay: bool,
+    pub(in crate::app) from_cli: bool,
+    pub(in crate::app) viewer: bool,
+}
+
+/// Whether the SESSION MODE setting started this play as AUTOPLAY, so that the setting goes back
+/// to NORMAL with the return to the select screen.
+pub(in crate::app) const fn starts_setting_autoplay(facts: AutoplayStartFacts) -> bool {
+    facts.started.primary_autoplay()
+        && facts.setting.primary_autoplay()
+        && !facts.once
+        && !facts.replay
+        && !facts.folder_autoplay
+        && !facts.from_cli
+        && !facts.viewer
+}
+
 pub(in crate::app) fn normalize_session_mode_for_course(options: &mut PlayStartOptions) {
     options.session_mode = match options.session_mode {
         SessionMode::Autoplay | SessionMode::AutoplayBattle => SessionMode::Autoplay,

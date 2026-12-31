@@ -118,12 +118,12 @@ fn profile_auto_scratch_does_not_judge_or_combo_the_scratch() {
 #[test]
 fn build_game_session_uses_profile_play_settings() {
     let mut profile = ProfileConfig::new_default("default", "Default", 1);
-    profile.play.auto_play = true;
     profile.play.note_retention = true;
     profile.judge.input_offset_us = 123;
     let chart = Arc::new(chart());
 
-    let session = build_game_session(chart, &profile, PlaySessionOptions::default());
+    let options = PlaySessionOptions { autoplay: true, ..PlaySessionOptions::default() };
+    let session = build_game_session(chart, &profile, options);
 
     assert_eq!(session.state, PlayState::Ready);
     assert_eq!(session.gauge.selected, GaugeType::Normal);
@@ -789,7 +789,8 @@ fn placeholder_session_visuals_match_session_bga_modes() {
         (BgaModeConfig::Auto, false, false, false, false),
         (BgaModeConfig::Auto, false, true, false, true),
         (BgaModeConfig::Auto, false, false, true, true),
-        (BgaModeConfig::Auto, true, false, false, true),
+        // The stored auto_play setting does not make a start AUTOPLAY.
+        (BgaModeConfig::Auto, true, false, false, false),
         (BgaModeConfig::Off, true, true, false, false),
     ] {
         let mut profile = ProfileConfig::new_default("default", "Default", 1);
@@ -888,12 +889,35 @@ fn placeholder_session_visuals_expose_score_save_and_play_modes() {
 }
 
 #[test]
-fn practice_session_disables_legacy_profile_autoplay() {
+fn the_stored_autoplay_setting_does_not_change_a_normal_start() {
     let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.session_mode = Some(SessionMode::Autoplay);
     profile.play.auto_play = true;
+    let options = PlaySessionOptions::default();
+    let mut snapshot = bmz_render::snapshot::RenderSnapshot::default();
+
+    apply_placeholder_session_visuals(
+        &mut snapshot,
+        &profile,
+        PlayKeyModes::from_import(KeyMode::K7),
+        &options,
+    );
+    let session = build_game_session(Arc::new(chart()), &profile, options);
+
+    assert!(!snapshot.autoplay);
+    assert!(snapshot.score_save_enabled);
+    assert!(session.autoplay.is_none());
+}
+
+#[test]
+fn practice_session_disables_autoplay() {
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
     profile.lane.constant_enabled = true;
-    let options =
-        PlaySessionOptions { session_mode: SessionMode::Practice, ..PlaySessionOptions::default() };
+    let options = PlaySessionOptions {
+        session_mode: SessionMode::Practice,
+        autoplay: true,
+        ..PlaySessionOptions::default()
+    };
     let mut snapshot = bmz_render::snapshot::RenderSnapshot::default();
 
     apply_placeholder_session_visuals(

@@ -102,7 +102,7 @@ fn same_arrange_retry_rejects_a_replaced_chart_before_publishing_it() {
         cache.prepared_chart = prepared;
         let mut start = PlayStartOptions::default();
         start.assist.expand_judge = expand_judge;
-        apply_result_retry_same_arrange(&mut start, &finished, SessionMode::Normal);
+        apply_result_retry_same_arrange(&mut start, &finished);
         let options = play_session_options_from_start(&boot.app_config, start.clone());
         let source = cache.retry_preload_source(
             ResultRetryMode::SameArrange,

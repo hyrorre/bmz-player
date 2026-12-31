@@ -139,7 +139,9 @@ impl WinitApp {
                 ResultRetryMode::DifferentArrange => Vec::new(),
             };
             tracing::info!(course_id, entries = arrange_overrides.len(), ?mode, "retrying course");
-            self.try_start_course_with_arrange(course_id, arrange_overrides, false)
+            self.with_session_mode_once(self.result.last_play_session_mode, |app| {
+                app.try_start_course_with_arrange(course_id, arrange_overrides, false)
+            })
         };
         if let Err(error) = retry {
             tracing::warn!(%error, course_id, "failed to retry course; restoring result");
@@ -153,21 +155,26 @@ impl WinitApp {
         }
     }
 
-    pub(super) fn result_retry_same_arrange_options(&self) -> PlayStartOptions {
+    /// Options of a retry: the current settings, in the session mode that was played. The
+    /// SESSION MODE setting may differ (AUTO / PRACTICE buttons).
+    fn retry_start_options(&self) -> PlayStartOptions {
         let mut options = self.play_start_options();
+        options.session_mode = self.result.last_play_session_mode;
+        options.autoplay = options.session_mode.primary_autoplay();
+        options
+    }
+
+    pub(super) fn result_retry_same_arrange_options(&self) -> PlayStartOptions {
+        let mut options = self.retry_start_options();
         options.battle_target = self.play.last_battle_target.clone();
         if let Some(finished) = &self.result.finished_play {
-            apply_result_retry_same_arrange(
-                &mut options,
-                finished,
-                self.result.last_play_session_mode,
-            );
+            apply_result_retry_same_arrange(&mut options, finished);
         }
         options
     }
 
     pub(super) fn result_retry_different_arrange_options(&self) -> PlayStartOptions {
-        let mut options = self.play_start_options();
+        let mut options = self.retry_start_options();
         options.battle_target = self.play.last_battle_target.clone();
         if let Some(applied) =
             self.result.finished_play.as_ref().map(|finished| &finished.applied_arrange)
@@ -178,7 +185,7 @@ impl WinitApp {
     }
 
     pub(super) fn active_play_retry_options(&self, mode: ResultRetryMode) -> PlayStartOptions {
-        let mut options = self.play_start_options();
+        let mut options = self.retry_start_options();
         options.battle_target = self.play.last_battle_target.clone();
         let saved = self
             .play
@@ -197,13 +204,6 @@ impl WinitApp {
             saved.map(|(arrange, _)| arrange),
         ) {
             apply_retry_arrange(&mut options, applied, mode);
-            if mode == ResultRetryMode::SameArrange {
-                keep_session_of_openlr2_placement(
-                    &mut options,
-                    applied,
-                    self.result.last_play_session_mode,
-                );
-            }
         }
         options
     }

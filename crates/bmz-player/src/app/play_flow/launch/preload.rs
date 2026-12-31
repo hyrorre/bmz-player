@@ -349,6 +349,7 @@ impl WinitApp {
         launch: DecideLaunch,
         verified_chart_bytes: Option<Arc<Vec<u8>>>,
     ) {
+        self.note_autoplay_start(&options);
         // Pre-import placeholder only: resolve the same AUTO fallback / FORCE
         // priority as preload and account for Battle here. The running session
         // replaces this with a count derived from the imported source chart.
@@ -536,13 +537,8 @@ impl WinitApp {
         let best = self.play_entry_best(score_key);
         attempt.best_score_options = best.as_ref().and_then(|best| best.play_options);
         let best_ex_score = best.as_ref().map(|best| best.ex_score);
-        let mut runtime = lua_runtime_state_for_play(
-            options,
-            profile.play.auto_play,
-            best_ex_score,
-            &profile.display_name,
-            attempt,
-        );
+        let mut runtime =
+            lua_runtime_state_for_play(options, best_ex_score, &profile.display_name, attempt);
         let selection = play_skin_selection_for_session(&profile.skin, input, options.session_mode);
         if crate::skin_loader::is_lr2_skin_path(Path::new(selection.path)) {
             let clear = best.as_ref().and_then(|best| ClearType::from_label(&best.clear_type));
@@ -3251,56 +3247,6 @@ mod openlr2_battle_placement_tests {
                 assert!(!again.score_save_disabled, "{conversion:?} {rule:?}");
             }
         }
-    }
-
-    /// The selected session mode does not apply to a replay. Where OpenLR2's placement cannot be
-    /// reproduced in it, the same-arrange retry of the replay stays in the replay's session.
-    #[test]
-    fn a_same_arrange_retry_of_a_replay_is_not_blocked_by_the_selected_session() {
-        let (dir, library, chart_id, listed) = imported(TEXT);
-        let selection = |session_mode: SessionMode| PlayStartOptions {
-            session_mode,
-            autoplay: session_mode.primary_autoplay(),
-            ..selected(
-                ArrangeOption::Normal,
-                KeyModeConversionConfig::Off,
-                SevenToNineRuleMode::Keys7,
-            )
-        };
-        let played = started(&library, chart_id, listed, selection(SessionMode::Normal)).unwrap();
-        let mut start = PlayStartOptions::default();
-        let replay = saved_replay(dir.path(), &played);
-        crate::screens::play_start::apply_replay(&mut start, &replay).unwrap();
-        let shown = started(&library, chart_id, listed, start).unwrap();
-        for (mode, expected) in [
-            (SessionMode::Normal, SessionMode::Normal),
-            (SessionMode::Autoplay, SessionMode::Autoplay),
-            (SessionMode::Practice, SessionMode::Normal),
-            (SessionMode::GBattle, SessionMode::Normal),
-            (SessionMode::AutoplayBattle, SessionMode::Normal),
-        ] {
-            for route in SAME_ARRANGE_ROUTES {
-                let mut retry = selection(mode);
-                route(&mut retry, &shown.applied_arrange);
-                keep_session_of_openlr2_placement(
-                    &mut retry,
-                    &shown.applied_arrange,
-                    SessionMode::Normal,
-                );
-                assert_eq!(retry.session_mode, expected);
-                assert_eq!(retry.autoplay, expected.primary_autoplay());
-                let again = started(&library, chart_id, listed, retry).unwrap();
-                assert_eq!(lanes(&again.chart), lanes(&played.chart), "{mode:?}");
-            }
-        }
-        // A play BMZ arranged keeps the selected session.
-        let mut retry = selection(SessionMode::GBattle);
-        keep_session_of_openlr2_placement(
-            &mut retry,
-            &crate::screens::play_session::AppliedArrange::default(),
-            SessionMode::Normal,
-        );
-        assert_eq!(retry.session_mode, SessionMode::GBattle);
     }
 
     /// The retry of an ordinary play is prepared and keyed as the play was, though the conversion

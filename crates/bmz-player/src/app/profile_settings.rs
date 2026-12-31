@@ -88,6 +88,13 @@ impl WinitApp {
                 self.jobs.pending_locale_refresh = true;
             }
         }
+        // A SESSION MODE that the user changes after an AUTOPLAY start stays on the select
+        // screen. Only profile edits come here; the app's own mode changes do not.
+        if before.play.session_mode != self.boot.profile_config.play.session_mode
+            || before.play.auto_play != self.boot.profile_config.play.auto_play
+        {
+            self.select.reset_autoplay_on_return = false;
+        }
         // Select entry editing commits the profile's full play option set; egui only
         // merges changed fields so unrelated temporary panel choices survive.
         let next = before.select_play_options(

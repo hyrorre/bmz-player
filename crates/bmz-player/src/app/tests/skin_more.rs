@@ -190,7 +190,6 @@ fn play_lua_skin_load_reads_the_adopted_target_name_and_setting() {
             };
             let mut runtime_state = lua_runtime_state_for_play(
                 &options,
-                false,
                 None,
                 "Player",
                 bmz_render::snapshot::SkinAttemptState::resolved(
@@ -259,7 +258,6 @@ fn lr2_play_best_clear_load_options_select_one_lamp_class() {
 fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
     let normal = lua_runtime_state_for_play(
         &PlayStartOptions::default(),
-        false,
         None,
         "Player",
         bmz_render::snapshot::SkinAttemptState::resolved(
@@ -307,7 +305,7 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         ..Default::default()
     };
     let extended =
-        lua_runtime_state_for_play(&PlayStartOptions::default(), false, None, "Player", attempt);
+        lua_runtime_state_for_play(&PlayStartOptions::default(), None, "Player", attempt);
     assert_eq!(
         extended.number_values.get(&bmz_render::skin::SKIN_REF_BMZ_SOURCE_KEY_MODE),
         Some(&7)
@@ -331,7 +329,6 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
     assert_eq!(extended.event_index_values.get(&360), Some(&0));
     let nine = lua_runtime_state_for_play(
         &PlayStartOptions::default(),
-        false,
         None,
         "Player",
         bmz_render::snapshot::SkinAttemptState {
@@ -367,7 +364,6 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
 
     let played_zero = lua_runtime_state_for_play(
         &PlayStartOptions::default(),
-        false,
         Some(0),
         "Player",
         bmz_render::snapshot::SkinAttemptState::resolved(
@@ -382,7 +378,6 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
 
     let played = lua_runtime_state_for_play(
         &PlayStartOptions::default(),
-        false,
         Some(1234),
         "Player",
         bmz_render::snapshot::SkinAttemptState::resolved(
@@ -398,7 +393,6 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
 
     let autoplay = lua_runtime_state_for_play(
         &PlayStartOptions { autoplay: true, ..PlayStartOptions::default() },
-        false,
         None,
         "Player",
         bmz_render::snapshot::SkinAttemptState::resolved(
@@ -414,7 +408,6 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
             replay_player: Some(bmz_gameplay::replay::ReplayPlayer::default()),
             ..PlayStartOptions::default()
         },
-        false,
         None,
         "Player",
         bmz_render::snapshot::SkinAttemptState::resolved(
@@ -426,7 +419,6 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
 
     let practice = lua_runtime_state_for_play(
         &PlayStartOptions { session_mode: SessionMode::Practice, ..PlayStartOptions::default() },
-        true,
         Some(1234),
         "Player",
         bmz_render::snapshot::SkinAttemptState::resolved(
