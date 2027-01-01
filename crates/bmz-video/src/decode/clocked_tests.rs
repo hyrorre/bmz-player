@@ -62,6 +62,33 @@ fn clocked_decoder_holds_final_picture_until_the_next_full_loop() {
 }
 
 #[test]
+fn clocked_restart_while_waiting_for_frame_two_republishes_frame_one() {
+    let fixture = ThreeFrameMovie::new();
+    let mut decoder = VideoBgaDecoder::open_following_playback_time(&fixture.0).unwrap();
+    wait_for_frame(&mut decoder, 0, 0);
+    let first = decoder.poll_frame(0).unwrap().pixels.clone();
+    // The playback target stays at zero. A restart cannot rely on the worker
+    // having observed a larger timestamp before waiting for its next frame.
+    decoder.restart();
+    wait_for_frame(&mut decoder, 0, 0);
+    assert_eq!(decoder.poll_frame(0).unwrap().pixels, first);
+    wait_for_frame(&mut decoder, 100_000, 100_000);
+}
+
+#[test]
+fn clocked_poll_rewinds_before_presenting_the_previous_scene() {
+    let fixture = ThreeFrameMovie::new();
+    let mut decoder = VideoBgaDecoder::open_following_playback_time(&fixture.0).unwrap();
+    wait_for_frame(&mut decoder, 0, 0);
+    let first = decoder.poll_frame(0).unwrap().pixels.clone();
+    wait_for_frame(&mut decoder, 200_000, 200_000);
+    // A new scene resets the clock without an explicit restart(). The
+    // last frame of the old scene is never valid at the new origin.
+    wait_for_frame(&mut decoder, 0, 0);
+    assert_eq!(decoder.poll_frame(0).unwrap().pixels, first);
+}
+
+#[test]
 fn kaleid_mask_keeps_packed_geometry_and_does_not_touch_malformed_frames() {
     let mut pixels = [1, 2, 3, 255, 4, 5, 6, 255, 0, 0, 0, 255, 201, 201, 201, 255];
     let original = pixels;

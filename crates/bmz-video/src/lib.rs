@@ -333,7 +333,7 @@ impl VideoBgaDecoder {
     /// Seek to the start and begin decoding from the first frame again.
     ///
     /// Keeps the decode thread and ffmpeg input open (beatoraja `stop`/`play` style).
-    /// Channel mode signals the worker to rewind; clocked mode rewinds via playback target.
+    /// Wake the worker even when the playback target is already zero.
     pub fn restart(&mut self) {
         self.restart_at(0);
     }
@@ -344,6 +344,11 @@ impl VideoBgaDecoder {
     /// rewind-and-rebase behavior because it is used by looping skin movie sources.
     pub fn restart_at(&mut self, video_offset_us: i64) {
         let video_offset_us = video_offset_us.max(0);
+        if self.follow_playback_time {
+            self.restart_clocked(video_offset_us);
+            self.wake_decoder();
+            return;
+        }
         self.channel_decode.recycle(self.current.take());
         for frame in self.pending.drain(..) {
             self.channel_decode.recycle(Some(frame));
@@ -354,22 +359,6 @@ impl VideoBgaDecoder {
             self.status = DecodeStatus::Running;
         }
         self.playback_target_us.store(video_offset_us, Ordering::Release);
-
-        if self.follow_playback_time {
-            if let Some(frames) = self.clocked_frames.as_ref()
-                && let Ok(mut state) = frames.lock()
-            {
-                if let Some(previous) = state.frame.take() {
-                    recycle_clocked_rgba(&mut state, previous.pixels);
-                }
-                // A terminated worker cannot handle a rewind. Keep its result
-                // even if the failure raced with a restart before the next poll.
-                self.status = state.status;
-            }
-            self.restart_clocked_decode.store(true, Ordering::Release);
-            self.wake_decoder();
-            return;
-        }
 
         if let Some(receiver) = self.receiver.as_ref() {
             loop {
@@ -453,13 +442,20 @@ impl VideoBgaDecoder {
 
     /// チャンネルをdrainして `video_offset_us` 以下の最新フレームを返す。
     pub fn poll_frame(&mut self, video_offset_us: i64) -> Option<&DecodedFrame> {
-        self.playback_target_us.store(video_offset_us, Ordering::Release);
-
         if self.follow_playback_time {
+            // Only the caller writes the playback target. It can see a
+            // scene reset even if the decoder never saw the previous tick.
+            let previous = self.playback_target_us.load(Ordering::Relaxed);
+            if clocked_playback_target_rewound(video_offset_us, previous) {
+                self.restart_clocked(video_offset_us);
+            } else {
+                self.playback_target_us.store(video_offset_us, Ordering::Release);
+            }
             self.wake_decoder();
             return self.poll_clocked_frame();
         }
 
+        self.playback_target_us.store(video_offset_us, Ordering::Release);
         let Some(receiver) = self.receiver.as_ref() else {
             return self.current.as_ref();
         };
@@ -514,6 +510,25 @@ impl VideoBgaDecoder {
         self.wake_decoder();
 
         self.current.as_ref()
+    }
+
+    fn restart_clocked(&mut self, video_offset_us: i64) {
+        let Some(frames) = self.clocked_frames.as_ref() else { return };
+        let Ok(mut state) = frames.lock() else {
+            self.status = DecodeStatus::Failed;
+            return;
+        };
+        // A terminated worker cannot restart. Preserve its result even
+        // when it finished or failed just before the request.
+        self.status = state.status;
+        if self.status != DecodeStatus::Running {
+            return;
+        }
+        self.playback_target_us.store(video_offset_us, Ordering::Release);
+        self.restart_clocked_decode.store(true, Ordering::Release);
+        for previous in self.current.take().into_iter().chain(state.frame.take()) {
+            recycle_clocked_rgba(&mut state, previous.pixels);
+        }
     }
 
     fn poll_clocked_frame(&mut self) -> Option<&DecodedFrame> {
