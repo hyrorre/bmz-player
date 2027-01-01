@@ -94,28 +94,37 @@ enum FetchedList {
     },
 }
 
+struct InFlightList {
+    url: String,
+    receiver: std::sync::mpsc::Receiver<TableListLoad>,
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct TableListPickerState {
     choice: TableListSourceChoice,
     custom_url: String,
-    /// Set while a list is being fetched; `busy` is derived from it.
-    receiver: Option<std::sync::mpsc::Receiver<TableListLoad>>,
+    /// The list being fetched and the source it belongs to; `busy` is derived from it.
+    in_flight: Option<InFlightList>,
     list: FetchedList,
     modal_open: bool,
 }
 
 impl TableListPickerState {
     fn busy(&self) -> bool {
-        self.receiver.is_some()
+        self.in_flight.is_some()
     }
 
     /// Forgets the fetched list or its error once the selected source no
     /// longer matches it, so an old list cannot pass for the source shown in
     /// the dropdown and an old error cannot show under a new source.
     fn drop_stale_list(&mut self) {
+        let selected = self.selected_list_url();
+        if self.in_flight.as_ref().is_some_and(|pending| pending.url != selected) {
+            self.in_flight = None;
+        }
         let stale = match &self.list {
             FetchedList::Ready { source, .. } | FetchedList::Failed { source, .. } => {
-                source != &self.selected_list_url()
+                source != &selected
             }
             FetchedList::Nothing => false,
         };
@@ -126,13 +135,18 @@ impl TableListPickerState {
     }
 
     fn poll(&mut self, text: Localizer, editable: bool) {
-        let Some(receiver) = &self.receiver else {
+        let Some(pending) = &self.in_flight else {
             return;
         };
-        let Ok(load) = receiver.try_recv() else {
-            return;
+        let load = match pending.receiver.try_recv() {
+            Ok(load) => load,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.in_flight = None;
+                return;
+            }
         };
-        self.receiver = None;
+        self.in_flight = None;
         // The user switched sources while the request was in flight.
         if load.url != self.selected_list_url() {
             return;
@@ -166,7 +180,7 @@ impl TableListPickerState {
         self.list = FetchedList::Nothing;
         self.modal_open = false;
         let (sender, receiver) = std::sync::mpsc::channel();
-        self.receiver = Some(receiver);
+        self.in_flight = Some(InFlightList { url: url.clone(), receiver });
         tokio::spawn(async move {
             let result = crate::table_list::fetch_table_list(&url)
                 .await
@@ -332,9 +346,7 @@ pub(in crate::ui) fn build_table_list_import(
             view.selected.clear();
         }
     }
-    state.drop_stale_list();
     state.poll(text, editable);
-    let has_list = matches!(state.list, FetchedList::Ready { .. });
     let mut load_url = None;
     ui.horizontal_wrapped(|ui| {
         ui.label(tr!(text, "settings-tables-list-source"));
@@ -365,6 +377,8 @@ pub(in crate::ui) fn build_table_list_import(
             );
         });
     }
+    state.drop_stale_list();
+    let has_list = matches!(state.list, FetchedList::Ready { .. });
     // The action is the next step after choosing a source, so it sits on its
     // own line below the inputs, with one sentence saying what it does.
     ui.label(egui::RichText::new(tr!(text, "settings-tables-list-load-help")).weak().small());
@@ -669,7 +683,7 @@ mod tests {
             ..Default::default()
         };
         let (sender, receiver) = std::sync::mpsc::channel();
-        state.receiver = Some(receiver);
+        state.in_flight = Some(InFlightList { url: LIST_URL.to_owned(), receiver });
         (state, sender)
     }
 
@@ -792,6 +806,33 @@ mod tests {
         assert!(!state.busy());
         assert!(!state.modal_open);
         assert!(matches!(state.list, FetchedList::Nothing));
+    }
+
+    #[test]
+    fn switching_the_source_while_loading_drops_the_request() {
+        let (mut state, _sender) = picker_waiting_for_load();
+        assert!(state.busy());
+
+        // Surrounding whitespace does not make it another source.
+        state.custom_url = format!("  {LIST_URL}  ");
+        state.drop_stale_list();
+        assert!(state.busy());
+
+        state.custom_url = "https://example.com/other.json".to_owned();
+        state.drop_stale_list();
+        assert!(!state.busy());
+        assert!(matches!(state.list, FetchedList::Nothing));
+    }
+
+    #[test]
+    fn poll_treats_a_disconnected_fetch_as_finished() {
+        let text = Localizer::new(AppLocale::En);
+        let (mut state, sender) = picker_waiting_for_load();
+        drop(sender);
+
+        state.poll(text, true);
+
+        assert!(!state.busy());
     }
 
     #[test]
