@@ -974,7 +974,7 @@ pub(super) fn save_imported_history_if_changed(
     Ok(true)
 }
 
-fn encode_local_replay(replay: &ReplayFile) -> Result<(Vec<u8>, usize)> {
+pub(super) fn encode_local_replay(replay: &ReplayFile) -> Result<(Vec<u8>, usize)> {
     let text = toml::to_string_pretty(replay)?;
     anyhow::ensure!(text.len() <= LOCAL_TOML_LIMIT, "replay TOML too large");
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
