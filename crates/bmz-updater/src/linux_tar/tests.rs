@@ -486,6 +486,39 @@ fn a_failed_check_of_the_new_version_restores_the_previous_version() {
 }
 
 #[test]
+fn rollback_saves_new_files_outside_the_discarded_package() {
+    let fixture = fixture();
+    let work = prepared(&fixture);
+    let root = &fixture.root;
+    let before = snapshot(root);
+    let result = std::panic::catch_unwind(|| {
+        apply(
+            root,
+            &work.path,
+            |root, _| {
+                fs::write(root.join("resources/skins/default/local.ini"), b"my settings")?;
+                fs::create_dir(root.join("share/user"))?;
+                fs::write(root.join("share/user/new.txt"), b"new")?;
+                panic!("interrupted during the new version check")
+            },
+            |_| Ok(()),
+        )
+    });
+    assert!(result.is_err());
+    assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    assert_eq!(snapshot(root), before);
+    let saved = work
+        .path
+        .with_file_name(format!("recovered-{}", work.path.file_name().unwrap().to_string_lossy()));
+    assert_eq!(read(&saved, "resources/skins/default/local.ini"), b"my settings");
+    assert_eq!(read(&saved, "share/user/new.txt"), b"new");
+    assert!(!saved.join("share/doc.txt").exists());
+    let _status = startup_deferred(root, "1.0.0", false).unwrap();
+    assert!(take_notice(root).unwrap().message.contains(&saved.display().to_string()));
+    assert!(take_notice(root).is_none());
+}
+
+#[test]
 fn recovery_after_an_interruption_restores_one_version_at_every_step() {
     let mut rolled_back = 0;
     let mut completed = 0;

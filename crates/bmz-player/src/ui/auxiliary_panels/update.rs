@@ -107,7 +107,7 @@ pub(super) fn build_update_dialog(
             }
             UpdateDialog::Error { message, candidate } => {
                 ui.heading(tr!(text, "update-check-failed"));
-                ui.colored_label(egui::Color32::LIGHT_RED, message);
+                notice_message(ui, egui::Color32::LIGHT_RED, message);
                 ui.separator();
                 ui.horizontal(|ui| {
                     if candidate.is_some() && ui.button(tr!(text, "update-retry")).clicked() {
@@ -126,7 +126,7 @@ pub(super) fn build_update_dialog(
             UpdateDialog::Updated { version, warning } => {
                 ui.heading(tr!(text, "update-completed", "version" => version));
                 if let Some(warning) = warning {
-                    ui.colored_label(egui::Color32::YELLOW, warning);
+                    notice_message(ui, egui::Color32::YELLOW, warning);
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -142,7 +142,7 @@ pub(super) fn build_update_dialog(
             }
             UpdateDialog::UpdateFailed { version, message } => {
                 ui.heading(tr!(text, "update-not-applied", "version" => version));
-                ui.colored_label(egui::Color32::LIGHT_RED, message);
+                notice_message(ui, egui::Color32::LIGHT_RED, message);
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui.button(tr!(text, "update-open-release-page")).clicked() {
@@ -168,6 +168,70 @@ pub(super) fn build_update_dialog(
             }
         });
     action
+}
+
+fn notice_message(ui: &mut egui::Ui, color: egui::Color32, message: &str) {
+    // Keep the heading and actions visible even when a recovery report
+    // lists many old file names or the player uses a large UI scale.
+    egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.5).show(
+        ui,
+        |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(message).color(color)).wrap());
+        },
+    );
+}
+
+#[test]
+fn long_update_notices_can_be_closed_with_an_enlarged_interface() {
+    // 1280 x 720 at 200% UI scale.
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 360.0));
+    let text = Localizer::new(AppLocale::En);
+    let list = (0..56)
+        .map(|i| format!("resources/skins/myskin-{i:05}.json"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let message = format!("56 user entries renamed or removed: {list}");
+    for dialog in [
+        UpdateDialog::UpdateFailed { version: "1.1.0", message: &message },
+        UpdateDialog::Updated { version: "1.1.0", warning: Some(&message) },
+        UpdateDialog::Error { message: &message, candidate: None },
+    ] {
+        let ctx = egui::Context::default();
+        let frame = |events| {
+            let mut action = None;
+            let output = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(screen), events, ..Default::default() },
+                |ui| action = build_update_dialog(ui.ctx(), dialog, Path::new("."), text),
+            );
+            (output, action)
+        };
+        frame(vec![]);
+        let (output, _) = frame(vec![]);
+        let rect = ctx.memory(|m| m.area_rect(egui::Id::new("update_dialog"))).unwrap();
+        assert!(screen.contains_rect(rect), "dialog outside viewport: {rect:?}");
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|shape| {
+                if let egui::Shape::Text(label) = &shape.shape
+                    && label.galley.text() == text.text("common-close")
+                {
+                    let bounds = label.galley.rect.translate(label.pos.to_vec2());
+                    assert!(shape.clip_rect.contains_rect(bounds));
+                    return Some(bounds.center());
+                }
+                None
+            })
+            .expect("visible Close button");
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+        assert_eq!(frame(vec![button(false)]).1, Some(UpdateDialogAction::NotNow));
+    }
 }
 
 /// Debug builds started with `BMZ_TEST_UI_BUTTONS=DIR` write where a button of this dialog is

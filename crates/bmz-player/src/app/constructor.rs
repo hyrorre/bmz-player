@@ -524,6 +524,8 @@ impl WinitApp {
                 download_registrations: Vec::new(),
                 updates: update_runtime::AppUpdateRuntime {
                     queued_check: queued_update_check,
+                    #[cfg(target_os = "linux")]
+                    linux_notice_pending: !viewer_mode,
                     ..Default::default()
                 },
                 startup_rival_sync,
@@ -642,8 +644,6 @@ impl WinitApp {
         app.sync_discord_presence_config();
         if !app.viewer_mode {
             app.record_launched_version();
-            #[cfg(target_os = "linux")]
-            app.show_linux_tar_update_notice();
         }
         phase.complete();
         tracing::info!(
