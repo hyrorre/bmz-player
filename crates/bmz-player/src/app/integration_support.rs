@@ -1,5 +1,15 @@
 use super::*;
 
+/// Keep labels supplied by a room or a local tool on one line without
+/// letting their direction controls affect the surrounding skin text.
+pub(super) fn is_external_text_control(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
 pub(super) fn scene_kind(scene: &AppSceneSnapshot) -> AppSceneKind {
     match scene {
         AppSceneSnapshot::Select(_) => AppSceneKind::Select,

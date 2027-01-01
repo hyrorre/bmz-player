@@ -187,6 +187,9 @@ impl WinitApp {
             if let Some(events) = &mut self.integrations.playback {
                 events.cancel();
             }
+            if let Some(session) = &mut self.integrations.external_folders {
+                session.cancel_check();
+            }
         }
         self.jobs.config_saver.save_app(&self.boot.app_paths.config_toml, &self.boot.app_config)?;
         if policy_changed {

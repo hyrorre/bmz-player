@@ -131,6 +131,13 @@ pub(in crate::app) fn prepare_select_list(
             key = Some(SelectItemKey::ChartFolder(folder_path.clone()));
         }
         SelectListAction::ShowChart { path, .. } => {
+            // A player-controlled jump (including an arena proposal) must not
+            // turn a later decision into a tool event. Keep the root cursor.
+            if external_folders::in_tool_folder(&stack) {
+                index = indices.first().copied().unwrap_or(0);
+                stack.clear();
+                indices.clear();
+            }
             // Repeated requests share one same-folder view. Escape goes back
             // to the original parent and cursor, not to every previous request.
             if let Some(current) = stack.last_mut().filter(|p| parse_same_folder_path(p).is_some())
@@ -172,7 +179,8 @@ pub(in crate::app) fn prepare_select_list(
         }
         if !items.is_empty()
             || stack.is_empty()
-            || matches!(action, SelectListAction::RefreshDownloads)
+            || (matches!(action, SelectListAction::RefreshDownloads)
+                && !external_folders::in_tool_folder(&stack))
         {
             return Ok(Some(PreparedSelectList {
                 folder_stack: stack,

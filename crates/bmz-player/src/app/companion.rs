@@ -12,6 +12,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use super::chart_query::{ChartInfo, Query, QueryError};
+use super::external_folders::{self as folders, Definition, Edit};
 use super::playback;
 use super::start_control::{Action, MAX_DELAY_MS, Outcome};
 use super::{AppUserEvent, WinitApp};
@@ -30,13 +31,50 @@ const MIN_INTERVAL: Duration = Duration::from_millis(50);
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
-    Selected { id: u64 },
-    Lookup { id: u64, sha256: String },
-    CanStart { id: u64 },
-    Select { id: u64, sha256: String },
-    Play { id: u64, sha256: String },
-    Release { id: u64, delay_ms: u32 },
-    Cancel { id: u64 },
+    Selected {
+        id: u64,
+    },
+    Lookup {
+        id: u64,
+        sha256: String,
+    },
+    CanStart {
+        id: u64,
+    },
+    Select {
+        id: u64,
+        sha256: String,
+    },
+    Play {
+        id: u64,
+        sha256: String,
+    },
+    Release {
+        id: u64,
+        delay_ms: u32,
+    },
+    Cancel {
+        id: u64,
+    },
+    #[serde(rename = "folder.register")]
+    Register {
+        id: u64,
+        folder: String,
+        title: String,
+        items: Vec<folders::Entry>,
+    },
+    #[serde(rename = "folder.update")]
+    Update {
+        id: u64,
+        folder: String,
+        title: String,
+        items: Vec<folders::Entry>,
+    },
+    #[serde(rename = "folder.remove")]
+    Remove {
+        id: u64,
+        folder: String,
+    },
 }
 
 fn endpoint(config: &str) -> Option<(u16, &str)> {
@@ -66,12 +104,18 @@ pub(super) fn connect(app: &mut WinitApp) -> Option<JoinHandle<()>> {
     let control = (events.is_some()
         && std::env::var("BMZ_COMPANION_CONTROL").as_deref() == Ok("1"))
     .then(|| proxy.clone());
+    let folders = (std::env::var("BMZ_COMPANION_FOLDERS").as_deref() == Ok("1")).then(|| {
+        let (session, client) = folders::channel();
+        app.integrations.external_folders = Some(session);
+        client
+    });
     Some(tokio::spawn(async move {
         let connect = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
         let Ok(Ok(stream)) = timeout(IO_TIMEOUT, connect).await else {
             return;
         };
-        let _ = exchange(stream, token, |query| query.execute(&proxy), events, control).await;
+        let _ =
+            exchange(stream, token, |query| query.execute(&proxy), events, control, folders).await;
     }))
 }
 
@@ -81,11 +125,12 @@ async fn exchange<F: Future<Output = Result<ChartInfo, QueryError>> + Send>(
     query: impl FnMut(Query) -> F,
     events: Option<playback::Receiver>,
     control: Option<EventLoopProxy<AppUserEvent>>,
+    folders: Option<folders::Client>,
 ) -> anyhow::Result<()> {
     let (read, write) = stream.split();
     let reader = BufReader::new(read);
-    if control.is_none() {
-        return serve(Input::Direct(reader), write, token, query, events, None).await;
+    if control.is_none() && folders.is_none() {
+        return serve(Input::Direct(reader), write, token, query, events, None, None).await;
     }
     // EOF must revoke a delayed release even while a lookup is awaiting storage.
     // Never queue an unbounded number of commands or process a backlog after EOF.
@@ -93,7 +138,7 @@ async fn exchange<F: Future<Output = Result<ChartInfo, QueryError>> + Send>(
     tokio::select! {
         biased;
         result = watch_connection(reader, tx) => result,
-        result = serve(Input::Queued(rx), write, token, query, events, control) => result,
+        result = serve(Input::Queued(rx), write, token, query, events, control, folders) => result,
     }
 }
 
@@ -115,19 +160,30 @@ async fn watch_connection(
     }
 }
 
-fn hello(token: String, playback: bool, control: bool) -> anyhow::Result<Value> {
-    let mut hello =
-        json!({"event":"hello","version":1,"token":token,"commands":["selected","lookup"]});
+fn hello(token: String, playback: bool, control: bool, folders: bool) -> anyhow::Result<Value> {
+    let mut commands = vec!["selected", "lookup"];
+    let mut advertised = Vec::new();
     if playback {
-        hello["events"] = json!(["ready", "started", "progress", "finished", "aborted"]);
+        advertised.extend(["ready", "started", "progress", "finished", "aborted"]);
     }
     if control {
-        let Some(events) = hello["events"].as_array_mut() else {
-            anyhow::bail!("start control requires playback notifications");
-        };
-        events.push(json!("cancelled"));
-        hello["commands"] =
-            json!(["selected", "lookup", "can_start", "select", "play", "release", "cancel"]);
+        anyhow::ensure!(playback, "start control requires playback notifications");
+        commands.extend(["can_start", "select", "play", "release", "cancel"]);
+        advertised.push("cancelled");
+    }
+    if folders {
+        commands.extend(["folder.register", "folder.update", "folder.remove"]);
+        advertised.extend([
+            "folder.opened",
+            "folder.closed",
+            "folder.selection_changed",
+            "folder.activated",
+            "folder.error",
+        ]);
+    }
+    let mut hello = json!({"event":"hello","version":1,"token":token,"commands":commands});
+    if !advertised.is_empty() {
+        hello["events"] = json!(advertised);
     }
     Ok(hello)
 }
@@ -139,8 +195,10 @@ async fn serve<F: Future<Output = Result<ChartInfo, QueryError>> + Send>(
     mut query: impl FnMut(Query) -> F,
     mut events: Option<playback::Receiver>,
     control: Option<EventLoopProxy<AppUserEvent>>,
+    folders: Option<folders::Client>,
 ) -> anyhow::Result<()> {
-    let hello = hello(token, events.is_some(), control.is_some())?;
+    let hello = hello(token, events.is_some(), control.is_some(), folders.is_some())?;
+    let (edits, mut notifications) = folders.map(|client| (client.requests, client.events)).unzip();
     // A request may still own a partial input line while we send progress.
     let mut line = Vec::with_capacity(256);
     write_line(&mut write, &mut line, hello).await?;
@@ -149,24 +207,38 @@ async fn serve<F: Future<Output = Result<ChartInfo, QueryError>> + Send>(
     loop {
         // Keep the whole request alive across notifications, including a partial
         // line, the pacing delay and the timeout of a running query.
-        let request = next_reply(&mut reader, &mut buf, &mut pacing, &mut query, control.as_ref());
+        let request = next_reply(
+            &mut reader,
+            &mut buf,
+            &mut pacing,
+            &mut query,
+            control.as_ref(),
+            edits.as_ref(),
+        );
         tokio::pin!(request);
-        let reply = if let Some(events) = &mut events {
-            loop {
-                tokio::select! {
-                    biased;
-                    reply = &mut request => break reply?,
-                    event = events.recv() => {
-                        let Some(event) = event else { return Ok(()) };
-                        write_line(&mut write, &mut line, event.into_message()).await?;
-                    }
+        let reply = loop {
+            tokio::select! {
+                biased;
+                reply = &mut request => break reply?,
+                event = receive(&mut events) => {
+                    let Some(event) = event else { return Ok(()) };
+                    write_line(&mut write, &mut line, event.into_message()).await?;
+                }
+                event = receive(&mut notifications) => {
+                    let Some(event) = event else { return Ok(()) };
+                    write_line(&mut write, &mut line, event).await?;
                 }
             }
-        } else {
-            request.await?
         };
         let Some(reply) = reply else { return Ok(()) };
         write_line(&mut write, &mut line, reply).await?;
+    }
+}
+
+async fn receive<T>(rx: &mut Option<mpsc::Receiver<T>>) -> Option<T> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -216,6 +288,7 @@ async fn next_reply<F: Future<Output = Result<ChartInfo, QueryError>>>(
     pacing: &mut RequestPacing,
     query: &mut impl FnMut(Query) -> F,
     control: Option<&EventLoopProxy<AppUserEvent>>,
+    edits: Option<&mpsc::Sender<folders::Request>>,
 ) -> anyhow::Result<Option<Value>> {
     match reader {
         Input::Direct(reader) => {
@@ -237,6 +310,16 @@ async fn next_reply<F: Future<Output = Result<ChartInfo, QueryError>>>(
                 return Ok(Some(json!({"event":"error","id":id,"code":"invalid"})));
             };
             (id, Query::Lookup(hash))
+        }
+        Some(Command::Register { id, folder, title, items }) => {
+            return edit_folder(edits, id, Edit::Register(Definition { folder, title, items }))
+                .await;
+        }
+        Some(Command::Update { id, folder, title, items }) => {
+            return edit_folder(edits, id, Edit::Update(Definition { folder, title, items })).await;
+        }
+        Some(Command::Remove { id, folder }) => {
+            return edit_folder(edits, id, Edit::Remove(folder)).await;
         }
         Some(command) if let Some(proxy) = control => {
             let (id, action) = match control_action(command) {
@@ -273,7 +356,12 @@ fn control_action(command: Command) -> Result<(u64, Action), u64> {
             (id, Action::Release(AttemptId(id), delay_ms))
         }
         Command::Cancel { id } => (id, Action::Cancel(AttemptId(id))),
-        Command::Release { id, .. } | Command::Selected { id } | Command::Lookup { id, .. } => {
+        Command::Register { id, .. }
+        | Command::Update { id, .. }
+        | Command::Remove { id, .. }
+        | Command::Release { id, .. }
+        | Command::Selected { id }
+        | Command::Lookup { id, .. } => {
             return Err(id);
         }
     })
@@ -290,4 +378,24 @@ fn control_reply(id: u64, result: Outcome) -> Value {
         Outcome::Missing => json!({"event":"error","id":id,"code":"missing"}),
         Outcome::Stale => json!({"event":"error","id":id,"code":"stale"}),
     }
+}
+
+async fn edit_folder(
+    edits: Option<&mpsc::Sender<folders::Request>>,
+    id: u64,
+    edit: Edit,
+) -> anyhow::Result<Option<Value>> {
+    let Some(edits) = edits else {
+        return Ok(Some(json!({"event":"error","id":null,"code":"invalid"})));
+    };
+    let (event, folder) = match &edit {
+        Edit::Register(def) => ("folder.registered", def.folder.clone()),
+        Edit::Update(def) => ("folder.updated", def.folder.clone()),
+        Edit::Remove(id) => ("folder.removed", id.clone()),
+    };
+    let reply = timeout(IO_TIMEOUT, folders::Request::send(edits, edit)).await?;
+    Ok(reply.map(|result| match result {
+        Ok(revision) => json!({"event":event, "id":id, "folder":folder, "revision":revision}),
+        Err(code) => json!({"event":"error", "id":id, "code":code}),
+    }))
 }

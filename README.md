@@ -36,7 +36,7 @@ Features
 - Discord Rich Presence
 - OBS WebSocket control integration
 - [oraja_helper integration](docs/oraja-helper.md) via Windows named pipe
-- [ローカル連携 API](docs/local-chart-api.md)（譜面照会・演奏通知・登録済みの単曲の選択と開始制御）
+- [ローカル連携 API](docs/local-chart-api.md)（譜面照会・演奏通知・登録済みの単曲の選択と開始制御・外部ツール用の仮想フォルダー）
 
 > [!CAUTION]
 > Don't use this application to play non-permitted copyrighted contents.

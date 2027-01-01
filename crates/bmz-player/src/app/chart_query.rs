@@ -48,6 +48,16 @@ pub(super) struct Request {
 }
 
 impl Query {
+    /// Capture the exact row the player confirmed, before the next input can move it.
+    pub(super) fn capture_on_window(
+        self,
+        app: &mut WinitApp,
+    ) -> oneshot::Receiver<Result<ChartInfo, QueryError>> {
+        let (reply, rx) = oneshot::channel();
+        Request { query: self, reply }.capture(app);
+        rx
+    }
+
     pub(super) async fn execute(
         self,
         proxy: &EventLoopProxy<AppUserEvent>,

@@ -155,8 +155,11 @@ fn load_items_for_stack_with_startup(
         {
             tracing::error!(%error, "failed to apply collection flags to select items");
         }
-        let random_items = random_select_items_from_items(&items, &boot.profile_config.select);
-        items.splice(0..0, random_items);
+        // A picker returns one specific chart. Random play commands have no target here.
+        if !external_folders::in_picker(stack) {
+            let random_items = random_select_items_from_items(&items, &boot.profile_config.select);
+            items.splice(0..0, random_items);
+        }
         Ok((items, resolved))
     })();
     phase.result(result)

@@ -49,7 +49,7 @@ pub(in crate::app) fn with_select_app(test: impl FnOnce(Box<WinitApp>, i64, &std
     test(app, chart_id, &path);
 }
 
-pub(super) fn join(app: &mut WinitApp) -> FakePort {
+pub(in crate::app) fn join(app: &mut WinitApp) -> FakePort {
     let port = FakePort::default();
     let mut session = ArenaRuntime::new(Box::new(port.clone()), 1);
     session.phase = ArenaPhase::Joined;
@@ -792,6 +792,30 @@ fn one_attempt_until_dropped(closed: bool) {
     });
 }
 
+pub(in crate::app) fn propose_chart(
+    port: &FakePort,
+    attempt_id: AttemptId,
+    hash: [u8; 32],
+) -> bmz_arena::ArenaSnapshot {
+    let mut snapshot = room_snapshot(&["me", "friend"]);
+    snapshot.room.phase = Phase::Proposed;
+    let sha256 = crate::storage::common::hash_to_hex(&hash);
+    let info = bmz_arena_proto::ChartInfo { sha256, ..Default::default() };
+    snapshot.room.attempt = Some(bmz_arena_proto::AttemptView {
+        attempt_id,
+        chart: info.clone(),
+        rules_revision: 0,
+        stage: None,
+        players: vec![1, 2],
+        outcome: None,
+        participants: vec![],
+        picker: Some(2),
+    });
+    port.set_snapshot(snapshot.clone());
+    port.push(1, ArenaEvent::QueryChart { attempt_id, chart: info });
+    snapshot
+}
+
 /// A proposal moves the cursor to the chart, also out of the list shown, and its end brings the
 /// cursor back.
 #[test]
@@ -800,7 +824,6 @@ fn the_cursor_follows_a_proposal_and_returns() {
     with_select_app(|mut app, chart_id, _| {
         let port = join(&mut app);
         let chart = app.boot.library_db.list_charts_by_ids(&[chart_id]).unwrap().remove(0);
-        let sha256 = crate::storage::common::hash_to_hex(&chart.sha256);
         let stack = app.select.folder_stack.clone();
         let index = app.select.selected_index;
         let on_chart = |app: &WinitApp| {
@@ -809,23 +832,8 @@ fn the_cursor_follows_a_proposal_and_returns() {
         };
         assert!(!on_chart(&app), "the test starts somewhere else");
 
-        let mut snapshot = room_snapshot(&["me", "friend"]);
-        snapshot.room.phase = Phase::Proposed;
         let attempt_id = AttemptId(3);
-        let info =
-            bmz_arena_proto::ChartInfo { sha256: sha256.as_str().into(), ..Default::default() };
-        snapshot.room.attempt = Some(bmz_arena_proto::AttemptView {
-            attempt_id,
-            chart: info.clone(),
-            rules_revision: 0,
-            stage: None,
-            players: vec![1, 2],
-            outcome: None,
-            participants: vec![],
-            picker: Some(2),
-        });
-        port.set_snapshot(snapshot.clone());
-        port.push(1, ArenaEvent::QueryChart { attempt_id, chart: info });
+        let mut snapshot = propose_chart(&port, attempt_id, chart.sha256);
         // A load that is dropped before it finishes is asked for again.
         let drop_load = |app: &mut WinitApp| {
             app.poll_arena();

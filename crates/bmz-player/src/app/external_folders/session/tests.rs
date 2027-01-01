@@ -1,0 +1,300 @@
+use super::*;
+use serde_json::json;
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod window;
+
+#[test]
+fn selector_preserves_the_menu_order_and_exits_an_obsolete_browse_branch() {
+    use crate::app::{SelectModeFilter, prepare_select_list};
+    use crate::config::app_config::PathEntry;
+    let (session, _client, mut stack, items) = opened();
+    let mut config = AppConfig::default();
+    config.songs.roots = ["enabled", "disabled"]
+        .into_iter()
+        .map(|path| PathEntry {
+            path: path.into(),
+            enabled: path == "enabled",
+            recursive: true,
+            disable_ir: false,
+        })
+        .collect();
+    let mut roots = vec![row("builtin".into(), "Built in")];
+    session.catalog.prepend_roots(&mut roots);
+    assert_eq!(
+        roots.iter().map(SelectItem::display_name).collect::<Vec<_>>(),
+        ["練習", "Built in"]
+    );
+    assert_eq!(items[0].display_name(), "Select");
+    assert_eq!(items[3].display_name(), "ab".repeat(32));
+    stack.push(format!("{ITEM}pick"));
+    let rows = menu(Some(&session.catalog), &stack, &config).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].display_name(), "enabled");
+    stack.push("enabled".into());
+    assert!(menu(Some(&session.catalog), &stack, &config).is_none());
+    let prepared =
+        prepare_select_list(&SelectListAction::Refresh, &stack, &[0, 0, 0], 0, None, |stack| {
+            let rows = menu(None, stack, &config)
+                .unwrap_or_else(|| vec![row("builtin".into(), "Built in")]);
+            Ok((rows, SelectModeFilter::All))
+        })
+        .unwrap()
+        .unwrap();
+    assert!(prepared.folder_stack.is_empty());
+    assert!(prepared.selected_index_stack.is_empty());
+    assert_eq!(prepared.items[0].display_name(), "Built in");
+}
+
+fn definition() -> Definition {
+    serde_json::from_value(json!({
+        "folder":"tool","title":"練習",
+        "items":[{"type":"browse","item":"pick","title":"Select"},
+                 {"type":"action","item":"reset","title":"Reset"},
+                 {"type":"label","item":"tips","title":"Start here"},
+                 {"type":"chart","item":"repeat","sha256":"ab".repeat(32)}]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn registration_lifetime_and_atomic_validation() {
+    let mut catalog = Catalog::default();
+    assert_eq!(catalog.apply(Edit::Update(definition())), Err("stale"));
+    assert_eq!(catalog.apply(Edit::Register(definition())), Ok(1));
+    assert_eq!(catalog.apply(Edit::Register(definition())), Err("stale"));
+    let root = catalog.folders["tool"].path.clone();
+    for invalid in ["", "a/b", ".", "漢字", &"a".repeat(65)] {
+        let mut update = definition();
+        update.items[1].item = invalid.into();
+        if invalid == "." {
+            update.items[2].item = invalid.into();
+        }
+        assert_eq!(catalog.apply(Edit::Update(update)), Err("invalid"));
+    }
+    for title in [
+        "",
+        "   ",
+        "a\nb",
+        "a\u{061c}b",
+        "a\u{200e}b",
+        "a\u{200f}b",
+        "a\u{202e}b",
+        "a\u{2067}b",
+        &"曲".repeat(97),
+    ] {
+        let mut update = definition();
+        update.title = title.into();
+        assert_eq!(catalog.apply(Edit::Update(update)), Err("invalid"));
+    }
+    for hash in [None, Some("ab".repeat(31)), Some("xz".repeat(32))] {
+        let mut update = definition();
+        update.items[3].sha256 = hash;
+        assert_eq!(catalog.apply(Edit::Update(update)), Err("invalid"));
+    }
+    let mut update = definition();
+    update.items[1].sha256 = Some("ab".repeat(32));
+    assert_eq!(catalog.apply(Edit::Update(update)), Err("invalid"));
+    let mut update = definition();
+    update.items[3].title = Some(String::new());
+    assert_eq!(catalog.apply(Edit::Update(update)), Err("invalid"));
+    assert_eq!(catalog.revision, 1);
+    assert_eq!(catalog.folder(&root).unwrap().definition.title, "練習");
+    assert_eq!(catalog.apply(Edit::Update(definition())), Ok(2));
+    assert_eq!(catalog.folder(&root).unwrap().revision, 2);
+    assert_eq!(catalog.apply(Edit::Remove("tool".into())), Ok(3));
+    assert_eq!(catalog.apply(Edit::Remove("tool".into())), Err("stale"));
+    assert_eq!(catalog.apply(Edit::Register(definition())), Ok(4));
+    assert!(catalog.folder(&root).is_none());
+}
+
+#[test]
+fn limits_do_not_prevent_existing_folder_updates() {
+    let mut catalog = Catalog::default();
+    for index in 0..9 {
+        let def = Definition { folder: index.to_string(), ..definition() };
+        let result = catalog.apply(Edit::Register(def));
+        assert_eq!(result, if index == 8 { Err("limit") } else { Ok(index + 1) });
+    }
+    for size in [0, 33, 32] {
+        let mut def = Definition { folder: "1".into(), ..definition() };
+        def.items = (0..size)
+            .map(|i| Entry {
+                kind: Kind::Label,
+                item: i.to_string(),
+                title: Some("label".into()),
+                sha256: None,
+            })
+            .collect();
+        assert_eq!(
+            catalog.apply(Edit::Update(def)),
+            if size == 32 { Ok(9) } else { Err("invalid") }
+        );
+    }
+}
+
+fn opened() -> (Session, Client, Vec<String>, Vec<SelectItem>) {
+    let (mut session, client) = channel();
+    let catalog = Arc::make_mut(&mut session.catalog);
+    catalog.apply(Edit::Register(definition())).unwrap();
+    let stack = vec![catalog.folders["tool"].path.clone()];
+    let items = menu(Some(catalog), &stack, &AppConfig::default()).unwrap();
+    session.installed(1, &stack, &mut [None]);
+    (session, client, stack, items)
+}
+
+#[test]
+fn revisions_track_only_the_rows_visible_at_each_depth() {
+    let (mut session, _client, menu, _) = opened();
+    let picker = [menu[0].clone(), format!("{ITEM}pick"), "songs".into()];
+    let catalog = Arc::make_mut(&mut session.catalog);
+    assert_eq!(list_revision(Some(catalog), &[]), Some(1));
+    assert_eq!(list_revision(Some(catalog), &menu), Some(1));
+    assert_eq!(list_revision(Some(catalog), &picker), Some(0));
+    let mut def = definition();
+    def.items.swap(0, 1);
+    catalog.apply(Edit::Update(def)).unwrap();
+    assert_eq!(list_revision(Some(catalog), &[]), Some(1));
+    assert_eq!(list_revision(Some(catalog), &menu), Some(2));
+    assert_eq!(list_revision(Some(catalog), &picker), Some(0));
+    let mut def = definition();
+    def.title = "New".into();
+    def.items[0].kind = Kind::Action;
+    catalog.apply(Edit::Update(def)).unwrap();
+    assert_eq!(list_revision(Some(catalog), &[]), Some(3));
+    assert_eq!(list_revision(Some(catalog), &picker), None);
+    catalog.apply(Edit::Remove("tool".into())).unwrap();
+    assert_eq!(list_revision(Some(catalog), &[]), Some(0));
+    catalog.apply(Edit::Register(definition())).unwrap();
+    assert_eq!(list_revision(Some(catalog), &menu), None);
+    assert_eq!(list_revision(Some(catalog), &picker), None);
+}
+
+#[test]
+fn browse_observation_does_not_forward_native_paths() {
+    let (mut session, mut client, mut stack, items) = opened();
+    session.observe(&stack, items.first(), 0);
+    for event in ["folder.opened", "folder.selection_changed"] {
+        let actual = serde_json::to_value(client.events.try_recv().unwrap()).unwrap();
+        assert_eq!(actual, json!({"event":event,"folder":"tool","revision":1,"item":"pick"}));
+    }
+    stack.push(format!("{ITEM}pick"));
+    stack.push("private".into());
+    session.installed(0, &stack, &mut [None, None, None]);
+    session.observe(&stack, Some(&row("local-path".into(), "do not forward")), 0);
+    assert!(client.events.try_recv().is_err());
+    session.installed(1, &stack[..1], &mut [None]);
+    session.observe(&stack[..1], items.get(2), 0);
+    let changed = client.events.try_recv().unwrap();
+    assert_eq!(changed.event, "folder.selection_changed");
+    assert_eq!(changed.focus.item, "tips");
+    session.observe(&[], None, 0);
+    assert_eq!(client.events.try_recv().unwrap().event, "folder.closed");
+    assert!(client.events.try_recv().is_err());
+}
+
+#[test]
+fn revisiting_or_replacing_a_browse_row_revokes_its_check() {
+    use crate::app::tests::select_chart_row;
+    let (mut session, mut client, mut stack, _) = opened();
+    stack.extend([format!("{ITEM}pick"), "songs".into()]);
+    session.installed(0, &stack, &mut [None, None, None]);
+    let selected = SelectItem::Chart(select_chart_row(1));
+    let replacement = SelectItem::Chart(select_chart_row(2));
+    session.observe(&stack, Some(&selected), 1);
+    assert_eq!(client.events.try_recv().unwrap().event, "folder.opened");
+    assert_eq!(client.events.try_recv().unwrap().event, "folder.selection_changed");
+    for (generation, row) in [(3, &selected), (1, &replacement)] {
+        let (tx, rx) = oneshot::channel();
+        session.pending = Some(Check {
+            rx,
+            started: Instant::now(),
+            generation: 1,
+            browse: chart_key(Some(&selected)),
+        });
+        session.observe(&stack, Some(&selected), 1);
+        assert!(!tx.is_closed());
+        session.observe(&stack, Some(row), generation);
+        assert!(tx.is_closed());
+        assert!(client.events.is_empty());
+    }
+}
+
+#[test]
+fn editing_or_removing_an_open_folder_invalidates_pending_confirmations() {
+    let (mut session, mut client, stack, items) = opened();
+    session.observe(&stack, items.get(1), 0);
+    let _ = client.events.try_recv().unwrap();
+    let _ = client.events.try_recv().unwrap();
+    let (tx, rx) = oneshot::channel();
+    session.pending = Some(Check { rx, started: Instant::now(), generation: 0, browse: None });
+    let prior = session.catalog.clone();
+    let (reply, mut result) = oneshot::channel();
+    let mut update = definition();
+    update.items.swap(0, 1);
+    update.title = "new".into();
+    client.requests.try_send(Request { edit: Edit::Update(update), reply }).unwrap();
+    assert!(session.edit());
+    assert_eq!(result.try_recv(), Ok(Ok(2)));
+    assert!(tx.is_closed());
+    assert_eq!(prior.folders["tool"].definition.title, "練習");
+    session.observe(&stack, items.first(), 0);
+    assert!(client.events.try_recv().is_err());
+    let mut titles = [None];
+    session.installed(2, &stack, &mut titles);
+    assert_eq!(titles[0].as_deref(), Some("new"));
+    session.observe(&stack, items.get(1), 0);
+    assert_eq!(client.events.try_recv().unwrap().focus.revision, 2);
+    let (reply, _result) = oneshot::channel();
+    client.requests.try_send(Request { edit: Edit::Remove("tool".into()), reply }).unwrap();
+    assert!(session.edit());
+    assert_eq!(client.events.try_recv().unwrap().event, "folder.closed");
+    assert!(menu(Some(&session.catalog), &stack, &AppConfig::default()).unwrap().is_empty());
+}
+
+#[test]
+fn private_and_stalled_lookups_never_emit_chart_details() {
+    let (mut session, mut client, stack, items) = opened();
+    session.observe(&stack, items.get(3), 0);
+    let _ = client.events.try_recv().unwrap();
+    let _ = client.events.try_recv().unwrap();
+    for (code, queued) in [("missing", true), ("busy", false), ("busy", true)] {
+        let (tx, rx) = oneshot::channel();
+        let mut started = Instant::now();
+        if code == "busy" {
+            started -= Duration::from_secs(5);
+            if queued {
+                assert!(
+                    tx.send(Ok(ChartInfo {
+                        sha256: "ab".repeat(32),
+                        title: "Expired".into(),
+                        length_ms: 1,
+                        has_bms_random: false
+                    }))
+                    .is_ok()
+                );
+            }
+        } else {
+            assert!(tx.send(Err(QueryError::Missing)).is_ok());
+        }
+        session.pending = Some(Check { rx, started, generation: 0, browse: None });
+        assert!(!session.complete());
+        let actual = serde_json::to_value(client.events.try_recv().unwrap()).unwrap();
+        assert_eq!(
+            actual,
+            json!({"event":"folder.error","folder":"tool","revision":1,"item":"repeat","code":code})
+        );
+    }
+}
+
+#[test]
+fn slow_peer_stops_session_without_blocking_select() {
+    let (mut session, mut client, stack, items) = opened();
+    for index in 0..32 {
+        session.observe(&stack, items.get(index % 2), 0);
+    }
+    assert!(!session.connected());
+    assert_eq!(client.events.len(), 16);
+    while client.events.try_recv().is_ok() {}
+    assert!(client.events.is_closed());
+}

@@ -533,6 +533,7 @@ impl WinitApp {
                 maintenance_select_tx,
             },
             integrations: IntegrationRuntimeState {
+                external_folders: None,
                 playback: None,
                 oraja_helper: Default::default(),
                 obs_config_deferred: false,

@@ -221,6 +221,7 @@ pub(crate) use difficulty_table_memberships::{
 };
 mod download_flow;
 mod event_loop_probe;
+mod external_folders;
 mod frame_flow;
 mod frame_runtime;
 mod input_resolve;

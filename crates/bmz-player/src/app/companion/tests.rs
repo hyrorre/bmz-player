@@ -4,6 +4,105 @@ use futures_util::FutureExt;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 
+#[tokio::test]
+async fn folders_are_separately_advertised_and_strictly_parsed() {
+    let (stream, mut peer) = connection().await;
+    let (mut session, client) = folders::channel();
+    let worker = tokio::spawn(exchange(
+        stream,
+        "nonce".into(),
+        |_| async { panic!("unexpected chart query") },
+        None,
+        None,
+        Some(client),
+    ));
+    let hello = read_event(&mut peer).await;
+    assert_eq!(
+        hello["commands"],
+        json!(["selected", "lookup", "folder.register", "folder.update", "folder.remove"])
+    );
+    assert_eq!(
+        hello["events"],
+        json!([
+            "folder.opened",
+            "folder.closed",
+            "folder.selection_changed",
+            "folder.activated",
+            "folder.error"
+        ])
+    );
+    let mut register = json!({"cmd":"folder.register","folder":"tool","id":8,"title":"Menu",
+        "items":[{"type":"action","item":"a","title":"OK"}]});
+    for invalid in [
+        json!({"type":"action","item":"a","title":"OK","path":"local"}),
+        json!({"type":"action","item":"a","title":"OK","sha256":null}),
+        json!({"type":"chart","item":"a","title":null,"sha256":"ab".repeat(32)}),
+        json!({"type":"script","item":"a","title":"OK"}),
+    ] {
+        let mut command = register.clone();
+        command["items"][0] = invalid;
+        peer.get_mut().write_all(format!("{command}\n").as_bytes()).await.unwrap();
+        assert_eq!(
+            read_event(&mut peer).await,
+            json!({"event":"error","code":"invalid","id":null})
+        );
+    }
+    for (index, cmd, event) in [
+        (1, "folder.register", "folder.registered"),
+        (2, "folder.update", "folder.updated"),
+        (3, "folder.remove", "folder.removed"),
+    ] {
+        if index == 3 {
+            register = json!({"folder":"tool","id":8});
+        }
+        register["cmd"] = json!(cmd);
+        peer.get_mut().write_all(format!("{register}\n").as_bytes()).await.unwrap();
+        timeout(IO_TIMEOUT, async {
+            while !session.edit() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            read_event(&mut peer).await,
+            json!({"event":event,"id":8,"folder":"tool","revision":index})
+        );
+    }
+    drop(session);
+    timeout(IO_TIMEOUT, worker).await.unwrap().unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn disconnect_revokes_a_folder_edit_before_the_window_can_apply_it() {
+    let (stream, mut peer) = connection().await;
+    let (mut session, client) = folders::channel();
+    let requests = client.requests.clone();
+    let worker = tokio::spawn(exchange(
+        stream,
+        "nonce".into(),
+        |_| async { panic!("unexpected chart query") },
+        None,
+        None,
+        Some(client),
+    ));
+    read_event(&mut peer).await;
+    let register = json!({"cmd":"folder.register","folder":"tool","id":1,"title":"Menu",
+        "items":[{"type":"action","item":"a","title":"OK"}]});
+    peer.get_mut().write_all(format!("{register}\n").as_bytes()).await.unwrap();
+    timeout(IO_TIMEOUT, async {
+        while requests.capacity() > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(peer);
+    timeout(IO_TIMEOUT, worker).await.unwrap().unwrap().unwrap();
+    assert!(!session.edit());
+    assert_eq!(requests.capacity(), requests.max_capacity());
+}
+
 #[test]
 fn endpoint_accepts_only_a_nonzero_port_and_a_nonce() {
     let token = "af".repeat(32);
@@ -50,6 +149,7 @@ async fn fragmented_requests_and_strict_chart_responses() {
         },
         None,
         None,
+        None,
     ));
     assert_eq!(
         read_event(&mut peer).await,
@@ -91,6 +191,7 @@ async fn invalid_commands_and_partial_lines_never_reach_the_player() {
         |_| async { panic!("unexpected query") },
         None,
         None,
+        None,
     ));
     read_event(&mut peer).await;
     for invalid in [
@@ -100,6 +201,7 @@ async fn invalid_commands_and_partial_lines_never_reach_the_player() {
         r#"{"cmd":"play","id":1,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}"#,
         r#"{"cmd":"release","id":1,"delay_ms":0}"#,
         r#"{"cmd":"cancel","id":1}"#,
+        r#"{"cmd":"folder.remove","id":1,"folder":"tool"}"#,
         r#"{"cmd":"selected","id":1,"path":"song.bms"}"#,
         r#"{"cmd":"lookup","id":1,"sha256":"x","extra":true}"#,
         r#"{"cmd":"selected","id":-1}"#,
@@ -120,8 +222,9 @@ async fn invalid_commands_and_partial_lines_never_reach_the_player() {
 
 #[test]
 fn control_greeting_requires_playback_and_advertises_cancellation_once() {
-    assert!(hello("nonce".into(), false, true).is_err());
-    let greeting = hello("nonce".into(), true, true).unwrap();
+    assert!(hello("nonce".into(), false, true, false).is_err());
+    assert!(hello("nonce".into(), false, true, true).is_err());
+    let greeting = hello("nonce".into(), true, true, false).unwrap();
     assert_eq!(
         greeting["commands"],
         json!(["selected", "lookup", "can_start", "select", "play", "release", "cancel"])
@@ -130,13 +233,25 @@ fn control_greeting_requires_playback_and_advertises_cancellation_once() {
         greeting["events"],
         json!(["ready", "started", "progress", "finished", "aborted", "cancelled"])
     );
+    let combined = hello("nonce".into(), true, true, true).unwrap();
+    let commands = combined["commands"].as_array().unwrap();
+    let events = combined["events"].as_array().unwrap();
+    assert_eq!(&commands[..7], greeting["commands"].as_array().unwrap());
+    assert_eq!(&events[..6], greeting["events"].as_array().unwrap());
+    assert_eq!(&commands[7..], &["folder.register", "folder.update", "folder.remove"]);
+    assert_eq!(events.len(), 11);
+    assert!(events[6..].iter().all(|e| e.as_str().unwrap().starts_with("folder.")));
 }
 
 #[tokio::test]
-async fn release_and_cancel_do_not_wait_for_play_or_lookup_or_reset_query_pacing() {
-    for cmd in ["play", "lookup"] {
+async fn release_and_cancel_do_not_wait_for_or_reset_regular_request_pacing() {
+    for first in [
+        json!({"cmd":"play","id":7,"sha256":"ab".repeat(32)}),
+        json!({"cmd":"lookup","id":7,"sha256":"ab".repeat(32)}),
+        json!({"cmd":"folder.remove","id":7,"folder":"tool"}),
+    ] {
         let mut pacing = RequestPacing::default();
-        let first = json!({"cmd":cmd,"id":7,"sha256":"ab".repeat(32)}).to_string();
+        let first = first.to_string();
         assert!(pacing.command(first.as_bytes(), true).await.is_some());
         assert!(pacing.regular.is_some());
         // A distant deadline makes a single poll deterministic even on a slow runner.
@@ -254,6 +369,7 @@ async fn pipelined_requests_are_paced_and_line_limit_includes_lf() {
         |_| async { Err(QueryError::Busy) },
         None,
         None,
+        None,
     ));
     read_event(&mut peer).await;
     let mut batch = br#"{"cmd":"selected","id":1}"#.to_vec();
@@ -294,6 +410,7 @@ async fn playback_does_not_cancel_partial_lines_or_restart_pending_queries() {
         },
         Some(rx),
         None,
+        None,
     ));
     assert_eq!(
         read_event(&mut peer).await,
@@ -325,6 +442,7 @@ async fn progress_reuses_the_output_buffer_without_leaking_fields_or_previous_by
         "nonce".into(),
         |_| async { Err(QueryError::Busy) },
         Some(rx),
+        None,
         None,
     ));
     read_event(&mut peer).await;
@@ -368,6 +486,7 @@ async fn closing_playback_disconnects_even_with_an_unanswered_query() {
             std::future::pending()
         },
         Some(rx),
+        None,
         None,
     ));
     read_event(&mut peer).await;

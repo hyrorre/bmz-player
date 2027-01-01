@@ -83,12 +83,23 @@ impl WinitApp {
     }
 
     pub(in crate::app) fn change_select_list(&mut self, action: SelectListAction) -> bool {
+        self.change_select_list_from_depth(action, self.select.folder_stack.len())
+    }
+
+    pub(in crate::app) fn change_select_list_from_depth(
+        &mut self,
+        action: SelectListAction,
+        depth: usize,
+    ) -> bool {
         let navigation = action.is_navigation();
         if navigation && self.select_navigation_pending() {
             return false;
         }
         self.cancel_select_ir_battle_hold();
         if navigation {
+            if let Some(session) = &mut self.integrations.external_folders {
+                session.cancel_check();
+            }
             self.close_select_ir_battle();
         }
         if !self.select_list_load_allowed() {
@@ -96,13 +107,20 @@ impl WinitApp {
             return true;
         }
         self.select.list_loader.request(super::super::select_list_loader::SelectListRequest {
+            external_folders: self.external_folder_catalog().cloned(),
             action,
             app_config: self.boot.app_config.clone(),
             profile_config: self.boot.profile_config.clone(),
             library_path: self.boot.app_paths.library_db.clone(),
             profile_paths: self.boot.profile_paths.clone(),
-            folder_stack: self.select.folder_stack.clone(),
-            selected_index_stack: self.select.selected_index_stack.clone(),
+            folder_stack: self.select.folder_stack.iter().take(depth).cloned().collect(),
+            selected_index_stack: self
+                .select
+                .selected_index_stack
+                .iter()
+                .take(depth)
+                .copied()
+                .collect(),
             selected_index: self.select.selected_index,
             selected_key: self
                 .select
@@ -197,6 +215,9 @@ impl WinitApp {
             }
             self.apply_loaded_select_list(action, result);
         }
+        if self.integrations.external_folders.is_some() {
+            self.poll_external_folders();
+        }
     }
 
     fn apply_loaded_select_list(
@@ -232,6 +253,18 @@ impl WinitApp {
                 return;
             }
         };
+        // A menu can disappear while the worker is opening it. Never install
+        // a removed branch, even for one frame after EOF or joining a room.
+        if external_folders::in_tool_folder(&prepared.folder_stack)
+            && external_folders::list_revision(
+                self.external_folder_catalog().map(Arc::as_ref),
+                &prepared.folder_stack,
+            )
+            .is_none()
+        {
+            self.reload_select_items();
+            return;
+        }
         let folder_changed = self.select.folder_stack != prepared.folder_stack;
         if !folder_changed
             && matches!(action, SelectListAction::Refresh | SelectListAction::RefreshDownloads)
@@ -260,6 +293,13 @@ impl WinitApp {
             &mut self.select.entered_folder_titles,
         );
         self.select.folder_stack = prepared.folder_stack;
+        if let Some(session) = &mut self.integrations.external_folders {
+            session.installed(
+                loaded.folder_revision,
+                &self.select.folder_stack,
+                &mut self.select.entered_folder_titles,
+            );
+        }
         self.select.virtual_folders = loaded.virtual_folders;
         self.select.selected_index_stack = prepared.selected_index_stack;
         self.select.selected_index = prepared.selected_index;

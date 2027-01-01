@@ -18,6 +18,7 @@ use bmz_arena_client::{
 use bmz_arena_proto::{CloseReason, ErrorCode, PlayExtras, RoomId, RoomRules, RoomSettings, Scene};
 
 use super::battle::Battle;
+use crate::app::is_external_text_control;
 use crate::app::pending_state::{AppSceneKind, ResultExitAction};
 
 /// The name shown to the others when the profile has none.
@@ -50,12 +51,7 @@ pub(in crate::app) fn arena_options(
 pub(in crate::app) fn display_text(text: &str, max_chars: usize) -> String {
     text.chars()
         .take(max_chars)
-        .map(|c| match c {
-            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' => ' ',
-            '\u{2066}'..='\u{2069}' => ' ',
-            c if c.is_control() => ' ',
-            c => c,
-        })
+        .map(|c| if is_external_text_control(c) { ' ' } else { c })
         .collect()
 }
 

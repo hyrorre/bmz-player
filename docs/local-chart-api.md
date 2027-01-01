@@ -4,6 +4,7 @@
 ライブラリを照会したりできます。別途有効にすると、通常プレイの進行状況と結果も受け取れます。
 照会と通知は読み取り専用です。信頼できる起動ツールに限り、登録済みの単曲の選択と開始制御を
 追加で許可できます。
+選曲画面に一時的な仮想フォルダーを追加し、操作を受け取る機能も個別に有効にできます。
 
 ## 接続手順
 
@@ -73,10 +74,12 @@ IR 送信除外の判定には保存済みの設定と本体で適用中の設�
 | `missing` | フォルダー、未所持の難易度表項目、未登録・読み取り不能・除外対象の譜面、設定や DB の読み取り失敗など |
 | `busy` | 起動処理中、プロファイル切り替え中、選曲画面から一時的に Viewer を開いている間、終了処理中など。`selected` では演奏中、選曲リストの切り替え中、検索入力中なども該当 |
 | `invalid` | SHA-256 が 16 進数 64 桁ではない場合や、`delay_ms` が 32 ビット符号なし整数の範囲内で 10,000 を超えた場合は要求の `id` を返す。未対応のコマンド、余分な項目、型の不一致、JSON の構文エラーなどは `id: null` を返す |
-| `stale` | 開始制御で古い予約番号を使った場合や、許可・取り消しができる段階を外れた場合 |
+| `stale` | 開始制御で古い予約番号を使った場合や、許可・取り消しができる段階を外れた場合。仮想フォルダーの二重登録や、未登録のフォルダーの更新・解除 |
+| `limit` | 登録できる仮想フォルダーの上限を超えた場合 |
 
 LF を含めて 1 行 8,192 バイトまで受け付けます。上限までに LF が届かなかった場合は応答せずに切断します。
-接続・送信（各 3 秒）や要求への応答待ち（制御を含めて 1 件 10 秒）がタイムアウトした場合も通信を終了します。
+接続・送信と仮想フォルダーの登録・更新・解除には、それぞれ3秒の制限があります。
+譜面照会と開始制御の応答待ちは1件10秒までです。いずれも時間切れで接続を閉じます。
 切断後も実行中のファイル読み取りが続くことがありますが、BMZ Player の終了時にはその完了を待ちません。
 要求待ちに時間制限はありません。
 
@@ -84,9 +87,10 @@ LF を含めて 1 行 8,192 バイトまで受け付けます。上限までに 
 
 スコアを共有する場合に限り、起動ツールから子プロセスに `BMZ_COMPANION_V1` と併せて
 `BMZ_COMPANION_PLAYBACK=1` を渡してください。通知だけを有効にしても接続しません。
-未指定の場合や値が `1` 以外の場合は、これまでどおり照会だけを受け付けます。
+未指定の場合や値が `1` 以外の場合は、演奏通知を送りません。
 
-通知を有効にすると `hello` に `events` が加わります。対応しているかどうかはこの項目で確認できます。
+演奏通知を有効にすると `hello.events` に `ready`、`started`、`progress`、`finished`、`aborted` が加わります。
+仮想フォルダーだけを有効にした場合も `events` があるため、使いたい通知の名前を確認してください。
 追加の要求は不要です。起動ツールは接続中、要求の有無にかかわらず読み取りを続けてください。
 通知は照会の応答の間にも届きます。照会の応答には `id`、演奏通知には `play_id` が付きます。
 
@@ -271,6 +275,95 @@ LR2 ルールでは、採点中に CONSTANT をオンにしたり、譜面の分
   `release` と `cancel` は処理中の照会や先に届いた要求を追い越しません。
   開始許可や取り消しの直前に照会をまとめて送ると、受理が遅れます。
 
+## 外部ツールの仮想フォルダー（任意）
+
+起動ツールから子プロセスに `BMZ_COMPANION_V1` と併せて `BMZ_COMPANION_FOLDERS=1` を渡します。
+演奏通知や開始制御とは別に有効にできます。通常の選曲方法とスキンをそのまま使えます。
+起動ツールは `hello.commands` に以下の3コマンドがあることを確認し、要求への応答以外に
+`hello.events` で案内された通知も受け取ってください。
+仮想フォルダーだけを有効にした場合の最初の1行を示します。
+
+```json
+{"event":"hello","version":1,"token":"<起動時のトークン>","commands":["selected","lookup","folder.register","folder.update","folder.remove"],"events":["folder.opened","folder.closed","folder.selection_changed","folder.activated","folder.error"]}
+```
+
+### 登録・更新・解除
+
+```json
+{"cmd":"folder.register","id":3,"folder":"practice","title":"Practice","items":[{"type":"browse","item":"pick","title":"Select music"},{"type":"action","item":"clear","title":"Clear"}]}
+{"event":"folder.registered","id":3,"folder":"practice","revision":1}
+{"cmd":"folder.update","id":4,"folder":"practice","title":"Practice","items":[{"type":"chart","item":"last","title":"Last song","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},{"type":"label","item":"hint","title":"One song selected"}]}
+{"event":"folder.updated","id":4,"folder":"practice","revision":2}
+{"cmd":"folder.remove","id":5,"folder":"practice"}
+{"event":"folder.removed","id":5,"folder":"practice","revision":3}
+```
+
+登録すると選曲ルートの先頭に `folder` 順で並びます。更新時はタイトルと項目をまとめて置き換えます。
+項目は指定した順に表示し、同じ `item` があれば更新後もその行を選択します。
+応答は定義を受け付けたことを示します。表示中の項目の変更は、一覧を読み直してから反映します。
+古い表示で決定しても、更新後の項目は実行しません。別のフォルダーの変更で操作を中断することはありません。
+演奏中に受けた変更は、選曲画面に戻ってから一覧に反映します。
+
+- `browse` で曲を探している間は、更新後も同じ `item` が `browse` なら、開いている場所を保ちます。
+  その項目を削除したり種類を変えたりすると、項目の一覧に戻ります。フォルダー自体の解除時は選曲ルートに戻ります。
+- 開始制御も有効な場合、`select` が成功すると、選んだ譜面を通常の選曲一覧で表示します。
+  `browse` で既に同じ曲にカーソルがある場合も、ツールのフォルダーを閉じます。決定の通知は送りません。
+- [アリーナ](arena.md)への入室要求から退室までと、コースの作成中は、ツールのフォルダーを閉じて非表示にします。
+  接続中は登録・更新・解除を受け付け、通常の選曲に戻ると最新の定義を表示します。
+
+### 指定できる値
+
+- 1接続に最大8フォルダー、各1〜32項目です。要求はLFを含めて1行8,192バイト以内に収めてください。
+- `folder` と `item` は半角英数字と `.`、`_`、`-` からなる1〜64文字です。同じフォルダーで `item` は重複できません。
+- `title` は1〜96文字です。空白だけの文字列、制御文字、改行や文字の向きを変える文字
+  （U+061C、U+200E、U+200F、U+2028〜U+202E、U+2066〜U+2069）は使えません。
+  タイトルは表示用です。パス、スクリプト、任意のキー操作を指定する機能はありません。
+- `sha256` は `chart` に限り指定できます。省略する項目には `null` を入れずにキーごと省いてください。
+- 登録済みの ID の再登録、未登録の ID の更新や解除には `stale`、フォルダー数の超過には `limit`、
+  項目やタイトルの不備には `invalid` を返します。エラー時は以前の定義を維持します。
+
+| `type` | 決定時の動作 |
+| --- | --- |
+| `action` | 選んだ項目をツールに通知します。操作の意味はツール側で決めます。 |
+| `label` | 表示だけに使います。決定しても通知しません。 |
+| `browse` | 有効な曲フォルダーを開きます。共有可能な曲を決定すると、その譜面を通知して項目の一覧に戻ります。 |
+| `chart` | `sha256` で指定した譜面を照会し、共有可能な場合に通知します。この種類のみ `sha256` が必須で、`title` を省略するとハッシュを表示します。 |
+
+### 操作の通知
+
+```json
+{"event":"folder.opened","folder":"practice","item":"pick","revision":1}
+{"event":"folder.selection_changed","folder":"practice","item":"pick","revision":1}
+{"event":"folder.activated","folder":"practice","item":"pick","revision":1,"sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","title":"Example"}
+{"event":"folder.selection_changed","folder":"practice","item":"clear","revision":1}
+{"event":"folder.activated","folder":"practice","item":"clear","revision":1}
+{"event":"folder.closed","folder":"practice","item":"clear","revision":1}
+```
+
+`revision` は接続内で登録・更新・解除を受け付けるたびに増える番号です。
+操作の通知には対象フォルダーの登録・更新時の番号が付きます。最新の番号を `folder` ごとに記録してください。
+別のフォルダーを更新しても、対象フォルダーの番号は変わりません。
+通知には要求の `id` がなく、応答を待つ間にも届きます。古い定義の操作は無視してください。
+開いたとき、選択中の項目や定義が変わったとき、決定したとき、閉じたときに通知します。
+選択中のフォルダーを解除した場合も、閉じた通知には最後に表示した定義の番号が付きます。
+項目の変化はフレーム単位で確認するため、途中の行が省略されることがあります。
+
+`browse` で通過した曲やディレクトリは通知しません。`browse` と `chart` で決定した譜面は、
+通常の照会と同じ条件で IR 送信除外を確認します。共有できない場合は `folder.error` と
+`code: "missing"` を、照会中で受け付けられない場合や確認が3秒以内に終わらない場合は
+`code: "busy"` を通知します。どちらのエラーにも曲名やハッシュは含めません。
+
+```json
+{"event":"folder.error","folder":"practice","item":"pick","revision":1,"code":"missing"}
+```
+
+確認中の再決定は無視します。対象のフォルダーを更新した場合や、別の項目や曲に移った場合、
+選曲画面を離れた場合などには、確認中の通知を取り消します。元の曲に戻っても、改めて決定が必要です。
+
+操作通知の送信待ちは演奏通知とは別に最大16件です。満杯になった場合は接続を閉じます。
+フォルダーを有効にした場合も、要求の先読みは最大32行です。切断後はフォルダーの操作を受け付けません。
+定義はメモリ上にだけ保持し、切断時に破棄します。
+
 ## 実装と動作確認
 
 本体内の連携機能からは `app/chart_query.rs` の `Query::execute` を呼び出せます。
@@ -298,7 +391,7 @@ TCP 接続と JSON の処理は `app/companion.rs` が担当します。
 照会には `missing` を返し、演奏通知は省略します。演奏中のフレームごとの照会は行いません。
 
 ```sh
-cargo test -p bmz-player --locked --lib -- app::chart_query:: app::companion:: app::playback:: app::start_control:: chart_query_snapshot registered_chart_jump kaleid_owned_keys_and_difficulty_jump_respect_the_enabled_library
+cargo test -p bmz-player --locked --lib -- app::chart_query:: app::companion:: app::playback:: app::start_control:: app::external_folders:: chart_query_snapshot registered_chart_jump kaleid_owned_keys_and_difficulty_jump_respect_the_enabled_library
 ```
 
 前の演奏の通知がリトライに混じらないこと、入退室との排他、選曲の取り消しも確認できます。
@@ -310,6 +403,19 @@ RUST_MIN_STACK=33554432 xvfb-run -a cargo test -p bmz-player --locked --lib app:
 RUST_MIN_STACK=33554432 xvfb-run -a cargo test -p bmz-player --locked --lib a_room_takes_priority_over_a_pending_request_until_it_is_left -- --ignored --test-threads=1
 RUST_MIN_STACK=33554432 xvfb-run -a cargo test -p bmz-player --locked --lib a_late_list_cannot_move_the_cursor_after_escape_or_disconnect -- --ignored --test-threads=1
 RUST_MIN_STACK=33554432 xvfb-run -a cargo test -p bmz-player --locked --lib selection_moves_to_the_verified_copy_when_the_current_file_was_replaced -- --ignored --test-threads=1
+```
+
+仮想フォルダーのテストでは、項目の更新と選択位置、決定後のカーソル移動、スキンの決定ボタン、
+アリーナ入退室時の切り替えを確認します。各テストに別のウィンドウイベントループを用意します。
+
+```sh
+for test in menu_edits_preserve_focus_and_do_not_reload_an_unrelated_list \
+    a_late_browse_result_cannot_confirm_a_different_cursor_or_leave_the_folder \
+    skin_confirmations_leave_the_session_mode_and_play_state_untouched \
+    a_room_owns_select_until_leave_and_external_edits_survive
+do
+    RUST_MIN_STACK=33554432 xvfb-run -a cargo test -p bmz-player --locked --lib "$test" -- --ignored --test-threads=1 || exit 1
+done
 ```
 
 Unix 環境では、テスト用の `config.toml` を一時的に FIFO に置き換えて照会を待たせる回帰テストも実行します。

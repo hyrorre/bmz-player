@@ -341,7 +341,7 @@ impl WinitApp {
         Some(if !self.can_start_registered_chart() {
             Outcome::Busy
         } else if let Stage::Navigating(target) = pending.stage
-            && self.selected_chart_row().is_some_and(|row| target.matches(row))
+            && self.chart_jump_complete(target)
         {
             Outcome::Selected
         } else {

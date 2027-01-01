@@ -335,6 +335,10 @@ impl WinitApp {
             || self.view_state() != AppViewState::Select
             || self.current_scene_kind() != AppSceneKind::Select
             || self.select_navigation_pending()
+            // Joining a room closes the tool picker. Wait for its parent
+            // before saving the place to restore when this proposal ends.
+            || (external_folders::in_tool_folder(&self.select.folder_stack)
+                && self.select.list_loader.loading())
             // A load asked for now would be put off and forgotten.
             || self.jobs.profile_change.is_some()
             || self.ui.egui.as_ref().is_some_and(|ui| ui.blocks_game_input(false))
@@ -355,7 +359,7 @@ impl WinitApp {
             }
         } else if !cursor.moved {
             let target = ChartJumpTarget::Hash(cursor.sha256);
-            if self.selected_chart_row().is_some_and(|row| target.matches(row)) {
+            if self.chart_jump_complete(target) {
                 cursor.moved = true;
             } else {
                 if cursor.from.is_none() {

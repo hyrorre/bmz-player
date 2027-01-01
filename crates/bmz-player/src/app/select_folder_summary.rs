@@ -261,6 +261,9 @@ impl SelectFolderSummaryRuntime {
     }
 
     fn request(&mut self, path: &str, kind: SelectRowKind) {
+        if super::external_folders::is_external_path(path) {
+            return;
+        }
         let key = cache_key(path, kind, self.ln_policy, self.rule_mode);
         match self.requests.get(&key) {
             Some(SummaryRequestState::Ready) => return,
@@ -443,6 +446,9 @@ fn cache_key(
 }
 
 fn current_folder_summary_target(path: &str) -> Option<(&str, SelectRowKind)> {
+    if super::external_folders::is_external_path(path) {
+        return None;
+    }
     if path.starts_with(TABLE_ROOT_PATH) {
         return match parse_table_path(path) {
             Some(TablePath::Table { .. } | TablePath::Level { .. }) => {

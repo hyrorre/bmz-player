@@ -3,6 +3,7 @@ use crate::screens::select_model::{SelectCollectionCache, VirtualFolderCatalog};
 use bmz_gameplay::input::backend::monotonic_timestamp_ns;
 
 pub(super) struct SelectListRequest {
+    pub external_folders: Option<Arc<external_folders::Catalog>>,
     pub action: SelectListAction,
     pub app_config: crate::config::app_config::AppConfig,
     pub profile_config: crate::config::profile_config::ProfileConfig,
@@ -19,6 +20,7 @@ pub(super) struct SelectListRequest {
 }
 
 pub(super) struct LoadedSelectList {
+    pub folder_revision: u64,
     pub prepared: Option<PreparedSelectList>,
     pub virtual_folders: Result<VirtualFolderCatalog, String>,
     pub lr2_select_cache: super::select_same_folder::Lr2SelectCache,
@@ -350,6 +352,13 @@ fn load_with_cache(
         request.selected_index,
         request.selected_key.clone(),
         |stack| {
+            if let Some(rows) = external_folders::menu(
+                request.external_folders.as_deref(),
+                stack,
+                &request.app_config,
+            ) {
+                return Ok((rows, mode));
+            }
             // Folder-only rows already have their display order and key/difficulty filters keep them.
             if let Some(path) = stack.last() {
                 if let Some(items) =
@@ -394,7 +403,12 @@ fn load_with_cache(
                 if jump { SelectDifficultyFilter::All } else { request.difficulty },
                 request.sort,
             )
-            .map(|(items, resolved)| {
+            .map(|(mut items, resolved)| {
+                if stack.is_empty()
+                    && let Some(catalog) = &request.external_folders
+                {
+                    catalog.prepend_roots(&mut items);
+                }
                 // A direct chart jump opens a related-song view without
                 // changing the filters saved for the parent list.
                 (items, if jump { mode } else { resolved })
@@ -449,7 +463,13 @@ fn load_with_cache(
             );
         }
     }
-    Ok(LoadedSelectList { prepared, virtual_folders, lr2_select_cache })
+    let folder_revision = prepared
+        .as_ref()
+        .and_then(|list| {
+            external_folders::list_revision(request.external_folders.as_deref(), &list.folder_stack)
+        })
+        .unwrap_or_default();
+    Ok(LoadedSelectList { prepared, virtual_folders, lr2_select_cache, folder_revision })
 }
 
 #[cfg(test)]
@@ -464,6 +484,7 @@ mod tests {
 
     pub(super) fn request(boot: &BootstrappedApp, action: SelectListAction) -> SelectListRequest {
         SelectListRequest {
+            external_folders: None,
             action,
             app_config: boot.app_config.clone(),
             profile_config: boot.profile_config.clone(),
