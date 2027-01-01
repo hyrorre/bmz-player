@@ -210,6 +210,35 @@ pub fn difficulty_table_text_for_chart_with_active_sources(
     Ok(choose_difficulty_table_text(sha256_entries, source_order, source_hint))
 }
 
+/// The library layout selects the profile settings and slot before the
+/// replay restores its own #RANDOM branch, which can have a different layout.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ReplaySlotSelection {
+    pub source_mode: KeyMode,
+    pub key: ScoreKey,
+}
+
+impl ReplaySlotSelection {
+    pub(crate) fn for_chart(
+        chart: &ChartListItem,
+        profile: &crate::config::profile_config::ProfileConfig,
+        double_option: crate::select_options::DoubleOption,
+    ) -> Self {
+        let source = chart.source_key_mode().unwrap_or(bmz_core::key_mode::SourceKeyMode::K7);
+        let settings = profile.source_options_for(source);
+        let mode = chart.mode_for_rule(settings.rule_mode).unwrap_or(source);
+        Self {
+            source_mode: source.raw(),
+            key: ScoreKey::with_options(
+                chart.sha256,
+                score_ln_policy(settings.ln_mode_policy, chart.ln_profile),
+                double_option.normalize_for_key_mode(mode).score_bucket(),
+                settings.rule_mode,
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectChartRow {
     pub chart: Option<ChartListItem>,

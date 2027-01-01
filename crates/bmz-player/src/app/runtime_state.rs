@@ -307,6 +307,7 @@ pub(super) struct ResultRuntimeState {
 pub(super) struct PreparedCourseFinish {
     pub(super) course_id: i64,
     pub(super) course_result: CourseResultSummary,
+    pub(super) replay_save_failed: bool,
     pub(super) course_hash: Option<String>,
     pub(super) rian_course_hash_v1: Option<String>,
     pub(super) bms_ir_course_key: Option<String>,

@@ -800,14 +800,11 @@ impl WinitApp {
             self.course_editor_cache.reload_requirements(visible, &query);
 
         if reload_courses {
-            let courses = self.boot.library_db.list_courses().unwrap_or_else(|error| {
-                tracing::error!(%error, "failed to load courses for editor");
-                Vec::new()
-            });
-            let titles = self.boot.library_db.course_chart_titles().unwrap_or_else(|error| {
-                tracing::error!(%error, "failed to load course chart titles for editor");
-                ChartTitles::new()
-            });
+            let (courses, titles) =
+                self.boot.library_db.courses_with_chart_titles().unwrap_or_else(|error| {
+                    tracing::error!(%error, "failed to load courses and chart titles for editor");
+                    Default::default()
+                });
             self.course_editor_cache.set_courses(courses, titles);
             if let Some(egui) = &mut self.ui.egui {
                 egui.refresh_course_editor_selection(&self.course_editor_cache.data);

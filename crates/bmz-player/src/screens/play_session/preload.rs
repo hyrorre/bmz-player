@@ -2715,6 +2715,7 @@ pub fn scored_note_count_for_chart(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScoredChartMetrics {
+    pub identity: bmz_core::chart::ChartIdentity,
     pub total_notes: u32,
     pub ln_mode: Option<LongNoteMode>,
     pub source_ln_profile: ChartLnProfile,
@@ -2723,6 +2724,7 @@ pub struct ScoredChartMetrics {
 
 pub fn scored_chart_metrics_from_prepared(prepared: &PreparedPlayChart) -> ScoredChartMetrics {
     ScoredChartMetrics {
+        identity: prepared.chart.identity.clone(),
         total_notes: scored_note_count(&prepared.chart),
         ln_mode: played_ln_mode(prepared.source_ln_profile, prepared.score_key.ln_policy),
         source_ln_profile: prepared.source_ln_profile,
@@ -2746,6 +2748,7 @@ pub fn scored_chart_metrics_for_chart(
         apply_legacy_source_timing(library_db, &source, &mut import, options, None)?;
     let imported = transform_chart_import_with_source(import, legacy_source, options)?;
     Ok(ScoredChartMetrics {
+        identity: imported.chart.identity.clone(),
         total_notes: scored_note_count(&imported.chart),
         ln_mode: played_ln_mode(imported.source_ln_profile, imported.score_key.ln_policy),
         source_ln_profile: imported.source_ln_profile,

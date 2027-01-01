@@ -24,6 +24,8 @@ pub struct ActiveCourseSession {
     pub(crate) ir_charts: Vec<crate::ir::folder_privacy::CourseIrChart>,
     pub(crate) folder_ir_disabled: bool,
     pub course_id: i64,
+    /// The same library ID can refer to a different definition after import.
+    pub(crate) course_source: String,
     pub definition: CourseDefinition,
     /// Runtime profile setting captured when this attempt starts.
     pub ln_policy_setting: LnPolicySetting,
@@ -552,6 +554,7 @@ pub(crate) mod tests {
                 CourseEntryResult {
                     chart_id: i as i64 + 1,
                     finished: FinishedPlaySession {
+                        chart_path: None,
                         comparisons: Vec::new(),
                         display_index: 0,
                         conditional_reference_total: None,
@@ -607,6 +610,7 @@ pub(crate) mod tests {
         ActiveCourseSession {
             ir_charts: Vec::new(),
             folder_ir_disabled: false,
+            course_source: "test".into(),
             course_id,
             definition: CourseDefinition {
                 key: "test#0".to_string(),
@@ -817,6 +821,7 @@ pub(crate) mod tests {
                 CourseEntryResult {
                     chart_id: i as i64 + 1,
                     finished: FinishedPlaySession {
+                        chart_path: None,
                         comparisons: Vec::new(),
                         display_index: 0,
                         conditional_reference_total: None,
@@ -847,6 +852,7 @@ pub(crate) mod tests {
         ActiveCourseSession {
             ir_charts: Vec::new(),
             folder_ir_disabled: false,
+            course_source: "test".into(),
             course_id: 1,
             definition: CourseDefinition {
                 key: "test#0".to_string(),
