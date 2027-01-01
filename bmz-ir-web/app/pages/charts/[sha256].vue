@@ -182,7 +182,6 @@ const {
 const toast = useToast()
 const chartDeleteModalOpen = ref(false)
 const chartDeleteScope = ref<'bucket' | 'all_buckets'>('bucket')
-const chartDeleteDoubleOption = ref<IrDoubleOption>('off')
 const chartDeleteDoubleOptions: Array<{ label: string; value: IrDoubleOption }> = [
   { label: 'OFF', value: 'off' },
   { label: 'BATTLE', value: 'battle' },
@@ -214,47 +213,24 @@ const singleDeleteModalOpen = computed({
 const singleDeletePending = ref(false)
 const singleDeleteError = ref('')
 
-const explicitBucketTarget = computed(() => {
-  const resolvedRule = ruleQuery.value.rule_mode
-  const resolvedLn = lnPolicies.value.length
-    ? ruleQuery.value.ln_policy
-    : (selfBestEntry.value?.score.ln_policy ?? 'AutoLn')
-  if (!resolvedRule || !resolvedLn) return null
-  return {
-    ln_policy: resolvedLn,
-    double_option: chartDeleteDoubleOption.value,
-    rule_mode: resolvedRule,
-    scoring: 'bms_ex_score_v1' as const,
-  }
-})
+const {
+  doubleOption: chartDeleteDoubleOption,
+  selectedLn: chartDeleteLn,
+  available: canSelectBucket,
+  candidates: chartDeleteBuckets,
+  target: explicitBucketTarget,
+  count: explicitBucketDeleteCount,
+} = useChartDeleteBucket(chartDeleteSummary, ruleQuery, () => lnPolicies.value.length > 0)
 
 const explicitBucketLabel = computed(() => {
-  const target = explicitBucketTarget.value
-  if (!target) return ''
+  const rule = ruleQuery.value.rule_mode
+  if (!rule) return ''
+  const ln = ruleQuery.value.ln_policy ?? explicitBucketTarget.value?.ln_policy
   const doubleLabel =
-    chartDeleteDoubleOptions.find((opt) => opt.value === target.double_option)?.label ??
-    target.double_option
-  const parts = [
-    ...(lnPolicies.value.length ? [lnPolicyLabel(target.ln_policy)] : []),
-    ruleModeLabel(target.rule_mode),
-    doubleLabel,
-  ]
+    chartDeleteDoubleOptions.find((opt) => opt.value === chartDeleteDoubleOption.value)?.label ??
+    chartDeleteDoubleOption.value
+  const parts = [...(ln ? [lnPolicyLabel(ln)] : []), ruleModeLabel(rule), doubleLabel]
   return parts.join(' / ')
-})
-
-const explicitBucketDeleteCount = computed<number | null>(() => {
-  const summary = chartDeleteSummary.value
-  const target = explicitBucketTarget.value
-  if (!summary || !target) return null
-  return (
-    summary.buckets.find(
-      (bucket) =>
-        bucket.ln_policy === target.ln_policy &&
-        bucket.double_option === target.double_option &&
-        bucket.rule_mode === target.rule_mode &&
-        bucket.scoring === target.scoring,
-    )?.count ?? 0
-  )
 })
 
 const allBucketsDeleteCount = computed<number | null>(() => {
@@ -303,7 +279,7 @@ function openChartDeleteModal() {
   chartDeleteError.value = ''
   confirmAllBucketsDelete.value = false
   chartDeleteDoubleOption.value = 'off'
-  chartDeleteScope.value = explicitBucketTarget.value ? 'bucket' : 'all_buckets'
+  chartDeleteScope.value = canSelectBucket.value ? 'bucket' : 'all_buckets'
   chartDeleteModalOpen.value = true
   void loadChartDeleteSummary()
 }
@@ -325,9 +301,9 @@ async function executeChartScoreDelete() {
   chartDeleteError.value = ''
   try {
     const body =
-      chartDeleteScope.value === 'bucket' && explicitBucketTarget.value
-        ? { scope: 'bucket', ...explicitBucketTarget.value }
-        : { scope: 'all_buckets' }
+      chartDeleteScope.value === 'all_buckets'
+        ? { scope: 'all_buckets' }
+        : { scope: 'bucket', ...explicitBucketTarget.value }
     const result = await $fetch<{ deleted_count: number }>(
       `/api/v1/charts/${summary.chart_sha256}/self-scores`,
       {
@@ -729,7 +705,7 @@ useSeoMeta({ title: () => detail.value?.chart.title ?? t('chart.title') })
               <p class="font-medium">{{ detail.chart.title }}</p>
 
               <div class="space-y-3 rounded-lg border border-default p-3">
-                <div v-if="explicitBucketTarget" class="space-y-2">
+                <div v-if="canSelectBucket" class="space-y-2">
                   <label class="flex cursor-pointer items-start gap-2">
                     <input v-model="chartDeleteScope" type="radio" value="bucket" class="mt-1" />
                     <span>
@@ -742,7 +718,7 @@ useSeoMeta({ title: () => detail.value?.chart.title ?? t('chart.title') })
                       </span>
                     </span>
                   </label>
-                  <div v-if="chartDeleteScope === 'bucket'" class="pl-6">
+                  <div v-if="chartDeleteScope === 'bucket'" class="space-y-2 pl-6">
                     <UFormField
                       :label="t('scoreDelete.doubleOptionLabel')"
                       orientation="horizontal"
@@ -754,6 +730,17 @@ useSeoMeta({ title: () => detail.value?.chart.title ?? t('chart.title') })
                         class="w-36"
                       />
                     </UFormField>
+                    <fieldset v-if="chartDeleteBuckets.length > 1" class="space-y-1">
+                      <legend>LN</legend>
+                      <label
+                        v-for="bucket in chartDeleteBuckets"
+                        :key="bucket.ln_policy"
+                        class="flex cursor-pointer items-center gap-2"
+                      >
+                        <input v-model="chartDeleteLn" type="radio" :value="bucket.ln_policy" />
+                        {{ lnPolicyLabel(bucket.ln_policy) }} ({{ bucket.count }})
+                      </label>
+                    </fieldset>
                   </div>
                 </div>
                 <p v-else class="text-xs text-muted">
