@@ -47,7 +47,7 @@ fn entering_play_discards_an_unpublished_result_before_loading_completes() {
     app.enter_play_scene(chart_id, Default::default(), app.decide_snapshot_for_chart(chart_id));
     assert!(app.play.pending_play_start.is_some());
     assert!(app.play.active_play.is_none());
-    let reply = allow.send(());
+    let reply = allow.send(Ok(()));
     app.publish_playback_events();
     assert!(rx.is_empty());
     assert!(reply.is_err());

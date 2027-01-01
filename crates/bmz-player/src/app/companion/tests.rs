@@ -307,6 +307,26 @@ async fn disabled_or_invalid_control_commands_still_wait_with_ordinary_requests(
 }
 
 #[test]
+fn cancellation_replies_only_disclose_the_request_id_and_reason() {
+    assert_eq!(
+        control_reply(7, Outcome::Cancelled),
+        json!({"event":"cancelled","id":7,"reason":"requested"})
+    );
+    for (reason, code) in [
+        (CancelReason::User, "user"),
+        (CancelReason::Settings, "settings"),
+        (CancelReason::Unavailable, "unavailable"),
+        (CancelReason::LoadFailed, "load_failed"),
+        (CancelReason::Timeout, "timeout"),
+        (CancelReason::Busy, "busy"),
+    ] {
+        let event = playback::Event::Cancelled(AttemptId(7), reason);
+        assert_eq!(json!(event.into_message()), json!({"event":"cancelled","id":7,"reason":code}));
+    }
+    assert_eq!(control_reply(7, Outcome::Stale), json!({"event":"error","id":7,"code":"stale"}));
+}
+
+#[test]
 fn control_never_accepts_paths_modes_or_unbounded_delays() {
     for invalid in [
         json!({"cmd":"play","id":3,"path":"song.bms","sha256":"00".repeat(32)}),

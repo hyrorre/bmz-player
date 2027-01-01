@@ -14,7 +14,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 use super::chart_query::{ChartInfo, Query, QueryError};
 use super::external_folders::{self as folders, Definition, Edit};
 use super::playback;
-use super::start_control::{Action, MAX_DELAY_MS, Outcome};
+use super::start_control::{Action, CancelReason, MAX_DELAY_MS, Outcome};
 use super::{AppUserEvent, WinitApp};
 use crate::storage::common::hex_to_hash;
 use bmz_arena_proto::AttemptId;
@@ -373,7 +373,9 @@ fn control_reply(id: u64, result: Outcome) -> Value {
         Outcome::Selected => json!({"event":"selected","id":id}),
         Outcome::Loading => json!({"event":"loading","id":id}),
         Outcome::Released => json!({"event":"released","id":id}),
-        Outcome::Cancelled => json!({"event":"cancelled","id":id}),
+        Outcome::Cancelled => {
+            json!(playback::Event::Cancelled(AttemptId(id), CancelReason::Requested).into_message())
+        }
         Outcome::Busy => json!({"event":"error","id":id,"code":"busy"}),
         Outcome::Missing => json!({"event":"error","id":id,"code":"missing"}),
         Outcome::Stale => json!({"event":"error","id":id,"code":"stale"}),

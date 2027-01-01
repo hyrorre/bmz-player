@@ -5,7 +5,7 @@ use crate::app::arena_flow::battle::StartRun;
 use crate::app::arena_flow::state::{ArenaPhase, ArenaRuntime, LeaveRequest};
 use crate::app::arena_flow::tests::FakePort;
 use crate::app::input_runtime::ControlInputEvent;
-use crate::app::tests::arena::with_select_app;
+use crate::app::tests::arena::{open_play, with_select_app};
 use crate::app::tests::{finish_select_list_load, select_chart_row};
 use winit::event::ElementState;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -18,6 +18,90 @@ fn dispatch(app: &mut WinitApp, action: Action) -> oneshot::Receiver<Outcome> {
 
 fn expect(app: &mut WinitApp, action: Action, outcome: Outcome) {
     assert_eq!(dispatch(app, action).try_recv().unwrap(), outcome);
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn cancelling_a_reservation_reports_only_the_first_cause() {
+    with_select_app(|mut app, chart_id, _| {
+        let (events, mut rx) = playback::channel();
+        app.integrations.playback = Some(events);
+        let begin = |app: &mut WinitApp, id| {
+            app.enter_play_scene(
+                chart_id,
+                Default::default(),
+                app.decide_snapshot_for_chart(chart_id),
+            );
+            app.control.gate = Some(Gate {
+                id: AttemptId(id),
+                generation: app.play.play_preload_generation,
+                ..gate(Instant::now(), Phase::Loading)
+            });
+        };
+        begin(&mut app, 1);
+        expect(&mut app, Action::Cancel(AttemptId(1)), Outcome::Cancelled);
+        expect(&mut app, Action::Cancel(AttemptId(1)), Outcome::Stale);
+        assert!(rx.is_empty(), "the command reply already reports the cancellation");
+
+        begin(&mut app, 2);
+        app.reject_controlled_start(AttemptId(1), CancelReason::Unavailable);
+        assert!(app.control.reserved());
+        app.control.gate.as_mut().unwrap().deadline = Instant::now();
+        expect(&mut app, Action::Cancel(AttemptId(2)), Outcome::Stale);
+
+        begin(&mut app, 3);
+        app.abort_failed_play_start("private file name");
+        begin(&mut app, 4);
+        app.play.play_preload_generation += 1;
+        app.poll_play_control();
+        assert!(app.play.pending_play_start.is_some(), "keep the replacement");
+        app.abort_pending_play_start();
+
+        begin(&mut app, 5);
+        assert!(app.stop_play_like_escape("test"));
+        app.poll_play_control();
+        for (id, reason) in [(2, "timeout"), (3, "load_failed"), (4, "busy"), (5, "user")] {
+            let event = rx.try_recv().unwrap().into_message();
+            assert_eq!(
+                serde_json::json!(event),
+                serde_json::json!({"event":"cancelled","id":id,"reason":reason})
+            );
+        }
+        assert!(rx.is_empty());
+    });
+}
+
+#[test]
+#[ignore = "requires audio output and its own Winit event loop"]
+fn expand_judge_and_private_charts_explain_cancellation_before_ready() {
+    with_select_app(|mut app, chart_id, _| {
+        let (events, mut rx) = playback::channel();
+        app.integrations.playback = Some(events);
+        let audio = crate::audio::AudioRuntime::open(&app.boot.app_config.audio).unwrap();
+        let hash = app.boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap().unwrap();
+        for (id, reason) in [(1, "settings"), (2, "unavailable")] {
+            let mut options = app.play_start_options();
+            options.assist.expand_judge = id == 1;
+            options.assist.key_pgreat_rate = 400;
+            open_play(&mut app, &audio, chart_id, options);
+            app.play.active_play.as_mut().unwrap().running.ir_privacy.disabled = id == 2;
+            app.control.gate = Some(Gate {
+                id: AttemptId(id),
+                hash,
+                generation: app.play.play_preload_generation,
+                ..gate(Instant::now(), Phase::Loading)
+            });
+            assert!(!app.permit_ready(Duration::ZERO));
+            assert!(!app.control.reserved());
+            assert!(app.play.active_play.is_none());
+            let event = rx.try_recv().unwrap().into_message();
+            assert_eq!(
+                serde_json::json!(event),
+                serde_json::json!({"event":"cancelled","id":id,"reason":reason})
+            );
+            assert!(rx.is_empty());
+        }
+    });
 }
 
 #[test]

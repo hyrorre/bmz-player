@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod retry;
 
-fn prepare(events: &mut Publisher, rule: RuleMode) -> oneshot::Sender<()> {
+fn prepare(events: &mut Publisher, rule: RuleMode) -> oneshot::Sender<Permission> {
     events.cancel();
     let (allow, check) = oneshot::channel();
     events.attempt = Some(Attempt {
@@ -82,7 +82,7 @@ fn expand_judge_only_suppresses_events_when_it_disables_score_updates() {
     assert!(rx.is_empty());
 
     let (_, allow) = events.begin_check(&session(100), None).unwrap();
-    allow.send(()).unwrap();
+    allow.send(Ok(())).unwrap();
     events.observe(false, Instant::now(), |_| unreachable!());
     let ready = read(&mut rx);
     assert_eq!(ready["event"], "ready");
@@ -116,7 +116,7 @@ fn lr2_constant_during_play_discards_pending_events_or_aborts_once() {
         game.rule_mode = RuleMode::Lr2;
         game.state = PlayState::Ready;
         let (_, allow) = events.begin_check(&game, None).unwrap();
-        allow.send(()).unwrap();
+        allow.send(Ok(())).unwrap();
         game.state = PlayState::Playing;
         if published {
             events.publish_frame(
@@ -134,7 +134,10 @@ fn lr2_constant_during_play_discards_pending_events_or_aborts_once() {
         game.set_constant_enabled(false);
         let session = PlaySessionObservation::from_session(&game);
         assert!(!session.result_assist.score_update_enabled());
-        events.publish_frame(&session, false, || false, Some(&frame), None);
+        assert_eq!(
+            events.publish_frame(&session, false, || false, Some(&frame), None),
+            Some(CancelReason::Settings)
+        );
         if published {
             assert_eq!(read(&mut rx), json!({"event":"aborted","play_id":1}));
         }
@@ -174,7 +177,7 @@ fn lr2_auto_scratch_stops_events_when_the_selected_branch_adds_a_scratch_mine() 
     .session;
     let (mut events, mut rx) = channel();
     let (_, allow) = events.begin_check(&game, None).unwrap();
-    allow.send(()).unwrap();
+    allow.send(Ok(())).unwrap();
     events.observe(false, Instant::now(), |_| unreachable!());
     assert_eq!(read(&mut rx)["event"], "ready");
 
@@ -201,7 +204,7 @@ fn clear_only_result_blocks_publication_even_if_the_last_observation_was_eligibl
     game.set_constant_enabled(true);
     let result =
         FinishSessionSnapshot::from_session(&game, Default::default(), &Default::default());
-    prepare(&mut events, game.rule_mode).send(()).unwrap();
+    prepare(&mut events, game.rule_mode).send(Ok(())).unwrap();
     events.publish_frame(&last, true, || false, Some(&RenderSnapshot::default()), Some(&result));
     events.poll_finished();
     assert!(events.attempt.is_none());
@@ -220,7 +223,7 @@ async fn held_play_reports_one_ready_only_after_permission_and_can_be_withdrawn(
     // the play an id. An approval for that check must not release a retry.
     let (_, previous) = events.begin_check(&game, Some((id, 1500))).unwrap();
     events.withdraw_start(id);
-    assert!(previous.send(()).is_err());
+    assert!(previous.send(Ok(())).is_err());
     assert_eq!(events.ready_for(id), None);
     assert!(rx.is_empty());
     let (_, allow) = events.begin_check(&game, Some((id, 1500))).unwrap();
@@ -228,7 +231,7 @@ async fn held_play_reports_one_ready_only_after_permission_and_can_be_withdrawn(
     assert_eq!(events.ready_for(AttemptId(43)), None);
     events.observe(false, Instant::now(), |_| None);
     assert!(rx.try_recv().is_err());
-    allow.send(()).unwrap();
+    allow.send(Ok(())).unwrap();
     for _ in 0..3 {
         events.observe(false, Instant::now(), |_| None);
     }
@@ -240,10 +243,10 @@ async fn held_play_reports_one_ready_only_after_permission_and_can_be_withdrawn(
     assert_eq!(ready["play_id"], 1);
     events.withdraw_start(AttemptId(41));
     assert_eq!(events.ready_for(id), Some(true));
-    events.cancel_start(id);
+    events.cancel_start(id, CancelReason::User);
     assert_eq!(events.ready_for(id), None);
     assert_eq!(read(&mut rx), json!({"event":"aborted","play_id":1}));
-    assert_eq!(read(&mut rx), json!({"event":"cancelled","id":42}));
+    assert_eq!(read(&mut rx), json!({"event":"cancelled","id":42,"reason":"user"}));
     assert!(rx.try_recv().is_err());
 }
 
@@ -251,9 +254,9 @@ async fn held_play_reports_one_ready_only_after_permission_and_can_be_withdrawn(
 fn cancelling_a_load_leaves_an_unrelated_local_play_alone() {
     let (mut events, mut rx) = channel();
     let allow = prepare(&mut events, RuleMode::Beatoraja);
-    events.cancel_start(AttemptId(42));
-    assert_eq!(read(&mut rx), json!({"event":"cancelled","id":42}));
-    allow.send(()).unwrap();
+    events.cancel_start(AttemptId(42), CancelReason::LoadFailed);
+    assert_eq!(read(&mut rx), json!({"event":"cancelled","id":42,"reason":"load_failed"}));
+    allow.send(Ok(())).unwrap();
     events.observe(false, Instant::now(), |_| None);
     let ready = read(&mut rx);
     assert_eq!(ready["event"], "ready");
@@ -267,17 +270,40 @@ async fn only_an_explicitly_successful_lookup_grants_permission() {
     let (allow, permission) = oneshot::channel();
     let mut replies = [Err(QueryError::Busy), Ok(())].into_iter();
     check_permission(allow, deadline, || std::future::ready(replies.next().unwrap())).await;
-    assert!(permission.await.is_ok());
+    assert_eq!(permission.await.unwrap(), Ok(()));
 
     let (allow, permission) = oneshot::channel();
     let mut denial = Some(Err(QueryError::Missing));
     check_permission(allow, deadline, || std::future::ready(denial.take().unwrap())).await;
-    assert!(permission.await.is_err());
+    assert_eq!(permission.await.unwrap(), Err(CancelReason::Unavailable));
 
     let (allow, permission) = oneshot::channel();
     let soon = tokio::time::Instant::now() + Duration::from_millis(1);
     check_permission(allow, soon, std::future::pending).await;
-    assert!(permission.await.is_err());
+    assert_eq!(permission.await.unwrap(), Err(CancelReason::Timeout));
+}
+
+#[test]
+fn a_failed_sharing_check_retains_its_reason_without_publishing_the_chart() {
+    for reason in [CancelReason::Unavailable, CancelReason::Timeout] {
+        let (mut events, rx) = channel();
+        let mut game = fixture_finished_session();
+        game.state = PlayState::Ready;
+        let id = AttemptId(7);
+        let (_, allow) = events.begin_check(&game, Some((id, 100))).unwrap();
+        allow.send(Err(reason)).unwrap();
+        let rejected = events.publish_frame(
+            &PlaySessionObservation::from_session(&game),
+            false,
+            || false,
+            None,
+            None,
+        );
+        assert_eq!(rejected, Some(reason));
+        assert_eq!(events.ready_for(id), None);
+        assert_eq!(events.last_id, PlayId(0));
+        assert!(rx.is_empty());
+    }
 }
 
 #[tokio::test]
@@ -320,8 +346,8 @@ fn no_events_or_id_gaps_for_denied_or_cancelled_lookups() {
     events.observe(true, now, |_| unreachable!());
     let stale = prepare(&mut events, RuleMode::Lr2);
     let next = prepare(&mut events, RuleMode::Beatoraja);
-    assert!(stale.send(()).is_err());
-    next.send(()).unwrap();
+    assert!(stale.send(Ok(())).is_err());
+    next.send(Ok(())).unwrap();
     assert!(rx.is_empty());
     events.observe(false, now, |_| unreachable!());
     assert_eq!(
@@ -342,7 +368,7 @@ fn settled_results_use_the_actual_rule_and_report_gauge_failure_once() {
     for rule in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2] {
         for (state, reason) in [(PlayState::Finished, "finished"), (PlayState::Failed, "failed")] {
             let (mut events, mut rx) = channel();
-            prepare(&mut events, rule).send(()).unwrap();
+            prepare(&mut events, rule).send(Ok(())).unwrap();
             events.observe(true, Instant::now(), |_| None);
             let snapshot = result(rule, state, false);
             events.finish(state, Some(&snapshot));
@@ -371,7 +397,7 @@ fn permission_on_the_manual_stop_frame_keeps_the_play_private() {
     let frame = RenderSnapshot { ex_score: 2, combo: 1, ..Default::default() };
     let snapshot = result(rule, PlayState::Failed, true);
     // Permission arrived during score saving, before the window published this frame.
-    prepare(&mut events, rule).send(()).unwrap();
+    prepare(&mut events, rule).send(Ok(())).unwrap();
     events.publish_frame(
         &observation(PlayState::Failed),
         true,
@@ -390,7 +416,7 @@ fn permission_while_waiting_for_manual_stop_does_not_publish_the_last_frame() {
     let (mut events, rx) = channel();
     let rule = RuleMode::Beatoraja;
     let frame = RenderSnapshot { ex_score: 2, combo: 1, ..Default::default() };
-    prepare(&mut events, rule).send(()).unwrap();
+    prepare(&mut events, rule).send(Ok(())).unwrap();
     // Esc has requested a stop, but the window still sees the last Playing frame.
     events.publish_frame(&observation(PlayState::Playing), false, || true, Some(&frame), None);
     assert!(rx.is_empty());
@@ -415,7 +441,7 @@ fn permission_while_waiting_for_manual_stop_does_not_publish_the_last_frame() {
 fn refused_stop_resumes_with_the_original_permission_and_latest_frame() {
     let (mut events, mut rx) = channel();
     let mut frame = RenderSnapshot { ex_score: 2, combo: 1, ..Default::default() };
-    prepare(&mut events, RuleMode::Lr2).send(()).unwrap();
+    prepare(&mut events, RuleMode::Lr2).send(Ok(())).unwrap();
     events.publish_frame(&observation(PlayState::Playing), false, || true, Some(&frame), None);
     assert!(rx.is_empty());
     assert_eq!(events.last_id, PlayId(0));
@@ -458,7 +484,7 @@ fn permission_on_the_terminal_frame_publishes_only_the_result_sequence() {
         [(1, PlayState::Failed, "failed"), (2, PlayState::Finished, "finished")]
     {
         let snapshot = result(rule, state, false);
-        prepare(&mut events, rule).send(()).unwrap();
+        prepare(&mut events, rule).send(Ok(())).unwrap();
         events.publish_frame(&observation(state), true, || false, Some(&frame), Some(&snapshot));
         events.poll_finished();
         for event in ["ready", "started", "finished"] {
@@ -487,7 +513,7 @@ fn short_play_keeps_its_result_until_permission_arrives() {
         // No active play or published snapshot is needed on the result screen.
         events.poll_finished();
         assert!(rx.is_empty());
-        allow.send(()).unwrap();
+        allow.send(Ok(())).unwrap();
         events.poll_finished();
         events.poll_finished();
         let ready = read(&mut rx);
@@ -522,7 +548,7 @@ async fn denied_or_late_permission_discards_a_short_play_without_consuming_an_id
         assert!(events.attempt.is_none());
         assert!(rx.is_empty());
     }
-    prepare(&mut events, rule).send(()).unwrap();
+    prepare(&mut events, rule).send(Ok(())).unwrap();
     events.observe(false, Instant::now(), |_| unreachable!());
     assert_eq!(read(&mut rx)["play_id"], 1);
 }
@@ -537,7 +563,7 @@ fn manual_stop_policy_change_and_retry_discard_unpublished_results() {
     assert!(stopped.is_closed());
     let approved = prepare(&mut events, rule);
     events.finish(state, Some(&result(rule, state, false)));
-    approved.send(()).unwrap();
+    approved.send(Ok(())).unwrap();
     events.cancel();
     events.poll_finished();
     let stale = prepare(&mut events, rule);
@@ -555,7 +581,7 @@ fn a_short_play_needs_space_for_all_three_events() {
     }
     let allow = prepare(&mut events, RuleMode::Dx);
     events.finish(PlayState::Failed, Some(&result(RuleMode::Dx, PlayState::Failed, false)));
-    allow.send(()).unwrap();
+    allow.send(Ok(())).unwrap();
     events.poll_finished();
     assert_eq!(rx.len(), CAPACITY - 2);
     assert!(rx.is_closed());
@@ -565,9 +591,9 @@ fn a_short_play_needs_space_for_all_three_events() {
 fn retry_and_manual_stop_cannot_leak_samples_into_a_new_play() {
     let (mut events, mut rx) = channel();
     let rule = RuleMode::Dx;
-    prepare(&mut events, rule).send(()).unwrap();
+    prepare(&mut events, rule).send(Ok(())).unwrap();
     events.observe(true, Instant::now(), |id| Some(tick(id, 5)));
-    prepare(&mut events, rule).send(()).unwrap();
+    prepare(&mut events, rule).send(Ok(())).unwrap();
     events.observe(true, Instant::now(), |id| Some(tick(id, 1)));
     events.finish(PlayState::Failed, Some(&result(rule, PlayState::Failed, true)));
     for (id, combo) in [(1, 5), (2, 1)] {
@@ -597,7 +623,7 @@ fn failed_result_counts_unplayed_notes_in_bp_but_not_in_judgements() {
     let snapshot =
         FinishSessionSnapshot::from_session(&game, Default::default(), &Default::default());
     let (mut events, mut rx) = channel();
-    prepare(&mut events, game.rule_mode).send(()).unwrap();
+    prepare(&mut events, game.rule_mode).send(Ok(())).unwrap();
     events.observe(true, Instant::now(), |_| None);
     events.finish(game.state, Some(&snapshot));
     assert_eq!(read(&mut rx)["event"], "ready");
@@ -614,12 +640,12 @@ fn failed_result_counts_unplayed_notes_in_bp_but_not_in_judgements() {
 #[test]
 fn cancellation_before_publishing_an_approved_play_keeps_it_private() {
     let (mut events, mut rx) = channel();
-    prepare(&mut events, RuleMode::Beatoraja).send(()).unwrap();
+    prepare(&mut events, RuleMode::Beatoraja).send(Ok(())).unwrap();
     // An IR folder edit arrives after the lookup but before the next redraw.
     events.cancel();
     events.observe(true, Instant::now(), |_| unreachable!());
     assert!(rx.is_empty());
-    prepare(&mut events, RuleMode::Dx).send(()).unwrap();
+    prepare(&mut events, RuleMode::Dx).send(Ok(())).unwrap();
     events.observe(false, Instant::now(), |_| unreachable!());
     assert_eq!(read(&mut rx)["play_id"], 1);
     assert!(rx.is_empty());
@@ -628,7 +654,7 @@ fn cancellation_before_publishing_an_approved_play_keeps_it_private() {
 #[test]
 fn slow_peer_gets_one_latest_sample_before_the_final_result_and_no_keys() {
     let (mut events, mut rx) = channel();
-    prepare(&mut events, RuleMode::Lr2).send(()).unwrap();
+    prepare(&mut events, RuleMode::Lr2).send(Ok(())).unwrap();
     let start = Instant::now();
     for step in 0..10_000 {
         let now = start + INTERVAL * step;
@@ -653,7 +679,7 @@ fn slow_peer_gets_one_latest_sample_before_the_final_result_and_no_keys() {
 #[test]
 fn a_busy_progress_slot_never_delays_a_terminal_event() {
     let (mut events, mut rx) = channel();
-    prepare(&mut events, RuleMode::Dx).send(()).unwrap();
+    prepare(&mut events, RuleMode::Dx).send(Ok(())).unwrap();
     let now = Instant::now();
     events.observe(true, now, |id| Some(tick(id, 1)));
     let _ = read(&mut rx);
@@ -672,11 +698,11 @@ fn a_full_queue_drops_only_the_current_sample_and_allows_the_next_one() {
     let start = Instant::now();
     // Leave exactly enough room for ready and started, but no progress.
     for _ in 0..(CAPACITY - 2) / 2 {
-        prepare(&mut events, RuleMode::Dx).send(()).unwrap();
+        prepare(&mut events, RuleMode::Dx).send(Ok(())).unwrap();
         events.observe(false, start, |_| unreachable!());
         events.cancel();
     }
-    prepare(&mut events, RuleMode::Dx).send(()).unwrap();
+    prepare(&mut events, RuleMode::Dx).send(Ok(())).unwrap();
     events.observe(true, start, |id| Some(tick(id, 1)));
     assert_eq!(rx.len(), CAPACITY);
     assert!(events.connected());
@@ -699,7 +725,7 @@ fn a_full_queue_drops_only_the_current_sample_and_allows_the_next_one() {
 fn full_lifecycle_queue_closes_instead_of_delivering_a_partial_next_play() {
     let (mut events, mut rx) = channel();
     for _ in 0..CAPACITY {
-        prepare(&mut events, RuleMode::Dx).send(()).unwrap();
+        prepare(&mut events, RuleMode::Dx).send(Ok(())).unwrap();
         events.observe(false, Instant::now(), |_| unreachable!());
         events.cancel();
     }

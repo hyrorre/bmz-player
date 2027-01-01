@@ -925,7 +925,12 @@ fn import_long_chart(app: &mut WinitApp, beside: &std::path::Path) -> i64 {
 }
 
 /// Opens a play of `chart_id` as the loading path leaves it before READY.
-fn open_play(app: &mut WinitApp, audio: &AudioRuntime, chart_id: i64, options: PlayStartOptions) {
+pub(in crate::app) fn open_play(
+    app: &mut WinitApp,
+    audio: &AudioRuntime,
+    chart_id: i64,
+    options: PlayStartOptions,
+) {
     let prepared = crate::screens::play_start::prepare_play_session_for_chart_with_winit_input(
         &app.boot.library_db,
         &app.boot.app_config,

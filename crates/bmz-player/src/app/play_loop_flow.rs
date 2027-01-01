@@ -523,7 +523,7 @@ impl WinitApp {
                 if cycle_us > 0 && direct_viewer_start { wait_us } else { wait_us - countdown_us };
             self.play.play_ready_sound_started_at = Some(now);
             if !self.control.reserved() {
-                self.prepare_playback_events(None);
+                let _ = self.prepare_playback_events(None);
             }
             if cycle_us > 0
                 // Practice already compensates its start position for its fixed rate.
@@ -588,8 +588,7 @@ impl WinitApp {
         };
         if let Err(error) = start_result {
             tracing::error!(%error, "failed to start preloaded play audio");
-            self.abort_pending_play_start();
-            self.show_play_load_error(&format!("{error:#}"));
+            self.abort_failed_play_start(&format!("{error:#}"));
             return;
         }
         let decide_fade_out_frames =
@@ -626,8 +625,7 @@ impl WinitApp {
             )
         {
             tracing::error!(%error, "failed to start gameplay runtime");
-            self.abort_pending_play_start();
-            self.show_play_load_error(&format!("{error:#}"));
+            self.abort_failed_play_start(&format!("{error:#}"));
         } else {
             self.control.play_started();
             self.arena_play_started();
@@ -961,6 +959,7 @@ impl WinitApp {
                 })
                 .map(|(arrange, sha)| (arrange.clone(), *sha));
             let replay_playback = self.replay_playback_in_progress();
+            self.forget_controlled_launch(start_control::CancelReason::User);
             self.invalidate_play_preload();
             self.play.pre_start_rearrange_requested = false;
             self.clear_play_control_holds();

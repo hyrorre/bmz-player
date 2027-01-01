@@ -267,13 +267,34 @@ LR2 ルールでは、採点中に CONSTANT をオンにしたり、譜面の分
   カウントダウン中は `started` の通知前でも音声時計が
   動き始めている場合があります。その時点から `cancel` には `stale` を返します。
   手元で始めた演奏やリトライも中断できません。
-  読み込み失敗や手元での取り消しを含め、予約が取り消されると `cancelled` と同じ `id` が届きます。
-  `ready` が届いていた場合は `aborted` も届きます。応答と通知の相対順序には依存しないでください。
 - `loading` から `ready` までは 60 秒、`ready` の通知から許可を待つ時間は 30 秒が上限です。許可後も予定時刻を
   30 秒過ぎると予約を取り消します。切断時は開始前の予約を解除し、開始済みのプレイは続行します。
   制御を有効にした接続では、照会中も切断を検出するために最大 32 行を先読みし、あふれると切断します。
   `release` と `cancel` は処理中の照会や先に届いた要求を追い越しません。
   開始許可や取り消しの直前に照会をまとめて送ると、受理が遅れます。
+
+### 予約が取り消された理由
+
+接続中に `loading` の後で予約が取り消されると、`play` と同じ `id` に対して `cancelled` が 1 件届きます。
+たとえば、EXPAND JUDGE の設定により数値スコアを保存できない場合は、`ready` の代わりに次の通知が届きます。
+
+```json
+{"event":"cancelled","id":12,"reason":"settings"}
+```
+
+| `reason` | 内容 |
+| --- | --- |
+| `requested` | 起動ツールからの `cancel` を受け付けました。この応答が取り消しの通知を兼ねます。 |
+| `user` | プレイヤーが Escape などで選曲画面に戻りました。 |
+| `settings` | 演奏設定がスコア保存や演奏通知の条件を満たしていません。 |
+| `unavailable` | 読み込んだ譜面が一致しないか、共有できません。除外されたファイルや設定の詳細は返しません。 |
+| `load_failed` | 譜面の読み込み、音声の準備、演奏の開始処理に失敗しました。 |
+| `timeout` | 読み込み、共有確認、開始許可の待機、許可後の開始処理のいずれかが時間切れになりました。 |
+| `busy` | 別の読み込みなどで予約を維持できなくなりました。 |
+
+すでに `ready` が届いている場合は、その `play_id` に対する `aborted` も 1 件届きます。
+通知の順序には依存しないでください。`loading` より前の要求の拒否や取り消し済みの番号への操作は、
+従来どおり `error` で返します。旧版で `reason` がない場合や未知の値の場合も、予約は取り消し済みとして扱ってください。
 
 ## 外部ツールの仮想フォルダー（任意）
 
@@ -403,6 +424,13 @@ RUST_MIN_STACK=33554432 xvfb-run -a cargo test -p bmz-player --locked --lib app:
 RUST_MIN_STACK=33554432 xvfb-run -a cargo test -p bmz-player --locked --lib a_room_takes_priority_over_a_pending_request_until_it_is_left -- --ignored --test-threads=1
 RUST_MIN_STACK=33554432 xvfb-run -a cargo test -p bmz-player --locked --lib a_late_list_cannot_move_the_cursor_after_escape_or_disconnect -- --ignored --test-threads=1
 RUST_MIN_STACK=33554432 xvfb-run -a cargo test -p bmz-player --locked --lib selection_moves_to_the_verified_copy_when_the_current_file_was_replaced -- --ignored --test-threads=1
+RUST_MIN_STACK=33554432 xvfb-run -a cargo test -p bmz-player --locked --lib cancelling_a_reservation_reports_only_the_first_cause -- --ignored --test-threads=1
+```
+
+次のテストでは、音声出力を開ける環境で EXPAND JUDGE と共有不可の譜面を区別できることを確認します。
+
+```sh
+RUST_MIN_STACK=33554432 xvfb-run -a cargo test -p bmz-player --locked --lib expand_judge_and_private_charts_explain_cancellation_before_ready -- --ignored --test-threads=1
 ```
 
 仮想フォルダーのテストでは、項目の更新と選択位置、決定後のカーソル移動、スキンの決定ボタン、
@@ -458,7 +486,10 @@ Unix 環境では、テスト用の `config.toml` を一時的に FIFO に置き
 
 1. 共有できる譜面の SHA-256 を `select` に渡し、`selected` で読み戻します。同じ譜面を
    `play` に渡し、`loading` と `ready` を待ちます。許可を出すまで `started` や `progress` は届きません。
-2. `cancel` を送り、`cancelled` と `aborted` が 1 件ずつ届き、選曲画面へ戻ることを確認します。
+2. `cancel` を送り、`reason` が `requested` の `cancelled` と `aborted` が 1 件ずつ届き、選曲画面へ戻ることを確認します。
    新しい番号で予約し直し、古い番号での `release` と `cancel` が `stale` になることを確認します。
 3. 新しい番号で `release` を送って完走し、`ready` と `finished` の判定ルールと `play_id` を照合します。
    開始許可を待つ間や許可後の待機中に切断した場合は選曲画面に戻り、演奏中に切断した場合は続行します。
+4. `ready` の後に Escape で戻った場合は `user`、開始許可を送らずに 30 秒待った場合は `timeout` を確認します。
+   EXPAND JUDGE の PGREAT 倍率を 400% にした場合は `loading` の後に `settings` が届き、
+   `ready` と `aborted` が届かないことを確認します。
