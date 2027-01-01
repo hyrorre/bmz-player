@@ -43,8 +43,8 @@ impl DeleteScoreBucketSummary {
     }
 }
 
-#[derive(Debug, Clone)]
 pub struct DeleteScoreDialogState {
+    pub(crate) plan: crate::storage::score_db::ChartScoreDeletion,
     pub chart_sha256: [u8; 32],
     pub chart_title: String,
     pub current_bucket_key: ScoreKey,
