@@ -139,6 +139,7 @@ Commands:
   ir login --email <EMAIL> [--password PASS] [--base-url URL]
   ir login --provider bms-ir --id <BMS_IR_ID> [--password GAME_TOKEN]
   ir logout [--provider KEY]
+                               Use the key shown by ir status (default: bmz-official)
   ir status
   ir ranking <SHA256> [--ln-policy P] [--scope S] [--limit N]
   ir sync
