@@ -10,8 +10,10 @@ import type {
   SelfChartScoreDeleteSummary,
 } from '~~/bmz-ir-web/shared/types/ir'
 import { readDifficultyFilter } from '~~/bmz-ir-web/shared/utils/difficulty_filter'
+import type { ChartInfo } from '~~/bmz-ir-web/shared/chartInfo'
 
 interface ChartDetail {
+  info: ChartInfo | null
   chart: IrChartLnProfile & {
     sha256: string
     md5: string | null
@@ -103,6 +105,10 @@ const {
   immediate: canLoadChart.value,
   watch: [sha256],
 })
+function updateChartInfo(info: ChartInfo | null) {
+  if (detail.value) detail.value = { ...detail.value, info }
+}
+
 const chartHashes = computed(() => {
   if (!detail.value) return []
   const { md5, sha256 } = detail.value.chart
@@ -474,6 +480,12 @@ useSeoMeta({ title: () => detail.value?.chart.title ?? t('chart.title') })
               size="sm"
             />
           </nav>
+          <ChartInfoPanel
+            :key="detail.chart.sha256"
+            :model-value="detail.info"
+            :sha="detail.chart.sha256"
+            @update:model-value="updateChartInfo"
+          />
         </div>
 
         <div class="mb-4 flex flex-wrap items-center gap-3">

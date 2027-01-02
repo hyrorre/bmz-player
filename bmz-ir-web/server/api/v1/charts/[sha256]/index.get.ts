@@ -2,6 +2,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import { db, schema } from 'hub:db'
 import { lookupDifficultyLabels } from '../../../../services/difficulty_tables'
 import { isPublicChart, publicPlayerCondition } from '../../../../services/moderation/visibility'
+import { latestChartInfo } from '../../../../services/chartInfo'
 import { resolveIrUser } from '../../../../utils/auth'
 
 export default defineEventHandler(async (event) => {
@@ -21,14 +22,16 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 404, statusMessage: 'Chart not found' })
   }
 
-  const [globalStats, selfStats, labels] = await Promise.all([
+  const [globalStats, selfStats, labels, info] = await Promise.all([
     scoreStats(sha256),
     user ? scoreStats(sha256, user.id) : null,
     lookupDifficultyLabels([chart]),
+    latestChartInfo(sha256),
   ])
 
   return {
     chart: { ...chartToResponse(chart), difficulty_labels: labels.get(sha256) ?? [] },
+    info,
     stats: {
       global: globalStats,
       self: selfStats,

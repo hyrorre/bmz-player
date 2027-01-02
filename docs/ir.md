@@ -98,6 +98,7 @@ GET    /api/v1/scores/{id}/replay/raw          # リプレイ本体のdownload
 ```http
 GET    /api/v1/charts                          # 譜面の一覧（?q=でタイトル検索）
 GET    /api/v1/charts/{sha256}                 # 詳細 + play_count / clear_countの集計
+PUT    /api/v1/charts/{sha256}/info            # 公開譜面の説明文とリンクを共同編集
 GET    /api/v1/charts/{sha256}/ranking         # ランキング
 GET    /api/v1/charts/{sha256}/self-scores     # 自分の履歴
 GET    /api/v1/charts/{sha256}/self-scores-summary # 削除前の区分別件数と履歴の版
@@ -612,6 +613,10 @@ rank=7, scope_rank=2  ライバル
 - `score.source_score_ids`は、EXスコア・クリア・最大コンボ・BP・CBのそれぞれの最良値を記録したscoreです。
 
 ## 譜面
+
+公開譜面の詳細画面で、ログインしたユーザーが説明文1欄（最大2000文字）と本体・差分・動画のリンクを共同編集できます。URLは1行に1件、各種10件まで、HTTPまたはHTTPSのみです。空欄で保存するとその項目を削除します。動画も外部リンクとして表示します。
+
+詳細APIの `info` は未編集時に `null` です。更新時は `revision`（初回は0）、`description`、URL配列の `body`、`diff`、`video` をまとめて送ります。保存すると版番号が1増え、競合時は409を返します。編集者IDと各版を `chart_info` に記録します。スコア送信由来のメタデータとは独立しています。
 
 - 譜面は、score submitの中で登録・更新します。既存の譜面の正規のmetadataは、local backfillでは上書きしません。
 - `GET /api/v1/charts/{sha256}`は、譜面の情報と、全体・ログイン中の本人それぞれの`play_count` / `clear_count`（`stats.global` / `stats.self`）を返します。
