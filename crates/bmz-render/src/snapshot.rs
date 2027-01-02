@@ -396,6 +396,7 @@ impl Default for SkinLogicalInputSnapshot {
 /// Includes no profile path, user ID, credentials or input bindings.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LocalBattleSnapshot {
+    pub fast_slow_counts: FastSlowJudgeCounts,
     pub name: String,
     pub guest: bool,
     pub fast_slow_threshold_enabled: bool,

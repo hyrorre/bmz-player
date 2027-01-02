@@ -344,6 +344,15 @@ pub(in crate::skin) fn skin_number_with_window(
             state.local_player()?.skin_number(ref_id).map(i64::from)
         }
         4312..=4327 => player2_duration_number(ref_id, state),
+        3423..=3425 if state.play_screen => {
+            let counts = state.local_player()?.fast_slow_counts;
+            let judges = &state.lr2_opponent.as_ref()?.judge_counts;
+            Some(i64::from(match ref_id {
+                3423 => counts.fast_total(),
+                3424 => counts.slow_total(),
+                _ => judges.bad + judges.poor,
+            }))
+        }
         SKIN_REF_BMZ_SELECT_BATTLE_KEY_MODE => state
             .select_battle
             .as_ref()

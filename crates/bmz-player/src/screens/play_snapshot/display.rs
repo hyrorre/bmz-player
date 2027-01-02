@@ -49,6 +49,7 @@ pub(super) fn local_battle_snapshot(
     let now_bpm = other.timing_map.bpm_at_time(lane_now);
     let mut local = previous.unwrap_or_default();
     *local = bmz_render::snapshot::LocalBattleSnapshot {
+        fast_slow_counts: display_fast_slow_counts(other),
         name: player.name.clone(),
         guest: player.guest,
         gauge_type: other.gauge.current().definition.gauge_type as i32,

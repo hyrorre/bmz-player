@@ -3189,6 +3189,11 @@ ADFX02/ECFNのBMZ拡張版も通常パネルの1P/2P選択枠に344/345を使い
 
 [1台のPCで2人が演奏するモード](controls.md#local-battle)です。
 BMZのJSON / Luaでは`op=20700`で2P用の操作を表示します。
+演奏中の数値ref 423 / 424 / 425（FAST / SLOW / CB）は描画先のプレイヤーを参照します。
+左右を入れ替えるパネルではdestinationの`bmzBattleSide`に1または2を指定できます。
+Luaの`main_state.number()`では423 / 424 / 425が1P、3423 / 3424 / 3425が2Pです。
+FAST / SLOWはPGREATを除き空POORを含みます。CBはBADと通常POORの合計です。
+beatorajaと共用する場合は`main_state.option(20700)`がtrueのときだけ2Pの統計を表示します。
 選曲画面のTARGET SCOREは対戦中は無効です。`event_index(41)`と画像のref `41`はTARGET SCORE用で、2Pのゲージには`20710`を使います。
 アプリ側のプロファイル選択画面を開けます。スキンには表示名とプレイ設定だけを渡します。
 IDやファイル名を指定して別のプロファイルへ書き込む機能はありません。

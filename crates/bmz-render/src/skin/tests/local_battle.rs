@@ -20,6 +20,48 @@ fn battle_state() -> SkinDrawState {
 }
 
 #[test]
+fn local_battle_judge_totals_follow_the_play_destination_only() {
+    let mut state = battle_state();
+    state.play_screen = true;
+    state.fast_slow_counts = Some(crate::snapshot::FastSlowJudgeCounts {
+        fast_great: 12,
+        slow_good: 4,
+        ..Default::default()
+    });
+    state.judge_counts.bad = 2;
+    state.judge_counts.poor = 1;
+    let other = state.lr2_opponent.as_mut().unwrap();
+    let counts = &mut other.local.as_mut().unwrap().fast_slow_counts;
+    counts.fast_good = 3;
+    counts.slow_great = 15;
+    counts.slow_empty_poor = 2;
+    counts.fast_pgreat = 10;
+    other.judge_counts.bad = 5;
+    other.judge_counts.poor = 3;
+    other.judge_counts.empty_poor = 2;
+    let mut dest: SkinDestinationDef = serde_json::from_str(r#"{"id":"count"}"#).unwrap();
+    for (id, first, second) in [(423, 12, 3), (424, 4, 17), (425, 3, 8)] {
+        let value: SkinValueDef =
+            serde_json::from_value(serde_json::json!({"id":"count","ref":id})).unwrap();
+        assert_eq!(lua_main_state_number(id, &state), first);
+        assert_eq!(lua_main_state_number(id + 3000, &state), second);
+        for (side, x, expected) in
+            [(0, 70, first), (0, 20, second), (1, 20, first), (2, 70, second)]
+        {
+            dest.bmz_battle_side = side;
+            let frame = ResolvedSkinFrame { x, w: 10, ..Default::default() };
+            assert_eq!(skin_value_number_at_frame(&value, &dest, &frame, &state), Some(expected));
+        }
+        state.play_screen = false;
+        assert_eq!(battle_number_ref(id, &dest, &ResolvedSkinFrame::default(), &state), id);
+        state.play_screen = true;
+    }
+    state.lr2_opponent.as_mut().unwrap().local = None;
+    assert_eq!(skin_state_number(3423, &state), None);
+    assert_eq!(battle_number_ref(423, &dest, &ResolvedSkinFrame::default(), &state), 423);
+}
+
+#[test]
 fn local_battle_select_target_and_second_gauge_use_distinct_indices() {
     let mut state = battle_state();
     state.select_screen = true;

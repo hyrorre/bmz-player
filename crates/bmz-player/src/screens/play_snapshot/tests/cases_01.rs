@@ -233,6 +233,38 @@ fn simple_scroll_time_line_range_handles_stop_tick_boundaries() {
 }
 
 #[test]
+fn local_battle_snapshot_keeps_timing_totals_separate() {
+    let host = ProfileConfig::new_default("host", "Host", 1);
+    let mut source = chart();
+    source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K5);
+    let source = Arc::new(source);
+    let start = || {
+        build_game_session(
+            source.clone(),
+            &host,
+            PlaySessionOptions {
+                session_mode: SessionMode::LocalBattle,
+                local_battle: Some(Box::new(crate::local_battle::Player2Options::from_profile(
+                    &host, true,
+                ))),
+                ..Default::default()
+            },
+        )
+    };
+    let totals = |game: &GameSession| {
+        let snapshot = build_render_snapshot(game, TimeUs(0), &[], None);
+        let second = snapshot.opponent.unwrap().local.unwrap().fast_slow_counts;
+        [snapshot.fast_slow_counts, second].map(|c| (c.fast_total(), c.slow_total()))
+    };
+    let mut game = start();
+    game.local_player_mut().unwrap().score.judges.slow_good = 17;
+    assert_eq!(totals(&game), [(0, 0), (0, 17)]);
+    game.score.judges.fast_great = 12;
+    assert_eq!(totals(&game), [(12, 0), (0, 17)]);
+    assert_eq!(totals(&start()), [(0, 0), (0, 0)]);
+}
+
+#[test]
 fn local_battle_fast_slow_uses_each_profile_for_the_played_key_count() {
     use crate::config::profile_config::FastSlowDisplayScope::{Auto, ThresholdMs};
     use crate::local_battle::Player2Options;
