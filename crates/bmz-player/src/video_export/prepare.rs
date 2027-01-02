@@ -27,8 +27,8 @@ use bmz_render::snapshot::DifficultyTableMemberships;
 #[cfg_attr(any(windows, test), derive(serde::Serialize, serde::Deserialize))]
 pub(super) struct ResultBest {
     pub clear: String,
-    pub max_combo: Option<u32>,
-    pub bp: Option<u32>,
+    pub numeric_score_available: bool,
+    pub records: bmz_skin::SkinChartRecords,
 }
 
 pub struct Prepared {
@@ -127,6 +127,8 @@ impl ExportInputs {
             self.play_options,
             Box::new(NullInputBackend),
         );
+        play.skin_attempt.chart_records =
+            self.result_best.as_ref().map(|b| b.records).unwrap_or_default();
         play.session.offsets.input_offset_us = 0;
         play.session.input_offset_auto_adjust_enabled = false;
         play.session.input_offset_auto_adjust = None;
@@ -383,19 +385,18 @@ pub(super) fn load_inputs_with_seed(
     } else {
         Vec::new()
     };
-    let best =
-        scores.as_ref().map(|db| db.best_ex_score(prepared_chart.score_key)).transpose()?.flatten();
-    let result_best = if !options.skip_result
-        && let Some(db) = &scores
-    {
-        db.best_scores_for_charts(&[prepared_chart.score_key])?.pop().map(|b| ResultBest {
-            clear: b.clear_type,
-            max_combo: b.numeric_score_available.then_some(b.max_combo),
-            bp: b.numeric_score_available.then_some(b.bp),
-        })
+    // Play skins read the same saved record even when Result is skipped.
+    let saved = if let Some(db) = &scores {
+        db.best_scores_for_charts(&[prepared_chart.score_key])?.pop()
     } else {
         None
     };
+    let best = saved.as_ref().map(|b| b.ex_score);
+    let result_best = saved.map(|b| ResultBest {
+        records: b.skin_chart_records(),
+        numeric_score_available: b.numeric_score_available,
+        clear: b.clear_type,
+    });
     let ghost = scores
         .as_ref()
         .map(|db| {

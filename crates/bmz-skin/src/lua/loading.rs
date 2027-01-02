@@ -23,7 +23,14 @@ pub fn load_lua_skin_value_with_path_context(
     virtual_io_files: &BTreeMap<String, String>,
 ) -> Result<LoadedLuaSkinValue> {
     let ExecutedLuaSkin { value, warnings, files, dependencies, lua_runtime, runtime_callbacks } =
-        execute_lua_skin(path_context, options, files, runtime_state, virtual_io_files)?;
+        execute_lua_skin(
+            path_context,
+            options,
+            files,
+            runtime_state,
+            virtual_io_files,
+            LuaOutput::Runtime,
+        )?;
     let runtime_callback_paths =
         runtime_callbacks.iter().map(|callback| callback.path.clone()).collect::<Vec<_>>();
     let runtime_draw_paths = runtime_callbacks
@@ -87,6 +94,7 @@ pub fn convert_lua_skin_to_json_with_path_context(
             files,
             &LuaLoadRuntimeState::default(),
             &BTreeMap::new(),
+            LuaOutput::Json,
         )?;
     // A JSON skin cannot run Lua, so clicked `act` functions are dropped as
     // they were before the runtime VM ran them.

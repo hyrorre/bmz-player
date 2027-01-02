@@ -28,6 +28,28 @@ fn callback(runtime: &LuaSkinRuntime, path: &str) -> usize {
 }
 
 #[test]
+fn play_audio_load_uses_profile_mixer_without_changing_it() {
+    let mut state = LuaLoadRuntimeState { mixer_supported: true, ..Default::default() };
+    state.mixer.eq_enabled = true;
+    state.mixer.gains[1] = 8;
+    state.mixer.slots[0].params[1] = 47;
+    let loaded = load(
+        r#"
+        local s = require('main_state')
+        assert(s.equalizer_supported() and s.effect_supported())
+        assert(s.equalizer_enabled() and s.equalizer_gain(1) == 8)
+        assert(not s.reset_equalizer() and not s.set_effect_param(0, 1, 23))
+        return {type=5, name=table.concat({tostring(s.equalizer_enabled()),
+            s.equalizer_gain(1), s.effect_param(0,1)}, ':')}
+    "#,
+        &state,
+    );
+    assert_eq!(loaded.document.name, "true:8:47");
+    assert_eq!(loaded.dependencies.mixer, Some((state.mixer, true)));
+    assert!(!loaded.dependencies.opaque);
+}
+
+#[test]
 fn score_accessors_follow_their_equivalent_property_refs() {
     let state = LuaLoadRuntimeState {
         runtime_mode: LuaSkinRuntimeMode::Compat,

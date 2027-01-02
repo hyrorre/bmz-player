@@ -27,6 +27,31 @@ fn queue_refresh(
 }
 
 #[test]
+fn play_audio_result_setters_do_not_restart_their_own_vm() {
+    let mut pipeline = installed(100);
+    let mut previous = state(100);
+    pipeline.result_load_dependencies.as_mut().unwrap().mixer =
+        Some((previous.mixer, previous.mixer_supported));
+    let mut changed = previous.clone();
+    changed.mixer.eq_enabled = true;
+    assert!(!pipeline.result_load_numbers_need_refresh(&mut previous, changed));
+
+    let mut requested = state(200);
+    // The signature includes configured offsets. Live snapshots omit them.
+    requested
+        .offset_id_values
+        .insert(1, bmz_skin::LuaSkinOffsetValue { x: 20, ..Default::default() });
+    let generation = queue_refresh(&mut pipeline, &mut previous, requested);
+    for db in 1..=12 {
+        let mut frame = state(200);
+        frame.mixer_supported = true;
+        frame.mixer.gains[0] = db;
+        assert!(!pipeline.result_load_numbers_need_refresh(&mut previous, frame));
+    }
+    assert!(pipeline.finish_upload(SkinKind::Result, generation));
+}
+
+#[test]
 fn rule_switch_only_refreshes_text_read_at_load_and_rejects_an_obsolete_refresh() {
     let id = bmz_render::skin::STRING_DISPLAY_SCORING_RULE;
     let mut a = state(100);

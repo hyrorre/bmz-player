@@ -107,6 +107,7 @@ skin.fadeout = state.event_index(356)
 skin.name = state.text(2) .. ":" .. skin_config.option.Theme .. ":" .. skin_config.offset.Panel.x
 skin.text = {{ id = "file", constantText = skin_config.get_path("parts/*.txt") }}
 skin.name = skin.name .. ":" .. state.text(1)
+    .. ":" .. tostring(state.effect_supported()) .. ":" .. state.equalizer_gain(0)
 local count = 0
 skin.text[2] = { id = "count", value = function() count = count + 1; return tostring(count) end }
 skin.destination = {{ id = "count", dst = {{ x = 0, y = 0, w = 100, h = 12 }} }}
@@ -116,6 +117,7 @@ return skin
     let mut renderer = Renderer::default();
     for (index, player, theme, file) in [(0, "First", "One", "one"), (1, "Second", "Two", "two")] {
         let mut profile = ProfileConfig::new_default("test", player, 0);
+        profile.audio_mix.mixer.gains[0] = index as i8;
         profile.rival.entries.push(crate::bootstrap::profile_tests::local_rival("alice", "Alice"));
         if index == 0 {
             profile.rival.active_rival = "alice".into();
@@ -141,6 +143,7 @@ return skin
             bmz_skin::LuaSkinRuntimeMode::Compat,
             &AppConfig::default(),
             &PlayerStatsSnapshot::default(),
+            index == 0,
         )
         .unwrap();
         let result =
@@ -152,7 +155,7 @@ return skin
         assert_eq!(decoded.document.fadeout, if index == 0 { 1 } else { 0 });
         assert_eq!(
             decoded.document.name,
-            format!("{player}:{}:{}:{rival}", 900 + index, index * 10)
+            format!("{player}:{}:{}:{rival}:{}:{index}", 900 + index, index * 10, index == 0)
         );
         assert!(decoded.document.text[0].constant_text.ends_with(&format!("{file}.txt")));
         assert!(decoded.lua_runtime.is_some());
@@ -183,6 +186,7 @@ fn profile_select_skin_preparation_handles_default_missing_and_unsupported_paths
         Default::default(),
         &AppConfig::default(),
         &PlayerStatsSnapshot::default(),
+        false,
     )
     .unwrap();
     let result =
@@ -197,6 +201,7 @@ fn profile_select_skin_preparation_handles_default_missing_and_unsupported_paths
         Default::default(),
         &AppConfig::default(),
         &PlayerStatsSnapshot::default(),
+        false,
     )
     .unwrap();
     assert!(
@@ -217,7 +222,8 @@ fn profile_select_skin_preparation_handles_default_missing_and_unsupported_paths
             &mut pipeline,
             Default::default(),
             &AppConfig::default(),
-            &PlayerStatsSnapshot::default()
+            &PlayerStatsSnapshot::default(),
+            false,
         )
         .is_err()
     );
@@ -279,6 +285,7 @@ return skin
                 Default::default(),
                 &app_config,
                 &PlayerStatsSnapshot::default(),
+                false,
             )
             .unwrap();
             let decoded = pipeline
@@ -307,6 +314,7 @@ return skin
                 Default::default(),
                 &app_config,
                 &PlayerStatsSnapshot::default(),
+                false,
             )
             .unwrap();
             let decoded = pipeline

@@ -142,19 +142,37 @@ impl ResultTimingDistribution {
     }
 }
 
-/// Side effect requested by Lua while running an `act` or a `customEvents` action.
+/// Saved chart records at Play entry, independent of the current run and target.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SkinChartRecords {
+    pub clear: u8,
+    pub min_bp: Option<u32>,
+    pub max_combo: Option<u32>,
+    pub play_count: u32,
+    pub clear_count: u32,
+}
+
+/// Side effect requested by Lua while running a skin callback.
 ///
 /// The Lua runtime (`bmz-skin`) produces these and the app applies them after the
 /// frame, so the skin VM never touches audio devices or settings directly.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SkinLuaEffect {
     /// A `customEvents` action given as a built-in event ID instead of a function.
-    Event { id: i32, arg1: i32, arg2: i32 },
+    Event {
+        id: i32,
+        arg1: i32,
+        arg2: i32,
+    },
     /// `main_state.audio_play` / `audio_loop` / `audio_stop`. The path is the
     /// absolute file already checked against the skin's allowed roots.
     Audio(crate::SkinAudioActionDef),
     /// `main_state.set_volume_sys` / `set_volume_key` / `set_volume_bg`.
-    SetVolume { channel: SkinVolumeChannel, value: f32 },
+    SetVolume {
+        channel: SkinVolumeChannel,
+        value: f32,
+    },
+    Mixer(crate::mixer::MixerEdit),
 }
 
 /// beatoraja's three configurable volumes.

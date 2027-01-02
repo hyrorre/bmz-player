@@ -95,6 +95,7 @@ pub(super) fn create_main_state_stub(
         )?;
     }
     table.set("timer_off_value", i32::MIN)?;
+    play_audio_api::install(lua, &table, &probe)?;
     key_log::install(lua, &table, &probe)?;
     key_density::install(lua, &table, &probe)?;
     table.set(
@@ -191,7 +192,20 @@ pub(super) fn create_main_state_stub(
     )?;
     // No custom event exists while the skin loads, so beatoraja runs nothing.
     // The runtime VM replaces this with the event dispatcher.
-    table.set("event_exec", lua.create_function(|_, _: Variadic<Value>| Ok(true))?)?;
+    let probe_for_event = probe.clone();
+    table.set(
+        "event_exec",
+        lua.create_function(move |_, _: Variadic<Value>| {
+            let mut probe = probe_for_event
+                .lock()
+                .map_err(|_| mlua::Error::runtime("main_state probe lock poisoned"))?;
+            if probe.inferring {
+                // The event can run a setter even when the caller returns a plain ref.
+                probe.runtime_calls += 1;
+            }
+            Ok(true)
+        })?,
+    )?;
     for field in [
         "key_pressed",
         "key_just_pressed",

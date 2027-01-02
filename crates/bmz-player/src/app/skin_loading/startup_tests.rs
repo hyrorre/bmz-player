@@ -8,6 +8,8 @@ fn select_lua_load_reads_only_the_selected_rival_name() {
     for rival in [None, Some("Alice")] {
         let state = FrontendLuaLoadInputs {
             rule_mode: bmz_gameplay::rule::RuleMode::Dx,
+            mixer: Default::default(),
+            mixer_supported: true,
             player_name: "Player",
             ir_name: None,
             select_rival_name: rival,
@@ -112,6 +114,8 @@ fn frontend_reload_reuses_installed_fonts_after_cache_eviction_and_reloads_chang
             SkinReloadRequest { decide: true, ..Default::default() },
             FrontendLuaLoadInputs {
                 rule_mode: Default::default(),
+                mixer: Default::default(),
+                mixer_supported: true,
                 player_name: "test",
                 ir_name: None,
                 select_rival_name: None,
@@ -176,6 +180,8 @@ return skin
             SkinReloadRequest { select: true, ..Default::default() },
             FrontendLuaLoadInputs {
                 rule_mode: Default::default(),
+                mixer: Default::default(),
+                mixer_supported: true,
                 player_name: "test",
                 ir_name: None,
                 select_rival_name: None,
@@ -243,6 +249,8 @@ fn mz_select_player_rank_panel_uses_profile_player_stats() {
         SkinReloadRequest { select: true, ..Default::default() },
         FrontendLuaLoadInputs {
             rule_mode: Default::default(),
+            mixer: Default::default(),
+            mixer_supported: true,
             player_name: "test",
             ir_name: None,
             select_rival_name: None,
@@ -322,6 +330,8 @@ fn frontend_skin_loads_read_back_files_written_by_earlier_loads() {
             SkinReloadRequest { decide: true, ..Default::default() },
             FrontendLuaLoadInputs {
                 rule_mode: Default::default(),
+                mixer: Default::default(),
+                mixer_supported: true,
                 player_name: "test",
                 ir_name: None,
                 select_rival_name: None,

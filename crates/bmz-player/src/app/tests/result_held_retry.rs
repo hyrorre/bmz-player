@@ -127,6 +127,17 @@ fn practice_direct_and_random_start_use_the_chart_rule_before_decide() {
             let loaded = pending.rx.recv_timeout(Duration::from_secs(15)).unwrap().result.unwrap();
             assert_eq!(loaded.preloaded.score_key.rule_mode, practice.rules.rule_mode);
             if !direct {
+                let key = loaded.preloaded.score_key;
+                let mut score = crate::storage::score_db::fixture_score_record(
+                    10,
+                    bmz_core::clear::ClearType::Normal,
+                );
+                score.chart_sha256 = key.chart_sha256;
+                score.ln_policy = key.ln_policy;
+                score.double_option = key.double_option;
+                score.rule_mode = key.rule_mode.as_str().to_owned();
+                score.score.max_combo = 5;
+                app.boot.score_db.insert_score(&score).unwrap();
                 app.play.preloaded_play_session = Some(loaded);
                 app.play.practice_session = Some(practice);
                 app.enter_play_scene(id, decide.options, decide.snapshot);
@@ -134,7 +145,10 @@ fn practice_direct_and_random_start_use_the_chart_rule_before_decide() {
                 assert_eq!(app.boot.profile_config.active_source_mode, SourceKeyMode::K5);
                 let preview = app.play.practice_session.as_ref().unwrap();
                 assert_eq!(preview.rules.rule_mode, RuleMode::Dx);
-                assert!(app.play.last_play_snapshot.as_ref().unwrap().practice_preview);
+                let snapshot = app.play.last_play_snapshot.as_ref().unwrap();
+                assert!(snapshot.practice_preview);
+                assert_eq!(snapshot.skin_attempt.chart_records.max_combo, Some(5));
+                assert_eq!(snapshot.skin_attempt.chart_records.play_count, 1);
             }
         }
     });

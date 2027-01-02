@@ -203,6 +203,48 @@ fn representative_ties_use_actual_history_not_independent_extrema() {
 }
 
 #[test]
+fn play_audio_chart_records_keep_clear_only_and_numeric_zero_distinct() {
+    let mut db = database();
+    let assisted = record(2200, ClearType::AssistEasy);
+    let records = |db: &ScoreDatabase| {
+        db.best_scores_for_charts(&[key(assisted.chart_sha256)]).unwrap()[0].skin_chart_records()
+    };
+    db.update_score_clear_only(&assisted).unwrap();
+    assert_eq!(
+        records(&db),
+        bmz_skin::SkinChartRecords {
+            clear: 2,
+            min_bp: None,
+            max_combo: Some(0),
+            play_count: 1,
+            clear_count: 1,
+        }
+    );
+    db.insert_score(&play(0, 0, 0, 0)).unwrap();
+    assert_eq!(
+        records(&db),
+        bmz_skin::SkinChartRecords {
+            clear: 5,
+            min_bp: Some(0),
+            max_combo: Some(0),
+            play_count: 2,
+            clear_count: 2,
+        }
+    );
+    db.insert_score(&play(2000, 3, 2, 800)).unwrap();
+    assert_eq!(
+        records(&db),
+        bmz_skin::SkinChartRecords {
+            clear: 5,
+            min_bp: Some(0),
+            max_combo: Some(800),
+            play_count: 3,
+            clear_count: 3,
+        }
+    );
+}
+
+#[test]
 fn first_numeric_play_after_clear_only_initializes_even_zero_ex() {
     for ex in [0, 2000] {
         let mut db = database();

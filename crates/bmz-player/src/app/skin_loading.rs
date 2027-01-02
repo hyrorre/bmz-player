@@ -22,7 +22,8 @@ pub(super) fn load_initial_skin_textures(
 ) -> (Option<SkinManifest>, HashMap<SkinKind, Vec<ActiveSkinVideoSource>>, bool, bool, bool) {
     tracing::info!("startup initial skin texture load begin");
     let skin = &profile.skin;
-    let frontend = FrontendLuaLoadInputs::from_profile(profile, player_stats, app_config);
+    // Startup decode precedes device opening. All live backends support the mixer.
+    let frontend = FrontendLuaLoadInputs::from_profile(profile, player_stats, app_config, true);
     // Queue Select before loading the default assets. Its decode overlaps
     // window/surface initialization and ensure_window installs it before presenting.
     let mut pending_select = false;
@@ -462,6 +463,8 @@ pub(super) fn conversion_buttons_for_profile(
 pub(super) struct FrontendLuaLoadInputs<'a> {
     pub(super) rule_mode: bmz_gameplay::rule::RuleMode,
     pub(super) player_name: &'a str,
+    pub(super) mixer: bmz_core::audio_mixer::MixerSettings,
+    pub(super) mixer_supported: bool,
     pub(super) ir_name: Option<&'a str>,
     pub(super) select_rival_name: Option<&'a str>,
     pub(super) player_stats: &'a PlayerStatsSnapshot,
@@ -474,11 +477,14 @@ impl<'a> FrontendLuaLoadInputs<'a> {
         profile: &'a ProfileConfig,
         player_stats: &'a PlayerStatsSnapshot,
         app_config: &AppConfig,
+        mixer_supported: bool,
     ) -> Self {
         let double = double_option_from_profile(profile.play.double_option);
         Self {
             rule_mode: profile.play.rule_mode,
             player_name: &profile.display_name,
+            mixer: profile.audio_mix.mixer,
+            mixer_supported,
             ir_name: result_ir_skin_name(&profile.ir),
             select_rival_name: crate::screens::select_ir::configured_rival_name(profile),
             display: skin_display_events::skin_display_options(&app_config.video),
@@ -491,15 +497,18 @@ impl<'a> FrontendLuaLoadInputs<'a> {
         profile: &'a ProfileConfig,
         app_config: &AppConfig,
         select: &'a SelectRuntimeState,
+        mixer_supported: bool,
     ) -> Self {
         Self {
             select_rival_name: select.select_ir.active_rival_display_name(),
             conversion_buttons: conversion_buttons_for_profile(profile, select.double_option),
-            ..Self::from_profile(profile, &select.player_stats, app_config)
+            ..Self::from_profile(profile, &select.player_stats, app_config, mixer_supported)
         }
     }
 
     fn apply_buttons(self, state: &mut bmz_skin::LuaLoadRuntimeState) {
+        state.mixer = self.mixer;
+        state.mixer_supported = self.mixer_supported;
         state.event_index_values.extend(self.display.button_indices());
         let buttons = self.conversion_buttons;
         state.event_index_values.extend([

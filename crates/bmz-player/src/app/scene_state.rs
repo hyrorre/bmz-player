@@ -426,6 +426,8 @@ impl WinitApp {
             );
         }
         let mix = &self.boot.profile_config.audio_mix;
+        skin_input.mixer = mix.mixer;
+        skin_input.mixer_supported = self.audio.audio_runtime.is_some();
         skin_input.audio_volumes = [mix.master_volume, mix.key_volume, mix.bgm_volume]
             .map(crate::config::play::volume_unit_to_f32);
         skin_input.freq_semitones = self.freq_for_scene(self.current_scene_kind());

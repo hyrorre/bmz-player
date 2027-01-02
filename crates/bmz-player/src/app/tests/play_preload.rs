@@ -1117,12 +1117,25 @@ fn play_entry_install_and_ready_preserve_arrange_and_skin_attempt() {
     .unwrap();
     let expected_pattern = prepared.prepared.applied_arrange.pattern.clone().unwrap_or_default();
     assert!(!expected_pattern.is_empty());
+    let key = prepared.prepared.score_key;
+    let mut saved =
+        crate::storage::score_db::fixture_score_record(4, bmz_core::clear::ClearType::Normal);
+    saved.chart_sha256 = key.chart_sha256;
+    saved.ln_policy = key.ln_policy;
+    saved.double_option = key.double_option;
+    saved.rule_mode = key.rule_mode.as_str().to_owned();
+    saved.score.max_combo = 2;
+    app.boot.score_db.insert_score(&saved).unwrap();
     let started = open_prepared_winit_play_session(&app.boot.score_db, &runtime, prepared).unwrap();
     app.install_active_play(chart_id, started);
     let installed = app.play.last_play_snapshot.as_ref().unwrap();
     assert_eq!(installed.arrange, "RANDOM");
     assert_eq!(installed.arrange_2p, "MIRROR");
     assert_eq!(installed.lane_shuffle_pattern, expected_pattern);
+    let records = installed.skin_attempt.chart_records;
+    assert_eq!(records.clear, 5);
+    assert_eq!(records.play_count, 1);
+    assert_eq!(records.max_combo, Some(2));
     assert_eq!(
         installed.skin_attempt.keys.double_option_index(),
         Some(crate::skin_extension::double_option_index(DoubleOption::Flip))
@@ -1139,6 +1152,7 @@ fn play_entry_install_and_ready_preserve_arrange_and_skin_attempt() {
     app.consume_active_play();
     let ready = app.play.last_play_snapshot.as_ref().unwrap();
     assert!(ready.ready_elapsed_time.is_some());
+    assert_eq!(ready.skin_attempt.chart_records, records);
     assert_eq!(ready.arrange, "RANDOM");
     assert_eq!(ready.arrange_2p, "MIRROR");
     assert_eq!(ready.lane_shuffle_pattern, expected_pattern);

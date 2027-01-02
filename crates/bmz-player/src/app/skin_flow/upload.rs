@@ -443,6 +443,8 @@ impl WinitApp {
         }
         runtime_state.runtime_mode = self.skin.lua_runtime_mode;
         runtime_state.screen_size = self.renderer.render_target_size();
+        runtime_state.mixer = self.boot.profile_config.audio_mix.mixer;
+        runtime_state.mixer_supported = self.audio.audio_runtime.is_some();
         runtime_state.event_index_values.extend(
             skin_display_events::skin_display_options(&self.boot.app_config.video).button_indices(),
         );
@@ -550,6 +552,10 @@ impl WinitApp {
                 kind = ?pending.kind,
                 "discarding a skin upload made while the renderer is being recreated"
             );
+            return false;
+        }
+        if self.entry_mixer_is_stale(&pending) {
+            self.retry_skin_for_mixer(pending.kind);
             return false;
         }
         if self.skin.skin_pipeline.uploaded_screen_size_is_stale(&pending) {

@@ -4,7 +4,9 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use bmz_skin_document::SkinDocument;
-pub use bmz_skin_document::{KeyPressTotals, SkinKeyLogFrame, SkinLuaInput, SkinNumericConfig};
+pub use bmz_skin_document::{
+    KeyPressTotals, SkinChartRecords, SkinKeyLogFrame, SkinLuaInput, SkinNumericConfig,
+};
 use serde_json::Map as JsonMap;
 use serde_json::Value as JsonValue;
 
@@ -72,6 +74,8 @@ pub struct LoadedLuaSkinValue {
 pub struct SkinLoadDependencies {
     /// Physical output dimensions read while constructing the document.
     pub screen_size: Option<[u32; 2]>,
+    /// Audio configuration and capability observed when constructing the document.
+    pub mixer: Option<(bmz_skin_document::mixer::MixerSettings, bool)>,
     pub number_values: BTreeMap<i32, i32>,
     pub text_values: BTreeMap<i32, String>,
     pub option_values: BTreeMap<i32, bool>,
@@ -177,6 +181,8 @@ pub struct Lr2ContinueAssets {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LuaLoadRuntimeState {
+    pub mixer: bmz_skin_document::mixer::MixerSettings,
+    pub mixer_supported: bool,
     /// User choices for this particular skin. Distinct from main_state.number IDs.
     pub skin_numeric: SkinNumericConfig,
     /// Applied FREQ used when chart metadata arrives during Play or Result skin loading.
@@ -267,6 +273,24 @@ impl LuaLoadRuntimeState {
 /// 実装側は renderer の snapshot などを借用してよい。Lua へ Rust オブジェクト
 /// 自体を渡さず、callback 実行中にこの accessor を同期的に読むだけにする。
 pub trait LuaMainState {
+    /// None outside Play. An unplayed chart has a zero lamp/counts and absent BP/combo.
+    fn chart_records(&self) -> Option<SkinChartRecords> {
+        None
+    }
+
+    fn mixer(&self) -> bmz_skin_document::mixer::MixerSettings {
+        Default::default()
+    }
+
+    /// Select also exposes the same mixer through numeric, slider and button IDs.
+    fn select_mixer_panel(&self) -> bool {
+        false
+    }
+
+    fn mixer_supported(&self) -> bool {
+        false
+    }
+
     fn screen_size(&self) -> [u32; 2] {
         [0, 0]
     }

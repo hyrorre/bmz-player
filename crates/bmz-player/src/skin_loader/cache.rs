@@ -22,6 +22,7 @@ pub(super) struct SkinDocumentCacheKey {
 pub(super) struct SkinDocumentDependencyFingerprint {
     pub(super) lr2_continue_assets: Arc<bmz_skin::Lr2ContinueAssets>,
     pub(super) screen_size: Option<[u32; 2]>,
+    pub(super) mixer: Option<(bmz_core::audio_mixer::MixerSettings, bool)>,
     pub(super) lua_runtime_mode: bmz_skin::LuaSkinRuntimeMode,
     pub(super) number_values: BTreeMap<i32, i32>,
     pub(super) text_values: BTreeMap<i32, String>,

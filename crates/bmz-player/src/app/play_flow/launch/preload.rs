@@ -547,6 +547,7 @@ impl WinitApp {
         let hs_fix = hs_fix_option_from_profile(profile.play_mode_config(input).hs_fix);
         attempt.hsfix_index = Some(crate::skin_extension::hsfix_index(hs_fix));
         let best = self.play_entry_best(score_key);
+        attempt.chart_records = best.as_ref().map(|b| b.skin_chart_records()).unwrap_or_default();
         attempt.best_score_options = best.as_ref().and_then(|best| best.play_options);
         let best_ex_score = best.as_ref().map(|best| best.ex_score);
         let mut runtime =
@@ -629,6 +630,7 @@ impl WinitApp {
             ghost_display: profile.play.ghost_display.min(3),
             display_rule_index: None,
             best_score_options: None,
+            chart_records: Default::default(),
             keys: bmz_render::snapshot::SkinKeyState::Planned(bmz_render::snapshot::SkinPlayKeys {
                 modes: applied.modes(),
                 flip: applied.double_option() == DoubleOption::Flip,

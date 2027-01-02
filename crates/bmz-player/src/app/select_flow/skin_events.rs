@@ -2,12 +2,16 @@ use super::*;
 use crate::config::profile_config::SevenToNinePattern;
 
 impl WinitApp {
-    pub(super) fn apply_skin_mixer_change(&mut self) {
-        self.boot.profile_config.updated_at = now_unix_seconds();
-        self.select.detail_options.mixer_changed_at = Some(Instant::now());
+    pub(super) fn apply_skin_mixer_change(&mut self, lua_scene: Option<AppSceneKind>) {
         if let Some(runtime) = &self.audio.audio_runtime {
             runtime.set_mixer(self.boot.profile_config.audio_mix.mixer);
         }
+        // Transient viewer playback must not persist the skin's audio changes.
+        if self.viewer_mode && !self.viewer_resident {
+            return;
+        }
+        self.boot.profile_config.updated_at = now_unix_seconds();
+        self.select.detail_options.mixer_changed_at = Some((Instant::now(), lua_scene));
     }
 
     pub(super) fn owned_key_filter_active(&self) -> bool {
@@ -39,10 +43,14 @@ impl WinitApp {
         }
     }
 
+    pub(super) fn select_skin_event_blocked(&self) -> bool {
+        self.select_navigation_pending()
+            || self.ui.egui.as_ref().is_some_and(EguiLayer::import_deletion_blocks_input)
+    }
+
     pub(super) fn execute_select_skin_event(&mut self, event_id: i32, arg: i32) {
         // Lua custom events can request play without a fresh key or pointer event.
-        if self.select_navigation_pending()
-            || self.ui.egui.as_ref().is_some_and(EguiLayer::import_deletion_blocks_input)
+        if self.select_skin_event_blocked()
             // The volumes of the mixer stay adjustable while something is decided in a room.
             || (self.arena_select_locked() && !(20..=29).contains(&event_id))
         {
@@ -69,7 +77,7 @@ impl WinitApp {
                     event_id,
                     arg,
                 );
-                self.apply_skin_mixer_change();
+                self.apply_skin_mixer_change(None);
             }
             1..=7 if !self.detail_options_enabled() => {
                 self.execute_lr2_select_button(event_id, arg);
