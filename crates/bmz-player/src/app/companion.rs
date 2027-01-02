@@ -198,7 +198,7 @@ async fn serve<F: Future<Output = Result<ChartInfo, QueryError>> + Send>(
     folders: Option<folders::Client>,
 ) -> anyhow::Result<()> {
     let hello = hello(token, events.is_some(), control.is_some(), folders.is_some())?;
-    let (edits, mut notifications) = folders.map(|client| (client.requests, client.events)).unzip();
+    let (edits, mut outgoing) = folders.map(|client| (client.requests, client.outgoing)).unzip();
     // A request may still own a partial input line while we send progress.
     let mut line = Vec::with_capacity(256);
     write_line(&mut write, &mut line, hello).await?;
@@ -224,10 +224,18 @@ async fn serve<F: Future<Output = Result<ChartInfo, QueryError>> + Send>(
                     let Some(event) = event else { return Ok(()) };
                     write_line(&mut write, &mut line, event.into_message()).await?;
                 }
-                event = receive(&mut notifications) => {
-                    let Some(event) = event else { return Ok(()) };
-                    write_line(&mut write, &mut line, event).await?;
-                }
+                delivery = receive(&mut outgoing) => match delivery {
+                    Some(folders::Delivery::Event(event)) => {
+                        write_line(&mut write, &mut line, event).await?;
+                    }
+                    Some(folders::Delivery::Reply(tx, result)) => {
+                        // Exactly one request is in flight. Finish its reply before
+                        // sending notifications for the newly accepted definition.
+                        let _ = tx.send(result);
+                        break request.await?;
+                    }
+                    None => return Ok(()),
+                },
             }
         };
         let Some(reply) = reply else { return Ok(()) };

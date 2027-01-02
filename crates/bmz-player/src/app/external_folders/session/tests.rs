@@ -4,6 +4,22 @@ use serde_json::json;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod window;
 
+impl Client {
+    fn event(&mut self) -> Event {
+        let Delivery::Event(event) = self.outgoing.try_recv().unwrap() else {
+            panic!("expected a notification before the edit reply");
+        };
+        event
+    }
+
+    fn deliver_reply(&mut self) {
+        let Delivery::Reply(tx, result) = self.outgoing.try_recv().unwrap() else {
+            panic!("expected an edit reply before the notification");
+        };
+        tx.send(result).unwrap();
+    }
+}
+
 #[test]
 fn selector_preserves_the_menu_order_and_exits_an_obsolete_browse_branch() {
     use crate::app::{SelectModeFilter, prepare_select_list};
@@ -171,26 +187,107 @@ fn revisions_track_only_the_rows_visible_at_each_depth() {
 }
 
 #[test]
+fn a_menu_edit_only_allows_commands_still_matching_the_presented_rows() {
+    let (mut session, _client, stack, _) = opened();
+    let mut titles = [None];
+    session.menu_presented(&stack, 1);
+    let mut update = definition();
+    update.items[2].title = Some("Waiting".into());
+    update.items[3].title = Some("Replay".into());
+    Arc::make_mut(&mut session.catalog).apply(Edit::Update(update)).unwrap();
+    session.sync_view(&stack, &mut titles);
+    let rows = session.refresh_menu(&stack, &mut titles).unwrap();
+    assert_eq!(rows[2].display_name(), "Waiting");
+    assert_eq!(session.installed, 2);
+    assert!(!session.refresh);
+    assert!(!session.menu_presented(&stack, 1), "the action did not change");
+
+    // The IDs and displayed titles alone do not identify a command.
+    let mut update = definition();
+    update.items[1].kind = Kind::Browse;
+    update.items[3].title = Some("Replay".into());
+    update.items[3].sha256 = Some("cd".repeat(32));
+    Arc::make_mut(&mut session.catalog).apply(Edit::Update(update)).unwrap();
+    session.sync_view(&stack, &mut titles);
+    session.refresh_menu(&stack, &mut titles).unwrap();
+    let current = &session.catalog.folders["tool"].definition.items;
+    assert!(session.matches_presented_row(&stack[0], 0, &current[0]));
+    assert!(!session.matches_presented_row(&stack[0], 1, &current[1]));
+    assert!(!session.matches_presented_row(&stack[0], 3, &current[3]));
+    assert!(session.menu_presented(&stack, 1));
+    assert!(!session.menu_presented(&stack, 1));
+}
+
+#[test]
+fn a_label_edit_reply_cannot_overtake_a_queued_confirmation() {
+    let (mut session, mut client, stack, rows) = opened();
+    session.observe(&stack, rows.get(1), 0);
+    assert_eq!(client.event().event, "folder.opened");
+    assert_eq!(client.event().event, "folder.selection_changed");
+
+    let mut update = definition();
+    update.items[2].title = Some("Waiting".into());
+    let (reply, mut result) = oneshot::channel();
+    client.requests.try_send(Request { edit: Edit::Update(update), reply }).unwrap();
+    session.notify("folder.activated", None, None);
+    assert!(session.edit());
+    session.installed(2, &stack, &mut [None]);
+    session.observe(&stack, rows.get(1), 0);
+
+    // The writer polls the request first if both sources are ready.
+    assert_eq!(result.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+    let event = client.event();
+    assert_eq!((event.event, event.focus.revision), ("folder.activated", 1));
+    client.deliver_reply();
+    assert_eq!(result.try_recv(), Ok(Ok(2)));
+    let event = client.event();
+    assert_eq!((event.event, event.focus.revision), ("folder.selection_changed", 2));
+}
+
+#[test]
+fn failed_refreshes_wait_between_attempts_and_coalesce_edits_until_installed() {
+    let (mut session, _client, _, _) = opened();
+    session.installed(0, &[], &mut []);
+    let now = Instant::now();
+    let interval = Duration::from_secs(1);
+    assert!(session.refresh_due(now));
+    assert!(!session.refresh_failed(now));
+    let update = Definition { title: "Changed".into(), ..definition() };
+    Arc::make_mut(&mut session.catalog).apply(Edit::Update(update)).unwrap();
+    session.sync_view(&[], &mut []);
+    assert!(!session.refresh_due(now + interval / 2));
+    assert!(session.refresh_due(now + interval));
+    assert!(session.refresh_failed(now + interval));
+    assert!(!session.refresh_due(now + interval + interval / 2));
+    assert!(session.refresh_due(now + 2 * interval));
+    session.installed(2, &[], &mut []);
+    assert!(!session.refresh_due(now + 3 * interval));
+    assert!(session.retry_after.is_none());
+    assert!(!session.refresh_failed(now + 3 * interval));
+    assert!(session.retry_after.is_none());
+}
+
+#[test]
 fn browse_observation_does_not_forward_native_paths() {
     let (mut session, mut client, mut stack, items) = opened();
     session.observe(&stack, items.first(), 0);
     for event in ["folder.opened", "folder.selection_changed"] {
-        let actual = serde_json::to_value(client.events.try_recv().unwrap()).unwrap();
+        let actual = serde_json::to_value(client.event()).unwrap();
         assert_eq!(actual, json!({"event":event,"folder":"tool","revision":1,"item":"pick"}));
     }
     stack.push(format!("{ITEM}pick"));
     stack.push("private".into());
     session.installed(0, &stack, &mut [None, None, None]);
     session.observe(&stack, Some(&row("local-path".into(), "do not forward")), 0);
-    assert!(client.events.try_recv().is_err());
+    assert!(client.outgoing.try_recv().is_err());
     session.installed(1, &stack[..1], &mut [None]);
     session.observe(&stack[..1], items.get(2), 0);
-    let changed = client.events.try_recv().unwrap();
+    let changed = client.event();
     assert_eq!(changed.event, "folder.selection_changed");
     assert_eq!(changed.focus.item, "tips");
     session.observe(&[], None, 0);
-    assert_eq!(client.events.try_recv().unwrap().event, "folder.closed");
-    assert!(client.events.try_recv().is_err());
+    assert_eq!(client.event().event, "folder.closed");
+    assert!(client.outgoing.try_recv().is_err());
 }
 
 #[test]
@@ -202,8 +299,8 @@ fn revisiting_or_replacing_a_browse_row_revokes_its_check() {
     let selected = SelectItem::Chart(select_chart_row(1));
     let replacement = SelectItem::Chart(select_chart_row(2));
     session.observe(&stack, Some(&selected), 1);
-    assert_eq!(client.events.try_recv().unwrap().event, "folder.opened");
-    assert_eq!(client.events.try_recv().unwrap().event, "folder.selection_changed");
+    assert_eq!(client.event().event, "folder.opened");
+    assert_eq!(client.event().event, "folder.selection_changed");
     for (generation, row) in [(3, &selected), (1, &replacement)] {
         let (tx, rx) = oneshot::channel();
         session.pending = Some(Check {
@@ -216,7 +313,7 @@ fn revisiting_or_replacing_a_browse_row_revokes_its_check() {
         assert!(!tx.is_closed());
         session.observe(&stack, Some(row), generation);
         assert!(tx.is_closed());
-        assert!(client.events.is_empty());
+        assert!(client.outgoing.is_empty());
     }
 }
 
@@ -224,8 +321,8 @@ fn revisiting_or_replacing_a_browse_row_revokes_its_check() {
 fn editing_or_removing_an_open_folder_invalidates_pending_confirmations() {
     let (mut session, mut client, stack, items) = opened();
     session.observe(&stack, items.get(1), 0);
-    let _ = client.events.try_recv().unwrap();
-    let _ = client.events.try_recv().unwrap();
+    client.event();
+    client.event();
     let (tx, rx) = oneshot::channel();
     session.pending = Some(Check { rx, started: Instant::now(), generation: 0, browse: None });
     let prior = session.catalog.clone();
@@ -235,20 +332,22 @@ fn editing_or_removing_an_open_folder_invalidates_pending_confirmations() {
     update.title = "new".into();
     client.requests.try_send(Request { edit: Edit::Update(update), reply }).unwrap();
     assert!(session.edit());
+    client.deliver_reply();
     assert_eq!(result.try_recv(), Ok(Ok(2)));
     assert!(tx.is_closed());
     assert_eq!(prior.folders["tool"].definition.title, "練習");
     session.observe(&stack, items.first(), 0);
-    assert!(client.events.try_recv().is_err());
+    assert!(client.outgoing.try_recv().is_err());
     let mut titles = [None];
     session.installed(2, &stack, &mut titles);
     assert_eq!(titles[0].as_deref(), Some("new"));
     session.observe(&stack, items.get(1), 0);
-    assert_eq!(client.events.try_recv().unwrap().focus.revision, 2);
+    assert_eq!(client.event().focus.revision, 2);
     let (reply, _result) = oneshot::channel();
     client.requests.try_send(Request { edit: Edit::Remove("tool".into()), reply }).unwrap();
     assert!(session.edit());
-    assert_eq!(client.events.try_recv().unwrap().event, "folder.closed");
+    client.deliver_reply();
+    assert_eq!(client.event().event, "folder.closed");
     assert!(menu(Some(&session.catalog), &stack, &AppConfig::default()).unwrap().is_empty());
 }
 
@@ -256,8 +355,8 @@ fn editing_or_removing_an_open_folder_invalidates_pending_confirmations() {
 fn private_and_stalled_lookups_never_emit_chart_details() {
     let (mut session, mut client, stack, items) = opened();
     session.observe(&stack, items.get(3), 0);
-    let _ = client.events.try_recv().unwrap();
-    let _ = client.events.try_recv().unwrap();
+    client.event();
+    client.event();
     for (code, queued) in [("missing", true), ("busy", false), ("busy", true)] {
         let (tx, rx) = oneshot::channel();
         let mut started = Instant::now();
@@ -279,7 +378,7 @@ fn private_and_stalled_lookups_never_emit_chart_details() {
         }
         session.pending = Some(Check { rx, started, generation: 0, browse: None });
         assert!(!session.complete());
-        let actual = serde_json::to_value(client.events.try_recv().unwrap()).unwrap();
+        let actual = serde_json::to_value(client.event()).unwrap();
         assert_eq!(
             actual,
             json!({"event":"folder.error","folder":"tool","revision":1,"item":"repeat","code":code})
@@ -294,7 +393,7 @@ fn slow_peer_stops_session_without_blocking_select() {
         session.observe(&stack, items.get(index % 2), 0);
     }
     assert!(!session.connected());
-    assert_eq!(client.events.len(), 16);
-    while client.events.try_recv().is_ok() {}
-    assert!(client.events.is_closed());
+    assert_eq!(client.outgoing.len(), 16);
+    while client.outgoing.try_recv().is_ok() {}
+    assert!(client.outgoing.is_closed());
 }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::chart_query::{ChartInfo, Query, QueryError};
-use crate::app::{SelectListAction, WinitApp};
+use crate::app::{SelectListAction, WinitApp, restored_select_index, select_item_key};
 use serde::Serialize;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -25,7 +25,14 @@ impl Request {
 
 pub(in crate::app) struct Client {
     pub requests: mpsc::Sender<Request>,
-    pub events: mpsc::Receiver<Event>,
+    pub outgoing: mpsc::Receiver<Delivery>,
+}
+
+/// A confirmation must reach the tool before a later edit makes its revision
+/// obsolete. Only the writer completes the edit, in the same FIFO as events.
+pub(in crate::app) enum Delivery {
+    Event(Event),
+    Reply(oneshot::Sender<Response>, Response),
 }
 
 #[derive(Clone, Serialize)]
@@ -63,29 +70,33 @@ fn chart_key(row: Option<&SelectItem>) -> Option<(i64, [u8; 32])> {
 pub(in crate::app) struct Session {
     catalog: Arc<Catalog>,
     installed: u64,
+    presented_menu: Option<Arc<Folder>>,
     visible: bool,
     refresh: bool,
+    retry_after: Option<Instant>,
     requests: mpsc::Receiver<Request>,
-    events: Option<mpsc::Sender<Event>>,
+    outgoing: Option<mpsc::Sender<Delivery>>,
     observed: Option<Focus>,
     pending: Option<Check>,
 }
 
 pub(in crate::app) fn channel() -> (Session, Client) {
     let (requests, rx) = mpsc::channel(1);
-    let (tx, events) = mpsc::channel(16);
+    let (tx, outgoing) = mpsc::channel(16);
     (
         Session {
             catalog: Arc::default(),
             installed: 0,
+            presented_menu: None,
             visible: true,
             refresh: false,
+            retry_after: None,
             requests: rx,
-            events: Some(tx),
+            outgoing: Some(tx),
             observed: None,
             pending: None,
         },
-        Client { requests, events },
+        Client { requests, outgoing },
     )
 }
 
@@ -110,6 +121,7 @@ impl Session {
         if self.refresh {
             return;
         }
+        self.retry_after = None;
         if let View::Menu(folder) | View::Browse(folder, _) = view
             && let Some(title) = titles.first_mut()
         {
@@ -122,8 +134,64 @@ impl Session {
         }
     }
 
+    /// Only menu rows are bounded (32 entries) and need no library or profile I/O.
+    /// Also replace an older worker snapshot before restoring its cursor.
+    pub(in crate::app) fn refresh_menu(
+        &mut self,
+        stack: &[String],
+        titles: &mut [Option<String>],
+    ) -> Option<Vec<SelectItem>> {
+        if !self.refresh || !self.visible {
+            return None;
+        }
+        let View::Menu(folder) = View::resolve(Some(&self.catalog), stack) else { return None };
+        let rows = folder.rows();
+        self.installed(folder.revision, stack, titles);
+        Some(rows)
+    }
+
+    fn matches_presented_row(&self, path: &str, index: usize, entry: &Entry) -> bool {
+        self.presented_menu.as_ref().is_some_and(|menu| {
+            menu.path == path && menu.definition.items.get(index) == Some(entry)
+        })
+    }
+
+    /// Return whether buffered input could now activate a different command.
+    pub(in crate::app) fn menu_presented(&mut self, stack: &[String], index: usize) -> bool {
+        let [path] = stack else {
+            self.presented_menu = None;
+            return false;
+        };
+        if self.presented_menu.as_ref().is_some_and(|menu| menu.revision == self.installed) {
+            return false;
+        }
+        let Some(folder) = self.catalog.folder(path).filter(|f| f.revision == self.installed)
+        else {
+            self.presented_menu = None;
+            return false;
+        };
+        let changed = folder.definition.items.get(index).is_some_and(|entry| {
+            entry.kind != Kind::Label && !self.matches_presented_row(path, index, entry)
+        });
+        self.presented_menu = Some(Arc::clone(folder));
+        changed
+    }
+
+    /// Keep the request pending. Return true for repeat failures so that only
+    /// the first one displays a toast.
+    pub(in crate::app) fn refresh_failed(&mut self, now: Instant) -> bool {
+        if !self.refresh {
+            return false;
+        }
+        self.retry_after.replace(now + Duration::from_secs(1)).is_some()
+    }
+
+    fn refresh_due(&self, now: Instant) -> bool {
+        self.refresh && self.retry_after.is_none_or(|retry| now >= retry)
+    }
+
     fn connected(&self) -> bool {
-        self.events.as_ref().is_some_and(|tx| !tx.is_closed())
+        self.outgoing.as_ref().is_some_and(|tx| !tx.is_closed())
     }
 
     pub(in crate::app) fn edit(&mut self) -> bool {
@@ -132,7 +200,7 @@ impl Session {
             return false;
         }
         let result = Arc::make_mut(&mut self.catalog).apply(edit);
-        let _ = reply.send(result);
+        self.enqueue(Delivery::Reply(reply, result));
         if result.is_ok()
             && let Some(focus) = &self.observed
         {
@@ -145,21 +213,27 @@ impl Session {
         result.is_ok()
     }
 
+    fn enqueue(&mut self, delivery: Delivery) {
+        if let Some(tx) = &self.outgoing
+            && tx.try_send(delivery).is_err()
+        {
+            // Never silently discard a confirmation or block the window thread.
+            self.outgoing = None;
+        }
+    }
+
     fn notify(
         &mut self,
         event: &'static str,
         code: Option<&'static str>,
         chart: Option<ChartInfo>,
     ) {
-        let (Some(tx), Some(focus)) = (&self.events, &self.observed) else { return };
+        let Some(focus) = &self.observed else { return };
         let (sha256, title) = match chart {
             Some(chart) => (Some(chart.sha256), Some(chart.title)),
             None => (None, None),
         };
-        if tx.try_send(Event { event, focus: focus.clone(), code, sha256, title }).is_err() {
-            // Never silently discard a confirmation or block the window thread.
-            self.events = None;
-        }
+        self.enqueue(Delivery::Event(Event { event, focus: focus.clone(), code, sha256, title }));
     }
 
     fn close(&mut self) {
@@ -266,6 +340,7 @@ impl WinitApp {
     pub(in crate::app) fn poll_external_folders(&mut self) {
         let visible = self.tool_folders_allowed();
         let ready = visible && self.select_scene_ready() && !self.search_text_active();
+        let can_refresh = ready || (!visible && self.select_list_load_allowed());
         let Some(session) = &mut self.integrations.external_folders else { return };
         if !session.connected() {
             let refresh = session.installed != 0
@@ -281,6 +356,15 @@ impl WinitApp {
         if edited || session.visible != visible {
             session.visible = visible;
             session.sync_view(&self.select.folder_stack, &mut self.select.entered_folder_titles);
+            // A shorter menu can clamp the cursor onto a row whose own
+            // definition is unchanged. It wasn't the previous input target.
+            if let Some(menu) = &session.presented_menu
+                && session.catalog.folder(&menu.path).is_none_or(|updated| {
+                    self.select.selected_index >= updated.definition.items.len()
+                })
+            {
+                session.presented_menu = None;
+            }
         }
         if !visible {
             if session.observed.is_some() {
@@ -289,6 +373,14 @@ impl WinitApp {
         } else if !ready {
             session.cancel_check();
         } else {
+            if let Some(rows) = session
+                .refresh_menu(&self.select.folder_stack, &mut self.select.entered_folder_titles)
+            {
+                let index = self.select.selected_index;
+                let key = self.select.select_items.get(index).map(select_item_key);
+                self.select.selected_index = restored_select_index(&rows, key.as_ref(), index);
+                self.select.select_items = rows;
+            }
             session.observe(
                 &self.select.folder_stack,
                 self.select.select_items.get(self.select.selected_index),
@@ -300,10 +392,10 @@ impl WinitApp {
                 return;
             }
         }
-        // Coalesce edits while navigation or a previous refresh is in flight.
-        // A fast tool must not continually invalidate the worker's current job.
-        if (ready || !visible) && session.refresh && !self.select.list_loader.loading() {
-            session.refresh = false;
+        // Only installation satisfies the request. An in-flight load may fail,
+        // be cancelled or install an older snapshot.
+        if can_refresh && !self.select.list_loader.loading() && session.refresh_due(Instant::now())
+        {
             self.reload_select_items();
         }
     }
@@ -346,6 +438,13 @@ impl WinitApp {
         else {
             return true;
         };
+        // Input from a skin can arrive after an edit but before presentation.
+        // A label changing elsewhere in the menu does not affect this row.
+        if stack.len() == 1
+            && !session.matches_presented_row(&stack[0], self.select.selected_index, entry)
+        {
+            return true;
+        }
         let browse = chart_key(row);
         let query = match entry.kind {
             Kind::Label => return true,

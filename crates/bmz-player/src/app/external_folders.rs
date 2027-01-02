@@ -13,7 +13,7 @@ use crate::config::app_config::AppConfig;
 use crate::storage::common::hex_to_hash;
 
 mod session;
-pub(super) use session::{Client, Request, Session, channel};
+pub(super) use session::{Client, Delivery, Request, Session, channel};
 
 const ROOT: &str = "bmz-tool:";
 const ITEM: &str = "bmz-tool-item:";
@@ -38,7 +38,7 @@ pub(super) struct Definition {
     pub items: Vec<Entry>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Entry {
     #[serde(rename = "type")]
@@ -169,9 +169,9 @@ impl Catalog {
         items.splice(0..0, self.folders.values().map(|f| row(f.path.clone(), &f.definition.title)));
     }
 
-    fn folder(&self, path: &str) -> Option<&Folder> {
+    fn folder(&self, path: &str) -> Option<&Arc<Folder>> {
         let (id, _) = path.strip_prefix(ROOT)?.split_once(':')?;
-        self.folders.get(id).filter(|f| f.path == path).map(Arc::as_ref)
+        self.folders.get(id).filter(|f| f.path == path)
     }
 }
 
@@ -179,6 +179,17 @@ impl Folder {
     fn entry(&self, path: &str) -> Option<&Entry> {
         let key = path.strip_prefix(ITEM)?;
         self.definition.items.iter().find(|entry| entry.item == key)
+    }
+
+    fn rows(&self) -> Vec<SelectItem> {
+        self.definition
+            .items
+            .iter()
+            .map(|entry| {
+                let name = entry.title.as_deref().or(entry.sha256.as_deref()).unwrap_or_default();
+                row(format!("{ITEM}{}", entry.item), name)
+            })
+            .collect()
     }
 }
 
@@ -235,23 +246,12 @@ pub(super) fn menu(
     stack: &[String],
     config: &AppConfig,
 ) -> Option<Vec<SelectItem>> {
-    let folder = match View::resolve(catalog, stack) {
-        View::Native | View::Root(_) => return None,
-        View::Removed => return Some(Vec::new()),
+    match View::resolve(catalog, stack) {
+        View::Native | View::Root(_) => None,
+        View::Removed => Some(Vec::new()),
         View::Browse(..) => {
-            return (stack.len() == 2).then(|| root_folder_items(&enabled_root_paths(config)));
+            (stack.len() == 2).then(|| root_folder_items(&enabled_root_paths(config)))
         }
-        View::Menu(folder) => folder,
-    };
-    Some(
-        folder
-            .definition
-            .items
-            .iter()
-            .map(|entry| {
-                let name = entry.title.as_deref().or(entry.sha256.as_deref()).unwrap_or_default();
-                row(format!("{ITEM}{}", entry.item), name)
-            })
-            .collect(),
-    )
+        View::Menu(folder) => Some(folder.rows()),
+    }
 }

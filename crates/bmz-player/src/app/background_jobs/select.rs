@@ -184,7 +184,7 @@ impl WinitApp {
         timestamp: DeviceTimestamp,
     ) -> bool {
         self.select_navigation_pending()
-            || self.select.list_loader.input_buffered_before_navigation_ended(timestamp)
+            || self.select.list_loader.input_predates_current_list(timestamp)
     }
 
     fn play_select_folder_feedback(&mut self, sound: SoundType) {
@@ -192,7 +192,7 @@ impl WinitApp {
         self.play_system_sound(sound);
     }
 
-    fn select_list_load_allowed(&self) -> bool {
+    pub(in crate::app) fn select_list_load_allowed(&self) -> bool {
         self.view_state() == AppViewState::Select && self.jobs.profile_change.is_none()
     }
 
@@ -231,6 +231,12 @@ impl WinitApp {
             Ok(loaded) => loaded,
             Err(error) => {
                 tracing::error!(%error, ?action, "failed to load select list");
+                if matches!(action, SelectListAction::Refresh)
+                    && let Some(session) = &mut self.integrations.external_folders
+                    && session.refresh_failed(Instant::now())
+                {
+                    return;
+                }
                 self.show_left_overlay_toast(
                     Localizer::new(self.boot.profile_config.ui.locale())
                         .text("toast-select-folder-load-failed"),
@@ -299,6 +305,11 @@ impl WinitApp {
                 &self.select.folder_stack,
                 &mut self.select.entered_folder_titles,
             );
+            if let Some(rows) = session
+                .refresh_menu(&self.select.folder_stack, &mut self.select.entered_folder_titles)
+            {
+                prepared.items = rows;
+            }
         }
         self.select.virtual_folders = loaded.virtual_folders;
         self.select.selected_index_stack = prepared.selected_index_stack;

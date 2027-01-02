@@ -136,6 +136,12 @@ impl WinitApp {
         let surface_status = render_status.as_ref().ok().copied();
         if surface_status == Some(RenderSurfaceStatus::Rendered) {
             self.select.detail_options.last_presented = detail_frame;
+            if select_view
+                && let Some(session) = &mut self.integrations.external_folders
+                && session.menu_presented(&self.select.folder_stack, self.select.selected_index)
+            {
+                self.select.list_loader.discard_buffered_input();
+            }
         }
         self.frame.record_surface_status(Instant::now(), surface_status);
         if play_view && surface_status == Some(RenderSurfaceStatus::Rendered) {

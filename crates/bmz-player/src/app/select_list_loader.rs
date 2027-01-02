@@ -89,7 +89,7 @@ pub(super) struct SelectListLoader {
     active: Option<SelectListWorker>,
     queued: Option<Box<SelectListRequest>>,
     requested_action: Option<SelectListAction>,
-    navigation_ended_at_ns: u128,
+    input_boundary_ns: u128,
     // Refresh the current folder once navigation has installed or been cancelled.
     navigation_refresh: Option<SelectListAction>,
     /// A refresh that arrived or was interrupted outside Select. Every return
@@ -145,16 +145,17 @@ impl SelectListLoader {
         self.requested_action.as_ref().is_some_and(SelectListAction::is_navigation)
     }
 
-    pub(super) fn input_buffered_before_navigation_ended(
-        &self,
-        timestamp: DeviceTimestamp,
-    ) -> bool {
-        matches!(timestamp, DeviceTimestamp::MonotonicNs(ns) if ns < self.navigation_ended_at_ns)
+    pub(super) fn input_predates_current_list(&self, timestamp: DeviceTimestamp) -> bool {
+        matches!(timestamp, DeviceTimestamp::MonotonicNs(ns) if ns < self.input_boundary_ns)
+    }
+
+    pub(super) fn discard_buffered_input(&mut self) {
+        self.input_boundary_ns = monotonic_timestamp_ns();
     }
 
     fn finish_request(&mut self) {
         if self.navigation_pending() {
-            self.navigation_ended_at_ns = monotonic_timestamp_ns();
+            self.discard_buffered_input();
         }
         self.requested_action = None;
     }
@@ -535,7 +536,7 @@ mod tests {
         assert_eq!(prepared.folder_stack, ["bmz-filter:level"]);
         assert!(!loader.loading());
         assert!(!loader.navigation_pending());
-        assert!(loader.input_buffered_before_navigation_ended(buffered));
+        assert!(loader.input_predates_current_list(buffered));
         assert!(matches!(loader.take_deferred(), Some(SelectListAction::RefreshDownloads)));
     }
 
@@ -567,14 +568,16 @@ mod tests {
         loader.requested_action = Some(action.clone());
         tx.send((action, Err(anyhow::anyhow!("obsolete")))).unwrap();
         let buffered = DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns());
-        assert!(!loader.input_buffered_before_navigation_ended(buffered));
+        assert!(!loader.input_predates_current_list(buffered));
         assert!(loader.cancel_folder_entry());
         assert!(!loader.loading());
         assert!(!loader.navigation_pending());
-        assert!(loader.input_buffered_before_navigation_ended(buffered));
-        assert!(!loader.input_buffered_before_navigation_ended(DeviceTimestamp::MonotonicNs(
-            monotonic_timestamp_ns()
-        )));
+        assert!(loader.input_predates_current_list(buffered));
+        assert!(
+            !loader.input_predates_current_list(DeviceTimestamp::MonotonicNs(
+                monotonic_timestamp_ns()
+            ))
+        );
         assert!(loader.poll().is_none());
         assert!(matches!(loader.active, Some(SelectListWorker::Retire(_))));
     }

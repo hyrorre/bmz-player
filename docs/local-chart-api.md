@@ -321,9 +321,15 @@ LR2 ルールでは、採点中に CONSTANT をオンにしたり、譜面の分
 
 登録すると選曲ルートの先頭に `folder` 順で並びます。更新時はタイトルと項目をまとめて置き換えます。
 項目は指定した順に表示し、同じ `item` があれば更新後もその行を選択します。
-応答は定義を受け付けたことを示します。表示中の項目の変更は、一覧を読み直してから反映します。
-古い表示で決定しても、更新後の項目は実行しません。別のフォルダーの変更で操作を中断することはありません。
-演奏中に受けた変更は、選曲画面に戻ってから一覧に反映します。
+応答は定義を受け付けたことを示します。メニューを操作できるときは、更新を受け付けたフレームで
+そのメニューの項目を差し替えます。別の行の `label` が更新され続けても、変わっていない
+`action` や `browse` はそのまま決定できます。選択中の行の位置や内容が変わったときは、
+新しい行を表示するまで決定を受け付けません。
+
+選曲ルートへの登録や、解除したフォルダーからの移動には、バックグラウンドでの一覧の読み直しが
+必要です。読み込みに失敗すると、接続中は1秒以上の間隔を空けて最新の定義で再試行します。
+同じ要求を送り直す必要はありません。演奏中に受けた変更は、選曲画面に戻ってから反映します。
+別のフォルダーの変更で操作を中断することはありません。
 
 - `browse` で曲を探している間は、更新後も同じ `item` が `browse` なら、開いている場所を保ちます。
   その項目を削除したり種類を変えたりすると、項目の一覧に戻ります。フォルダー自体の解除時は選曲ルートに戻ります。
@@ -365,6 +371,8 @@ LR2 ルールでは、採点中に CONSTANT をオンにしたり、譜面の分
 操作の通知には対象フォルダーの登録・更新時の番号が付きます。最新の番号を `folder` ごとに記録してください。
 別のフォルダーを更新しても、対象フォルダーの番号は変わりません。
 通知には要求の `id` がなく、応答を待つ間にも届きます。古い定義の操作は無視してください。
+同じフォルダーの更新前に確定した `folder.activated` は、`folder.updated` より先に送ります。
+更新後の項目の通知は、`folder.updated` の後に送ります。
 開いたとき、選択中の項目や定義が変わったとき、決定したとき、閉じたときに通知します。
 選択中のフォルダーを解除した場合も、閉じた通知には最後に表示した定義の番号が付きます。
 項目の変化はフレーム単位で確認するため、途中の行が省略されることがあります。
@@ -434,10 +442,16 @@ RUST_MIN_STACK=33554432 xvfb-run -a cargo test -p bmz-player --locked --lib expa
 ```
 
 仮想フォルダーのテストでは、項目の更新と選択位置、決定後のカーソル移動、スキンの決定ボタン、
-アリーナ入退室時の切り替えを確認します。各テストに別のウィンドウイベントループを用意します。
+アリーナ入退室時の切り替えを確認します。一覧の反映を遅らせたままメニューを更新して決定できることと、
+登録直後に一度だけ DB の読み込みに失敗しても表示が追いつくことも確認します。
+各テストに別のウィンドウイベントループを用意します。
 
 ```sh
 for test in menu_edits_preserve_focus_and_do_not_reload_an_unrelated_list \
+    continuous_label_updates_allow_confirmation_before_a_slow_refresh_finishes \
+    removing_the_selected_tail_cannot_activate_the_unchanged_row_above_it \
+    a_late_refresh_cannot_move_the_cursor_off_a_new_menu_entry \
+    a_failed_root_refresh_retries_a_registration_without_another_edit \
     a_late_browse_result_cannot_confirm_a_different_cursor_or_leave_the_folder \
     skin_confirmations_leave_the_session_mode_and_play_state_untouched \
     a_room_owns_select_until_leave_and_external_edits_survive
