@@ -54,6 +54,7 @@ mod latency_environment;
 pub mod ln_policy;
 pub mod logging;
 pub mod obs;
+pub mod offset_check;
 pub mod paths;
 mod play_key_modes;
 mod play_presentation;

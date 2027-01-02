@@ -134,7 +134,7 @@ fn mode_editor(
             });
         });
         mode_section_heading(ui, tr!(text, "profile-judge-title"));
-        judge_settings(ui, profile, text);
+        judge_settings(ui, mode, profile, text);
         mode_section_heading(ui, tr!(text, "profile-display-title"));
         ui.add_enabled_ui(unrestricted, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -161,7 +161,7 @@ fn mode_editor(
     profile.activate_chart_modes(source, input);
 }
 
-fn judge_settings(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer) {
+fn judge_settings(ui: &mut egui::Ui, mode: KeyMode, profile: &mut ProfileConfig, text: Localizer) {
     ui.horizontal_wrapped(|ui| {
         let label = tr!(text, "profile-judge-input-offset");
         offset_ms_slider(ui, &mut profile.judge.input_offset_us, &label);
@@ -198,6 +198,9 @@ fn judge_settings(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localize
             );
         });
         ui.label(tr!(text, "profile-fast-slow-threshold-help"));
+    }
+    if profile.cli_play.is_none() {
+        offset_check_button(ui, mode, text);
     }
 }
 

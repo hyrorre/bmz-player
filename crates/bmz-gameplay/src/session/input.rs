@@ -25,6 +25,9 @@ use super::judgement::{apply_judge_outcome_with_display_time, push_skin_runtime_
 use super::legacy_poll::{
     legacy_auto_until, legacy_before_first_poll, legacy_replay_now, process_legacy_timed_inputs,
 };
+use crate::input::backend::PhysicalControl;
+use crate::input::binding::LaneBinding;
+use crate::input::translator::{DefaultInputTranslator, IgnoringTranslator};
 use crate::replay::TimedInput;
 
 pub fn update_recent_judgements(session: &mut GameSession, events: &[JudgementEvent], now: TimeUs) {
@@ -306,6 +309,24 @@ impl Extend<InputEvent> for PendingInputs {
     fn extend<T: IntoIterator<Item = InputEvent>>(&mut self, inputs: T) {
         let at = std::time::Instant::now();
         self.0.extend(inputs.into_iter().map(|input| (input, at, false)));
+    }
+}
+
+impl GameSession {
+    /// Makes this session a measuring play for the judge timing checker: it is
+    /// judged like any play, except that a note nobody pressed shows nothing.
+    /// No offset is adjusted, no guide sound plays, and the controls in
+    /// `ignored` do not reach the lanes.
+    pub fn use_for_offset_check(&mut self, ignored: Vec<PhysicalControl>) {
+        self.judge.ignore_missed_notes = true;
+        self.input_offset_auto_adjust_enabled = false;
+        self.input_offset_auto_adjust = None;
+        self.guide_se_enabled = false;
+        // Nothing is kept, so the play is not judged by the other rules too.
+        self.comparisons.clear();
+        let empty = DefaultInputTranslator { binding: LaneBinding { entries: Vec::new() } };
+        let inner = std::mem::replace(&mut self.input_system.translator, Box::new(empty));
+        self.input_system.translator = Box::new(IgnoringTranslator { inner, ignored });
     }
 }
 

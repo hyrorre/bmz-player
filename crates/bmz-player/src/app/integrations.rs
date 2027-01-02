@@ -115,6 +115,10 @@ impl WinitApp {
     }
 
     pub(super) fn publish_discord_presence_for_scene(&self, scene_kind: AppSceneKind) {
+        // The timing check is a settings step, so Select stays shown.
+        if self.offset_check_playing() {
+            return;
+        }
         if let Some(handle) = &self.integrations.discord_presence {
             handle.update(self.discord_presence_for_scene(scene_kind));
         }

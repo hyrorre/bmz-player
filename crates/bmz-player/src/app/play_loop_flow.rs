@@ -170,6 +170,11 @@ impl WinitApp {
                 }
             }
             Ok(frame) => {
+                // The end of the check chart only closes the play screen.
+                if self.offset_check_playing() {
+                    self.begin_viewer_exit_transition("judge timing check chart ended");
+                    return;
+                }
                 // Finish, save and notify only if a queued seek did not replace this play.
                 if self.apply_pending_viewer_seek(true) {
                     return;
@@ -786,6 +791,17 @@ impl WinitApp {
 
     pub(super) fn apply_play_lane_action(&mut self, action: PlayLaneAction) -> bool {
         match action {
+            // The timing check holds its own value and needs the automatic
+            // adjustment left alone.
+            PlayLaneAction::VisualOffsetDelta(delta) if self.offset_check_playing() => {
+                if let Some(egui) = self.ui.egui.as_mut() {
+                    egui.offset_check.nudge(i64::from(delta) * 1_000);
+                }
+                return true;
+            }
+            PlayLaneAction::ToggleVisualOffsetAutoAdjust if self.offset_check_playing() => {
+                return true;
+            }
             PlayLaneAction::VisualOffsetDelta(delta) => {
                 return self.adjust_visual_offset_ms(delta);
             }
@@ -1131,6 +1147,9 @@ impl WinitApp {
     }
 
     pub(super) fn sync_autoplay_replay_playback_rate(&mut self) {
+        if self.offset_check_playing() {
+            return;
+        }
         let Some(active_play) = &mut self.play.active_play else {
             return;
         };

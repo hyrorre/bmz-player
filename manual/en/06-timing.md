@@ -61,6 +61,20 @@ Change **Visual offset** in the **Timing** section of Settings → **Gameplay**.
 
 Use this when you want to match your timing to what you see.
 
+### Judgement timing checker
+
+Set the visual offset by hand while hitting flowing notes. It works in every key mode from 4K to 48K.
+It does not correct audio delay, so finish "1. Reduce audio delay" first.
+
+1. On the song select screen, press **F1**, open Settings → **Gameplay**, press **Judgement timing checker…** at the bottom of the **Timing** section, then **Start**.
+2. Hit each note as it crosses the judgement line. If you are often early (FAST), move the visual offset with **−1 ms** / **−5 ms**; if you are often late (SLOW), with **+1 ms** / **+5 ms**. The **← / →** and **↓ / ↑** keys work too. The panel shows your last press and the average of the last 16; they start over when you change the value.
+3. Press **Use this value**, choose the key modes, and press **Apply**. Nothing changes until then.
+
+- Turn on **Play click sound** in the panel to hear a click as a tempo guide (off at every start). It follows the master and BGM volume. Pressing by ear mixes the audio delay into the result.
+- The visual offset never moves by itself. Nothing is recorded, and green number or lane cover changes made during the check are not saved.
+- An input offset of 0 ms is recommended. If yours is not 0, the screen before the start says so; it is not changed.
+- Drag the title bar to move the panel. The checker is not available in an arena room.
+
 ### Input offset
 
 This shifts when key and button presses are judged, relative to the sound.

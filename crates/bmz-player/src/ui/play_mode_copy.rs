@@ -230,7 +230,7 @@ impl ModeCopy {
     }
 }
 
-fn select_group<T: Eq + std::hash::Hash>(
+pub(super) fn select_group<T: Eq + std::hash::Hash>(
     ui: &mut egui::Ui,
     label: impl Into<egui::WidgetText>,
     selected: &mut HashSet<T>,

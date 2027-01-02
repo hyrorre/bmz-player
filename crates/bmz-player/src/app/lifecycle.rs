@@ -468,6 +468,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                         egui.reset_raw_keys();
                     }
                     self.cancel_key_config_edit();
+                    self.abort_offset_check();
                     self.input.window_egui.clear();
                     let releases = self.input.handle_focus_lost();
                     for event in releases {
@@ -1007,6 +1008,9 @@ impl WinitApp {
     }
 
     pub(super) fn open_dropped_file(&mut self, path: &Path) {
+        if self.offset_check_playing() {
+            return;
+        }
         if self.arena_refuses_ordinary_play() {
             return;
         }

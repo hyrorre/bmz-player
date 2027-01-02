@@ -96,5 +96,7 @@ mod hidden_notes;
 mod judge_area;
 #[path = "tests/judge_regions.rs"]
 mod judge_regions;
+#[path = "tests/lane_extent.rs"]
+mod lane_extent;
 #[path = "tests/missed_notes.rs"]
 mod missed_notes;

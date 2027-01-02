@@ -293,6 +293,8 @@ fn session_with_autoplay_chart(chart: Arc<PlayableChart>) -> GameSession {
 
 #[path = "tests/conditional.rs"]
 mod conditional;
+#[path = "tests/offset_check.rs"]
+mod offset_check;
 
 fn chart_with_keysound() -> PlayableChart {
     let note = NoteEvent {

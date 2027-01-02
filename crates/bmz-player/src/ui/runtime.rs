@@ -59,6 +59,7 @@ impl EguiLayer {
             license_notice_text: None,
             update_dialog_active: false,
             select_modal_dialog_active: false,
+            offset_check: Default::default(),
             arena_panel: Default::default(),
             library_settings: LibrarySettingsState::default(),
             audio_device_picker: AudioDevicePickerState::default(),
@@ -108,9 +109,14 @@ impl EguiLayer {
 
     /// BMZ メニューの表示状態を反転する (F1)。
     pub fn toggle(&mut self) {
+        // The timing check keeps the menu for its return to the settings pages.
+        if self.offset_check.in_play() {
+            return;
+        }
         if self.visible {
             self.visible = false;
             self.cancel_key_config_listening();
+            self.offset_check.close();
             self.reset_menu_session_caches();
         } else {
             self.open_bmz_menu();
@@ -317,6 +323,10 @@ impl EguiLayer {
     #[cfg(all(test, windows))]
     pub(crate) fn listen_for_test(&mut self, key_mode: KeyMode, target: KeyBindingTarget) {
         self.key_config.listening = Some(EguiKeyConfigListenTarget { key_mode, target });
+    }
+
+    pub(crate) fn set_offset_check_available(&self, available: bool) {
+        offset_check::set_available(&self.ctx, available);
     }
 
     pub fn key_config_listening(&self) -> bool {
@@ -654,6 +664,11 @@ impl EguiLayer {
             if !*visible_flag && info.scene != "Play" {
                 chart_tools.video_export.progress_overlay(ui.ctx(), text);
             }
+            // Over its play screen the timing check replaces the menu.
+            if self.offset_check.in_play() {
+                self.offset_check.show_play_panel(ui.ctx(), text);
+                return;
+            }
             let mut import_page_active = false;
             if *visible_flag {
                 let ctx = ui.ctx();
@@ -855,6 +870,8 @@ impl EguiLayer {
                                 text,
                             );
                             settings.record_skin(skin_actions);
+                            // Inside the diff so an applied result is saved.
+                            self.offset_check.show(ui.ctx(), profile_config, text);
                             let diff = self.settings_diff.finish(app_config, profile_config);
                             SettingsFeedback::changed(ctx, diff.app, diff.profile);
                             settings.devices.sync_obs |= diff.obs;
@@ -874,6 +891,7 @@ impl EguiLayer {
                     self.last_menu_page = None;
                     self.profile_manager.summaries.invalidate();
                     self.settings_diff.clear();
+                    self.offset_check.close();
                 }
                 let result_details = result.course.map(ResultPanelDetails::Course).or_else(|| {
                     result.play.map(|play| ResultPanelDetails::Play(play.displayed_lanes()))
@@ -903,6 +921,10 @@ impl EguiLayer {
                     && settings_editable
                     && navigation.page == SettingsPage::Play
                     && PlayModeTab::copying(ctx);
+                if !menu_expanded || navigation.page != SettingsPage::Play {
+                    self.offset_check.close();
+                }
+                self.select_modal_dialog_active |= self.offset_check.is_open();
                 if !menu_expanded || navigation.page != SettingsPage::Ir || !settings_editable {
                     self.ir_manual.queue_hidden();
                 }

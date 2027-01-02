@@ -78,6 +78,8 @@ impl RuleJudge {
 pub struct JudgeEngine {
     pub core: JudgeCore,
     rule: RuleJudge,
+    /// A note nobody pressed is consumed without any judgement or sound.
+    pub(crate) ignore_missed_notes: bool,
 }
 
 impl JudgeEngine {
@@ -133,6 +135,7 @@ impl JudgeEngine {
                 bad_judge_vanish_for_keymode_and_rule_mode(key_mode, rule_mode),
             ),
             rule: RuleJudge::new(rule_mode),
+            ignore_missed_notes: false,
         }
     }
 
@@ -383,6 +386,7 @@ impl JudgeEngine {
         stop_after_first: bool,
         outcome: &mut JudgeOutcome,
     ) {
+        let said = (outcome.events.len(), outcome.keysounds.len());
         // An unconsumed LR2 inline mine blocks every later note of the lane.
         let mine_bound = self.legacy_pending_mine(chart, lane);
         let legacy = self.rule.legacy();
@@ -474,6 +478,19 @@ impl JudgeEngine {
             }
         }
         advance_press_cursor(chart, lane, &mut lane_state.next_note_index, &core.judged_notes);
+        // Also reached straight from a press or release, not only from the passage
+        // of time: the notes are consumed, their misses stay unsaid.
+        if self.ignore_missed_notes {
+            outcome.events.truncate(said.0);
+            outcome.keysounds.truncate(said.1);
+        }
+    }
+
+    pub(super) fn drop_missed_notes(&self, outcome: &mut JudgeOutcome) {
+        if self.ignore_missed_notes {
+            outcome.events.clear();
+            outcome.keysounds.clear();
+        }
     }
 
     pub(crate) fn process_misses_at(
@@ -639,6 +656,7 @@ impl JudgeEngine {
             }
         }
 
+        self.drop_missed_notes(&mut outcome);
         // An LR2 poll ends its FREE ZONEs once, after every lane.
         self.finish_outcome(chart, outcome, (!is_legacy || lane_filter.is_none()).then_some(now))
     }

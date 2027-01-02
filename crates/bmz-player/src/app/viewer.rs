@@ -88,6 +88,15 @@ impl WinitApp {
     }
 
     pub(super) fn open_select_viewer(&mut self, path: &Path) -> Result<()> {
+        self.open_select_viewer_with(path, None)
+    }
+
+    /// Like a drop on Select, optionally with fixed play options.
+    pub(super) fn open_select_viewer_with(
+        &mut self,
+        path: &Path,
+        options: Option<PlayStartOptions>,
+    ) -> Result<()> {
         if self.arena_refuses_ordinary_play() {
             return Ok(());
         }
@@ -111,7 +120,7 @@ impl WinitApp {
         }));
         self.viewer_mode = true;
         self.clear_scene_input();
-        self.start_viewer_chart(ViewerChart { id, path, seed, start_time }, false, None, None)
+        self.start_viewer_chart(ViewerChart { id, path, seed, start_time }, false, options, None)
     }
 
     /// Restore settings before a Select return or process exit.
@@ -263,6 +272,7 @@ impl WinitApp {
             battle,
             seed,
         );
+        self.adjust_offset_check_viewer_options(&mut options);
         if !self.prepare_session_mode_or_show_error(id, &mut options) {
             if !self.return_from_select_viewer() {
                 self.viewer_waiting = true;
@@ -285,6 +295,9 @@ impl WinitApp {
     }
 
     pub(super) fn route_viewer_keyboard(&mut self, event: &Stroke) -> bool {
+        if self.capture_offset_check_key(event) {
+            return true;
+        }
         if self.viewer_mode
             && self
                 .play
@@ -396,6 +409,10 @@ impl WinitApp {
     }
 
     pub(super) fn route_viewer_mouse_wheel(&mut self, delta: MouseScrollDelta) -> bool {
+        // A seek would restart the sound of a running judge timing check.
+        if self.offset_check_playing() {
+            return true;
+        }
         if !self.can_seek_active_play() {
             return false;
         }

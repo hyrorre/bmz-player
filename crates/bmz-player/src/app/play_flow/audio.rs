@@ -505,6 +505,8 @@ impl WinitApp {
     }
 
     pub(super) fn reopen_audio_output(&mut self) -> bool {
+        // The running check ends, and the change applies from Select.
+        self.abort_offset_check();
         if matches!(self.current_scene_kind(), AppSceneKind::Decide | AppSceneKind::Play)
             || self.play.active_play.is_some()
             || self.play.pending_play_start.is_some()

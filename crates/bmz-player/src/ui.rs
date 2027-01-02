@@ -98,6 +98,7 @@ mod auxiliary_window;
 #[path = "ui/course_editor.rs"]
 mod course_editor;
 mod course_form;
+pub(crate) mod offset_check;
 mod play_mode_copy;
 mod play_mode_tab;
 mod profile_panel;
@@ -114,6 +115,8 @@ use auxiliary_result_ir::*;
 use auxiliary_update::*;
 use auxiliary_window::*;
 use course_editor::*;
+use offset_check::{OffsetCheckUi, offset_check_button};
+use play_mode_copy::select_group;
 use play_mode_tab::PlayModeTab;
 use profile_panel::*;
 use select_course_builder::*;
