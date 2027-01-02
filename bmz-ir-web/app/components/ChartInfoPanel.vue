@@ -74,7 +74,7 @@ async function save() {
       <slot name="summary" />
       <table class="w-full text-left">
         <tbody
-          class="divide-y divide-default align-top [&_td]:px-3 [&_td]:py-2 [&_th]:w-px [&_th]:border-r [&_th]:border-default [&_th]:px-3 [&_th]:py-2 [&_th]:font-medium [&_th]:whitespace-nowrap"
+          class="divide-y divide-default align-top [&_td]:px-3 [&_td]:py-2 [&_th]:w-px [&_th]:border-r [&_th]:border-default [&_th]:px-3 [&_th]:py-2 [&_th]:align-middle [&_th]:font-medium [&_th]:whitespace-nowrap"
         >
           <slot name="difficulty" />
           <tr v-for="kind in visibleKinds" :key="kind">
