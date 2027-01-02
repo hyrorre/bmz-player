@@ -107,17 +107,6 @@ async function save() {
         </tbody>
       </table>
     </div>
-    <iframe
-      v-for="(src, index) in embeds"
-      :key="src"
-      :src="src"
-      :title="'YouTube ' + t('chart.info.video') + ' ' + (index + 1)"
-      class="aspect-video w-full max-w-2xl rounded-lg"
-      loading="lazy"
-      referrerpolicy="strict-origin-when-cross-origin"
-      allow="encrypted-media; picture-in-picture"
-      allowfullscreen
-    />
     <form v-if="editing && user" class="mt-4 space-y-3" @submit.prevent="save">
       <p class="text-sm text-muted">{{ t('chart.info.hint') }}</p>
       <UFormField :label="t('chart.info.body')">
@@ -175,14 +164,27 @@ async function save() {
         >
       </div>
     </form>
-    <UButton
-      v-else-if="user"
-      size="sm"
-      variant="outline"
-      color="neutral"
-      icon="i-lucide-pencil"
-      @click="edit"
-      >{{ t('chart.info.edit') }}</UButton
-    >
+    <div v-else-if="user" class="flex justify-end">
+      <UButton
+        size="xs"
+        variant="ghost"
+        color="neutral"
+        class="text-muted hover:text-default"
+        icon="i-lucide-pencil"
+        @click="edit"
+        >{{ t('chart.info.edit') }}</UButton
+      >
+    </div>
+    <iframe
+      v-for="(src, index) in embeds"
+      :key="src"
+      :src="src"
+      :title="'YouTube ' + t('chart.info.video') + ' ' + (index + 1)"
+      class="aspect-video w-full max-w-2xl rounded-lg"
+      loading="lazy"
+      referrerpolicy="strict-origin-when-cross-origin"
+      allow="encrypted-media; picture-in-picture"
+      allowfullscreen
+    />
   </div>
 </template>
