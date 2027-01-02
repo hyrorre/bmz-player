@@ -499,9 +499,9 @@ useSeoMeta({ title: () => detail.value?.chart.title ?? t('chart.title') })
                       trailingIcon: copiedHash?.hash === hash.value ? 'text-success' : 'text-muted',
                     }"
                     color="neutral"
-                    variant="link"
+                    variant="subtle"
                     size="sm"
-                    class="max-w-full cursor-pointer p-0 text-start"
+                    class="max-w-full min-w-0 cursor-pointer text-start"
                     @click="copyHash(hash.value)"
                   >
                     <span class="min-w-0 font-mono text-xs break-all text-toned">{{
