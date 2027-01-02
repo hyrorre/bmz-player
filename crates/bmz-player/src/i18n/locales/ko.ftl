@@ -1037,6 +1037,7 @@ toast-select-replay-slot = 리플레이 { $slot }을 선택했습니다
 toast-select-detail-menu-fallback = 기존 Assist를 사용합니다({ $reason }).
 toast-select-detail-menu-unknown-field = 기존 Assist를 사용합니다({ $path }의 알 수 없는 필드 “{ $field }”).
 toast-select-replay-unavailable = 이 항목에는 리플레이가 없습니다
+toast-result-course-score-save-failed = 코스 스코어를 저장하지 못했습니다
 toast-result-replay-save-failed = 스코어는 저장했지만 일부 리플레이 데이터를 저장하지 못했습니다
 toast-result-replay-slot-saved = 슬롯 { $slot }에 리플레이를 저장했습니다
 toast-result-replay-slot-save-failed = 리플레이를 슬롯에 저장하지 못했습니다

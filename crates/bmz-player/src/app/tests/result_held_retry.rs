@@ -1088,6 +1088,7 @@ fn course_result_reports_an_automatic_replay_failure_only_on_the_final_screen() 
             "missing history",
             "write failure",
             "write failure before assist",
+            "course insert failure",
         ]
         .into_iter()
         .enumerate()
@@ -1151,6 +1152,17 @@ fn course_result_reports_an_automatic_replay_failure_only_on_the_final_screen() 
             app.play.active_course = Some(course);
             app.smoke.left_overlay_toast = None;
             app.notify_replay_save_failure(last.stored.replay_save_failed);
+            let insert_failed = case == "course insert failure";
+            if insert_failed {
+                app.boot
+                    .score_db
+                    .conn()
+                    .execute_batch(
+                        "CREATE TEMP TRIGGER block_course BEFORE INSERT ON course_scores
+                         BEGIN SELECT RAISE(ABORT, 'course insert failed'); END;",
+                    )
+                    .unwrap();
+            }
             app.prepare_terminal_course_finish(chart_id, &last);
             assert!(app.result.prepared_course_finish.is_some());
             app.advance_course_after_finish(last);
@@ -1158,11 +1170,17 @@ fn course_result_reports_an_automatic_replay_failure_only_on_the_final_screen() 
             assert!(app.smoke.left_overlay_toast.is_none(), "{case}");
             app.finish_course_after_intermediate_result();
             let result = app.result.finished_course.as_ref().unwrap();
-            assert!(result.course_score_id.is_some());
+            assert_eq!(result.course_score_id.is_none(), insert_failed, "{case}");
             assert_eq!(result.saved_replay_slots, [case == "intact"; 4], "{case}");
             let toast = app.smoke.left_overlay_toast.take().map(|t| t.message);
-            let failed = case.starts_with("missing") || case.starts_with("write failure");
-            assert_eq!(toast, failed.then(|| message.clone()), "{case}");
+            let expected = if insert_failed {
+                Some(text.text("toast-result-course-score-save-failed"))
+            } else if case.starts_with("missing") || case.starts_with("write failure") {
+                Some(message.clone())
+            } else {
+                None
+            };
+            assert_eq!(toast, expected, "{case}");
             app.result.finished_course = None;
             assert!(app.result.prepared_course_finish.is_none());
         }

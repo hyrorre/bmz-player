@@ -261,6 +261,7 @@ impl WinitApp {
             course.entry_results.iter().any(|entry| entry.finished.stored.replay_save_failed);
         let mut course_result = course.into_result();
         let mut course_save_failed = false;
+        let mut score_save_failed = false;
         course_result.folder_ir_disabled = folder_ir_disabled;
         tracing::info!(
             title = %course_result.title,
@@ -431,6 +432,7 @@ impl WinitApp {
                         }
                     }
                     Err(error) => {
+                        score_save_failed = true;
                         tracing::error!(%error, course_id, "failed to persist course score");
                     }
                 }
@@ -460,6 +462,7 @@ impl WinitApp {
         PreparedCourseFinish {
             course_id,
             course_result,
+            score_save_failed,
             replay_save_failed: stage_save_failed || course_save_failed,
             course_hash: course_identity.as_ref().map(|identity| identity.course_hash.clone()),
             rian_course_hash_v1: course_identity
@@ -475,7 +478,12 @@ impl WinitApp {
     fn present_prepared_course_finish(&mut self, prepared: PreparedCourseFinish) {
         // Preparation can run while the last song is still on screen. Show a
         // single course-level error when the result is actually presented.
-        self.notify_replay_save_failure(prepared.replay_save_failed);
+        if prepared.score_save_failed {
+            let text = Localizer::new(self.boot.profile_config.ui.locale());
+            self.show_left_overlay_toast(text.text("toast-result-course-score-save-failed"));
+        } else {
+            self.notify_replay_save_failure(prepared.replay_save_failed);
+        }
         if prepared.course_result.saved_replay_slots.iter().any(|saved| *saved) {
             self.notify_obs_save_recording(crate::obs::ObsRecordingSaveReason::OnReplay);
         }

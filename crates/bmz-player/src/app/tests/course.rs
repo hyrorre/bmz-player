@@ -328,6 +328,7 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
     let mut prepared = PreparedCourseFinish {
         course_id: course.course_id,
         course_result: course.clone(),
+        score_save_failed: false,
         replay_save_failed: false,
         course_hash: None,
         rian_course_hash_v1: None,

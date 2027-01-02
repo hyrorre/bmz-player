@@ -1037,6 +1037,7 @@ toast-select-replay-slot = 已选择回放 { $slot }
 toast-select-detail-menu-fallback = 已切换到旧版 Assist（{ $reason }）。
 toast-select-detail-menu-unknown-field = 已切换到旧版 Assist（{ $path } 中有未知字段“{ $field }”）。
 toast-select-replay-unavailable = 此项目没有可用的回放
+toast-result-course-score-save-failed = 无法保存课程成绩
 toast-result-replay-save-failed = 成绩已保存，但部分回放数据保存失败
 toast-result-replay-slot-saved = 已将回放保存到槽位 { $slot }
 toast-result-replay-slot-save-failed = 无法将回放保存到槽位

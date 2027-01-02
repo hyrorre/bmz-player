@@ -1040,6 +1040,7 @@ toast-select-replay-slot = Selected replay { $slot }
 toast-select-detail-menu-fallback = Using legacy Assist ({ $reason }).
 toast-select-detail-menu-unknown-field = Using legacy Assist ({ $path }, unknown field “{ $field }”).
 toast-select-replay-unavailable = No replay is available for this item
+toast-result-course-score-save-failed = Could not save the course score
 toast-result-replay-save-failed = Score saved, but some replay data could not be saved
 toast-result-replay-slot-saved = Saved the replay to slot { $slot }
 toast-result-replay-slot-save-failed = Could not save the replay to the slot

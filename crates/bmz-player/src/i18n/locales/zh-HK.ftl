@@ -1038,6 +1038,7 @@ toast-select-replay-slot = 已選擇重播 { $slot }
 toast-select-detail-menu-fallback = 已切換至舊版 Assist（{ $reason }）。
 toast-select-detail-menu-unknown-field = 已切換至舊版 Assist（{ $path } 有未知欄位「{ $field }」）。
 toast-select-replay-unavailable = 此項目沒有可用的重播
+toast-result-course-score-save-failed = 無法儲存課程成績
 toast-result-replay-save-failed = 成績已儲存，但部分重播資料儲存失敗
 toast-result-replay-slot-saved = 已將重播儲存到槽位 { $slot }
 toast-result-replay-slot-save-failed = 無法將重播儲存到槽位

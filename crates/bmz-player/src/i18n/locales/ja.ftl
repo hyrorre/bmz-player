@@ -1037,6 +1037,7 @@ toast-select-replay-slot = リプレイ { $slot } を選択しました
 toast-select-detail-menu-fallback = 旧Assistに切り替えました（{ $reason }）
 toast-select-detail-menu-unknown-field = 旧Assistに切り替えました（{ $path } の「{ $field }」は未定義です）
 toast-select-replay-unavailable = この項目にはリプレイがありません
+toast-result-course-score-save-failed = コーススコアを保存できませんでした
 toast-result-replay-save-failed = スコアは保存しましたが、一部のリプレイを保存できませんでした
 toast-result-replay-slot-saved = リプレイをスロット { $slot } に保存しました
 toast-result-replay-slot-save-failed = リプレイをスロットに保存できませんでした
