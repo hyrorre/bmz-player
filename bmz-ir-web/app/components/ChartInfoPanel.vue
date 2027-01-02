@@ -132,7 +132,7 @@ async function save() {
       class="overflow-hidden rounded-lg border border-default"
     >
       <table class="w-full text-left">
-        <tbody class="divide-y divide-default align-top">
+        <tbody class="divide-y divide-slate-300 align-top dark:divide-slate-500">
           <tr v-for="kind in visibleKinds" :key="kind">
             <th
               scope="row"
