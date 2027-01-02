@@ -406,11 +406,13 @@ impl WinitApp {
             snapshot.lanecover_enabled = mode.lane_effect.sudden_enabled();
             snapshot.hidden_enabled = mode.lane_effect.hidden_enabled();
             snapshot.judge_timing_auto_adjust = profile.judge.visual_offset_auto_adjust;
-            let player = player.snapshot_for_source(
+            let mut player = player.snapshot_for_source(
                 self.key_mode_for_chart(chart_id),
                 play_skin_key_mode,
                 options.assist.auto_scratch,
             );
+            player.bests = self.play.battle_bests;
+            snapshot.effective_target_name = Some(player.name.clone());
             snapshot.opponent =
                 Some(bmz_render::snapshot::OpponentRenderSnapshot::for_local_player(player));
         }
@@ -575,7 +577,10 @@ impl WinitApp {
         let best = self.play_entry_best(score_key);
         attempt.chart_records = best.as_ref().map(|b| b.skin_chart_records()).unwrap_or_default();
         attempt.best_score_options = best.as_ref().and_then(|best| best.play_options);
-        let best_ex_score = best.as_ref().map(|best| best.ex_score);
+        let best_ex_score = best
+            .as_ref()
+            .filter(|s| options.local_battle.is_none() || s.numeric_score_available)
+            .map(|best| best.ex_score);
         let mut runtime = lua_runtime_state_for_play(
             options,
             best_ex_score,
@@ -586,6 +591,14 @@ impl WinitApp {
                 .unwrap_or(profile.active_source_mode),
             attempt,
         );
+        if let Some(player) = &options.local_battle {
+            let mut local = player.snapshot(input, options.assist.auto_scratch);
+            local.bests = score_key
+                .map(|key| self.battle_bests(key, player.participant()))
+                .unwrap_or_default();
+            self.play.battle_bests = local.bests;
+            apply_battle_score_refs(&mut runtime, &local, Some([0; 2]));
+        }
         let selection = play_skin_selection_for_session(&profile.skin, input, options.session_mode);
         if crate::skin_loader::is_lr2_skin_path(Path::new(selection.path)) {
             let clear = best.as_ref().and_then(|best| ClearType::from_label(&best.clear_type));

@@ -851,6 +851,9 @@ impl WinitApp {
     }
 
     pub(super) fn update_local_rival(&mut self) {
+        let participant =
+            self.local_battle.player.participant().filter(|_| self.local_battle_selected());
+        self.select.select_ir.update_battle_scores(&self.boot.app_paths, participant);
         if let Some(error) = self
             .select
             .select_ir

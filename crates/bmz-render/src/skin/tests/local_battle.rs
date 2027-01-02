@@ -95,6 +95,78 @@ fn battle_play_gauge_tracks_the_second_players_current_type() {
 }
 
 #[test]
+fn local_battle_targets_follow_the_other_seat_without_projecting_live_scores() {
+    let mut state = battle_state();
+    let other = state.lr2_opponent.as_mut().unwrap();
+    other.ex_score = 59;
+    let player = other.local.as_mut().unwrap();
+    player.name = "Alice".into();
+    player.bests = [Some(100), Some(0)];
+    state.ex_score = 70;
+    state.past_notes = 50;
+    state.total_notes = 200;
+    state.target_ex_score = Some(999);
+    state.select_screen = true;
+    assert_eq!(skin_state_number(121, &state), Some(0));
+    assert_eq!(skin_state_number(20743, &state), Some(100));
+    assert_eq!(skin_state_number(153, &state), None);
+    state.select_screen = false;
+    // Decide has no current score yet.
+    assert_eq!(skin_state_number(121, &state), Some(0));
+    assert_eq!(skin_state_number(20743, &state), Some(100));
+    assert_eq!(skin_state_number(20746, &state), None);
+    let text = SkinTextState { player_name: "Bob", ..Default::default() };
+    for play in [true, false] {
+        state.play_screen = play;
+        state.result_failed = (!play).then_some(true);
+        for (id, value) in [
+            (150, 100),
+            (20741, 0),
+            (121, 59),
+            (271, 59),
+            (20743, 70),
+            (152, -30),
+            (20745, 59),
+            (153, 11),
+            (20747, -11),
+        ] {
+            assert_eq!(skin_state_number(id, &state), Some(value), "{id}");
+        }
+        assert_eq!(skin_main_state_text(1, Some(&state), &text), "Alice");
+        assert_eq!(skin_main_state_text(20743, Some(&state), &text), "Bob");
+        assert_eq!(
+            skin_main_state_text(20749, Some(&state), &text),
+            "MY BEST  0 (+59)    TARGET  Bob  70 (-11)"
+        );
+    }
+    state.lr2_opponent.as_mut().unwrap().local.as_mut().unwrap().bests[1] = None;
+    assert_eq!(skin_state_number(20741, &state), None);
+    assert_eq!(skin_state_number(20745, &state), None);
+    assert_eq!(skin_state_number(121, &state), Some(59));
+}
+
+#[test]
+fn local_battle_target_rate_uses_opponent_notes_and_live_ex_including_lr2() {
+    let mut state = battle_state();
+    let other = state.lr2_opponent.as_mut().unwrap();
+    other.ex_score = 120;
+    other.total_notes = 100;
+    state.target_ex_score = Some(120);
+    state.total_notes = 50;
+    state.past_notes = 25;
+    for play in [true, false] {
+        state.play_screen = play;
+        state.result_failed = (!play).then_some(false);
+        for base in [0, LR2_NUMBER_BASE] {
+            assert_eq!(skin_state_number(base + 151, &state), Some(120));
+            for id in [122, 135, 157] {
+                assert_eq!(skin_state_number(base + id, &state), Some(60));
+            }
+        }
+    }
+}
+
+#[test]
 fn local_battle_select_target_and_second_gauge_use_distinct_indices() {
     let mut state = battle_state();
     state.select_screen = true;
@@ -194,12 +266,35 @@ fn local_battle_result_reuses_the_same_score_destination_for_both_players() {
     other.judge_counts.empty_poor = 1;
     let local = other.local.as_mut().unwrap();
     local.clear = Some(ClearType::Failed);
+    local.bests = [Some(6), Some(5)];
+    local.name = "Right".into();
     other.fast_slow_counts.slow_good = 2;
     let second = state.second_result_state().unwrap();
     for (id, value) in [(101, 3), (74, 10), (370, 1), (177, 7), (425, 6), (424, 2), (450, 5)] {
         assert_eq!(skin_state_number(id, &second), Some(value), "{id}");
     }
     assert_eq!(second.result_arrange_index, 2);
+    let text = SkinTextState { player_name: "Left", ..Default::default() };
+    let lua = lua_main_state_text_values(&state, &text);
+    for (id, name) in [(1, "Left"), (3, "Left"), (20742, "Right"), (20743, "Left")] {
+        assert_eq!(skin_main_state_text(id, Some(&second), &text), name);
+        assert_eq!(lua[&second.battle_text_ref(id)], name);
+    }
+    // Result draws this destination from a projected 2P state. Keep both
+    // original EX values for the fixed refs and reverse shared refs once.
+    for (id, expected) in [
+        (150, 5),
+        (121, 8),
+        (152, -2),
+        (153, -5),
+        (20742, 3),
+        (20743, 8),
+        (20746, 5),
+        (20747, -5),
+        (122, 100),
+    ] {
+        assert_eq!(skin_state_number(id, &second), Some(expected), "{id}");
+    }
     let doc: SkinDocument = serde_json::from_str(
         r#"{
         "type":7,"w":100,"h":100,
@@ -389,6 +484,11 @@ fn local_battle_full_result_blocks_only_the_invisible_skin_controls() {
 #[test]
 fn local_battle_shared_number_text_uses_its_destination_side() {
     let mut state = battle_state();
+    state.play_screen = true;
+    state.ex_score = 101;
+    let other = state.lr2_opponent.as_mut().unwrap();
+    other.ex_score = 82;
+    other.local.as_mut().unwrap().bests = [Some(132), Some(140)];
     state.lane_cover = 0.1;
     state.lift = 0.2;
     let dest: SkinDestinationDef =
@@ -409,6 +509,11 @@ fn local_battle_shared_number_text_uses_its_destination_side() {
         )
     };
     assert_eq!(render(2, 311), "75%");
+    assert_eq!(render(2, 150), "140%");
+    assert_eq!(render(1, 121), "82%");
+    assert_eq!(render(2, 121), "101%");
+    assert_eq!(render(2, 20742), "82%");
+    assert_eq!(render(2, 153), "-19%");
     assert_ne!(render(1, 311), "75%");
     assert_eq!(render(1, 3311), "75%");
     assert_eq!(render(2, 3311), "75%");

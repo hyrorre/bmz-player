@@ -348,6 +348,9 @@ FULL COMBOでも`LightAssistEasy` / `AssistEasy`になります。
 ### LOCAL BATTLE
 
 `LOCAL BATTLE`は2人分を個別に採点し、両者ともリザルト表示だけを行います。
+両者のMY BESTには通常SPと同じ譜面SHA-256・LNポリシー・ルール・DOUBLE OFFの記録を使います。
+2Pのscore.dbは読み取り専用で開き、GUEST・記録なし・クリア情報のみの場合は自己ベストを表示しません。
+対戦中のTARGETは相手のEX SCOREで、通常のTARGET設定や自己ベストは更新しません。
 手動保存用のreplayも作成しません。[2Pプロファイルの設定保存](settings.md#local-battle)とは独立です。
 表の`BATTLE` / `BATTLE AS`は1人用のDP OPTIONです。
 

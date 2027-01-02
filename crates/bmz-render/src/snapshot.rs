@@ -396,6 +396,8 @@ impl Default for SkinLogicalInputSnapshot {
 /// Includes no profile path, user ID, credentials or input bindings.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LocalBattleSnapshot {
+    /// Numeric ordinary SP personal records, in seat order. Zero is a valid score.
+    pub bests: [Option<u32>; 2],
     pub name: String,
     pub guest: bool,
     pub fast_slow_threshold_enabled: bool,
@@ -450,6 +452,47 @@ impl RenderSnapshot {
 }
 
 impl LocalBattleSnapshot {
+    /// Translate shared 1P skin refs. Explicit per-seat refs never change sides.
+    pub fn score_ref(id: i32) -> Option<i32> {
+        Some(match id {
+            150 | 170 => 20740,
+            121 | 151 | 271 => 20742,
+            152 | 172 => 20744,
+            108 | 128 | 153 => 20746,
+            20740..=20747 => id,
+            _ => return None,
+        })
+    }
+
+    /// Select compares records. Once play starts TARGET follows the other seat live.
+    pub fn score_number(&self, id: i32, scores: Option<[u32; 2]>) -> Option<i64> {
+        let id = Self::score_ref(id)?;
+        let side = (id & 1) as usize;
+        let target = scores.map_or(self.bests[1 - side], |s| Some(s[1 - side]));
+        match id {
+            20740 | 20741 => self.bests[side].map(i64::from),
+            20742 | 20743 => target.map(i64::from),
+            20744 | 20745 => Some(i64::from(scores?[side]) - i64::from(self.bests[side]?)),
+            20746 | 20747 => Some(i64::from(scores?[side]) - i64::from(target?)),
+            _ => None,
+        }
+    }
+
+    pub fn comparison_line(&self, side: usize, host: &str, scores: Option<[u32; 2]>) -> String {
+        let name = if side == 0 { &self.name } else { host };
+        let format_score = |id| {
+            let Some(value) = self.score_number(id + side as i32, scores) else {
+                return "---".to_owned();
+            };
+            if let Some(current) = scores {
+                format!("{value} ({:+})", i64::from(current[side]) - value)
+            } else {
+                value.to_string()
+            }
+        };
+        format!("MY BEST  {}    TARGET  {name}  {}", format_score(20740), format_score(20742))
+    }
+
     pub(crate) const GAUGE_LABELS: [&'static str; 6] =
         ["A-EASY", "EASY", "NORMAL", "HARD", "EX-HARD", "HAZARD"];
 

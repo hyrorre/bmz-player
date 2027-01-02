@@ -219,6 +219,7 @@ pub(super) fn result_lua_runtime_number_values_for_summary(
         total_notes: summary.total_notes,
         past_notes: summary.total_notes,
         previous_best_ex_score: summary.previous_best_ex_score,
+        lr2_opponent: summary.battle_opponent.clone(),
         target_ex_score: summary
             .target_ex_score
             .filter(|_| summary.skin_attempt.display_rule_index.is_none()),
@@ -546,6 +547,11 @@ pub(super) fn apply_result_summary_lua_load_state(
         i32::try_from(bmz_render::skin::extended_arrange_index(&summary.arrange_2p))
             .unwrap_or_default(),
     );
+    if let Some(other) = summary.battle_opponent.as_ref()
+        && let Some(player) = other.local.as_deref()
+    {
+        apply_battle_score_refs(runtime_state, player, Some([summary.ex_score, other.ex_score]));
+    }
 }
 
 fn result_best_rank_option_id(ex_score: u32, total_notes: u32) -> Option<i32> {
@@ -825,11 +831,10 @@ pub(super) fn lua_runtime_state_for_play(
     ]);
     // beatorajaのPracticePlayerは保存済みベストを読まず、highscoreを0にする。
     // 初回判定optionは実際の保存履歴から独立して保持する。
-    let previous_best_ex_score =
-        if practice_mode { 0 } else { previous_best_ex_score.unwrap_or(0) };
+    let displayed_best = if practice_mode { 0 } else { previous_best_ex_score.unwrap_or(0) };
     let number_values = BTreeMap::from([
-        (150, i32::try_from(previous_best_ex_score).unwrap_or(i32::MAX)),
-        (170, i32::try_from(previous_best_ex_score).unwrap_or(i32::MAX)),
+        (150, i32::try_from(displayed_best).unwrap_or(i32::MAX)),
+        (170, i32::try_from(displayed_best).unwrap_or(i32::MAX)),
     ]);
     let mut runtime_state = bmz_skin::LuaLoadRuntimeState {
         number_values,
@@ -851,11 +856,13 @@ pub(super) fn lua_runtime_state_for_play(
     };
     apply_skin_attempt_lua_load_state(&mut runtime_state, skin_attempt);
     let player = options.local_battle.as_ref().map(|p| {
-        p.snapshot_for_source(
+        let mut local = p.snapshot_for_source(
             registered,
             skin_attempt.keys.modes().map(|modes| modes.input()).unwrap_or_default(),
             options.assist.auto_scratch,
-        )
+        );
+        local.bests[0] = previous_best_ex_score;
+        local
     });
     if let Some(player) = &player {
         for id in [11, 15, 317] {
@@ -887,6 +894,27 @@ fn apply_battle_scratch_options(
     state.option_values.extend([(54, !left), (55, left), (56, !right), (57, right)]);
 }
 
+pub(super) fn apply_battle_score_refs(
+    state: &mut bmz_skin::LuaLoadRuntimeState,
+    player: &bmz_render::snapshot::LocalBattleSnapshot,
+    scores: Option<[u32; 2]>,
+) {
+    let host = state.text_values.get(&2).cloned().unwrap_or_default();
+    for id in [1, 3, 20742] {
+        state.text_values.insert(id, player.name.clone());
+    }
+    state.text_values.insert(20743, host.clone());
+    for side in 0..2 {
+        state.text_values.insert(20748 + side as i32, player.comparison_line(side, &host, scores));
+    }
+    for id in (20740..=20747).chain([150, 170, 121, 151, 271, 152, 172, 108, 128, 153]) {
+        let value = player.score_number(id, scores).unwrap_or(i64::from(i32::MIN));
+        state
+            .number_values
+            .insert(id, value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32);
+    }
+}
+
 pub(super) fn apply_local_battle_lua_load_state(
     state: &mut bmz_skin::LuaLoadRuntimeState,
     kind: SkinKind,
@@ -909,6 +937,9 @@ pub(super) fn apply_local_battle_lua_load_state(
         (SKIN_OPTION_BMZ_LOCAL_BATTLE_AUTO_SCRATCH_1P, player.primary_auto_scratch),
         (SKIN_OPTION_BMZ_LOCAL_BATTLE_AUTO_SCRATCH_2P, player.auto_scratch),
     ]);
+    if kind != SkinKind::Result {
+        apply_battle_score_refs(state, player, (kind == SkinKind::Play).then_some([0; 2]));
+    }
     // The default Select skin reads the target score at 41, even in battle.
     let index41 = if kind == SkinKind::Select { 0 } else { player.gauge_type };
     state

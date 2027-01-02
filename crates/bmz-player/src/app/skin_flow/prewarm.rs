@@ -197,7 +197,11 @@ impl WinitApp {
         }
         // The Result inputs read `finished_play`; publish it only while building the
         // request so Play keeps seeing no finished result until the scene changes.
-        let previous = self.result.finished_play.replace(finished.clone());
+        let mut prepared = finished.clone();
+        for summary in prepared.summaries_mut() {
+            summary.apply_battle_scores(self.play.battle_bests);
+        }
+        let previous = self.result.finished_play.replace(prepared);
         self.begin_result_skin_load_for_entry(ResultSkinSlot::Normal);
         self.refresh_result_favorites();
         self.spawn_result_skin_decode_for(ResultSkinSlot::Normal);

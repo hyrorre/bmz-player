@@ -186,9 +186,21 @@ impl WinitApp {
             if self.current_scene_kind() == AppSceneKind::Play
                 && let Some(snapshot) = &self.play.last_play_snapshot
             {
-                runtime_state
-                    .text_values
-                    .insert(1, snapshot.effective_target_name.clone().unwrap_or_default());
+                if let Some(other) = &snapshot.opponent
+                    && let Some(player) = other.local.as_deref()
+                {
+                    let mut local = player.clone();
+                    local.bests = self.play.battle_bests;
+                    apply_battle_score_refs(
+                        &mut runtime_state,
+                        &local,
+                        Some([snapshot.ex_score, other.ex_score]),
+                    );
+                } else {
+                    runtime_state
+                        .text_values
+                        .insert(1, snapshot.effective_target_name.clone().unwrap_or_default());
+                }
             }
             self.skin.last_play_skin_signature = None;
             self.spawn_play_skin_decode_for(key_mode, session_mode, runtime_state);

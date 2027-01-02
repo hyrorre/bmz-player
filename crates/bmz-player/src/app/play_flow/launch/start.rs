@@ -376,6 +376,12 @@ impl WinitApp {
             );
         }
         let local_battle = options.local_battle.is_some();
+        self.play.battle_bests = options
+            .local_battle
+            .as_ref()
+            .zip(score_key)
+            .map(|(player, key)| self.battle_bests(key, player.participant()))
+            .unwrap_or_default();
         let mut pending_play_start = PendingPlayStart::from_snapshot(
             chart_id,
             options,
@@ -691,8 +697,17 @@ impl WinitApp {
             active_play.running.gameplay.prepared_session().expect("installing prepared session"),
             play_elapsed_time,
         );
-        self.play.last_play_snapshot = Some(snapshot);
         self.play.play_lane_target = lane_target;
+        if snapshot.opponent.as_ref().is_some_and(|o| o.local.is_some()) {
+            self.play.battle_bests = self.battle_bests(
+                active_play.running.score_key,
+                self.play
+                    .last_player2_profile
+                    .as_ref()
+                    .map(|(id, created)| (id.as_str(), *created)),
+            );
+        }
+        self.play.last_play_snapshot = Some(snapshot);
         self.play.active_play = Some(active_play);
         if let Some(events) = &mut self.integrations.playback {
             events.cancel();

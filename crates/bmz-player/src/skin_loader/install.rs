@@ -183,7 +183,7 @@ impl LuaMainState for RenderLuaMainState<'_> {
         if matches!(id, SKIN_TEXT_BMZ_CHART_TEXT | SKIN_TEXT_BMZ_CHART_MISS_TEXT) {
             self.chart_text_read.store(true, Ordering::Relaxed);
         }
-        self.text_values.get(&id).cloned().unwrap_or_default()
+        self.text_values.get(&self.state.battle_text_ref(id)).cloned().unwrap_or_default()
     }
 
     fn difficulty_tables(&self) -> Vec<bmz_skin::LuaDifficultyTableEntry<'_>> {

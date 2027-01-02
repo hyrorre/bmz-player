@@ -16,6 +16,14 @@ pub(in crate::skin) fn lr2_number(id: i32, state: &SkinDrawState) -> Option<i64>
         {
             None
         }
+        151 if state.local_player().is_some() => skin_state_number(151, state),
+        122 | 123 | 135 | 136 | 157 | 158 if let Some((target, notes)) = state.battle_target() => {
+            if notes == 0 {
+                return None;
+            }
+            let rate = lr2_rate_hundredths(i64::from(target), notes);
+            Some(if matches!(id, 122 | 135 | 157) { rate / 100 } else { rate % 100 })
+        }
         102 | 103 => {
             let rate = match current_score_rate_notes(state) {
                 Some(0) => 10_000,

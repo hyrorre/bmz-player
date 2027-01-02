@@ -23,8 +23,16 @@ fn local_battle_result_load_agrees_with_draw_and_ignores_solo_targets() {
         opponent.ex_score = other_ex;
         opponent.total_notes = other_notes;
         summary.battle_opponent = Some(opponent);
+        assert!(summary.apply_battle_scores([Some(6), Some(0)]));
+        assert_eq!(summary.previous_best_ex_score, Some(6));
+        assert_eq!(summary.target_ex_score, Some(other_ex));
         let mut state = bmz_skin::LuaLoadRuntimeState::default();
         apply_result_summary_lua_load_state(&mut state, &summary, "", "", "");
+        assert_eq!(state.number_values[&20741], 0);
+        assert_eq!(state.number_values[&121], other_ex as i32);
+        assert_eq!(state.number_values[&20743], 4);
+        assert_eq!(state.number_values[&20747], other_ex as i32 - 4);
+        assert_eq!(state.number_values[&152], -2);
         assert!(state.option_values[&20705]);
         assert_eq!(state.option_values[&20729], aborted);
         for base in [352, 20707] {
@@ -70,6 +78,31 @@ fn local_battle_lua_load_uses_the_registered_gauge_and_keeps_select_target_separ
     assert_eq!(play.event_index_values[&41], 3);
     assert_eq!(play.event_index_values[&20711], 2);
     assert_eq!(play.number_values[&11], 225);
+    assert_eq!(select.number_values[&121], i32::MIN);
+    assert_eq!(play.number_values[&121], 0);
+    assert_eq!(play.text_values[&1], "GUEST");
+    assert_eq!(play.text_values[&20743], "Host");
+}
+
+#[test]
+fn local_battle_decide_and_reloaded_play_use_records_then_current_scores() {
+    let player = bmz_render::snapshot::LocalBattleSnapshot {
+        name: "Right".into(),
+        bests: [Some(91), Some(95)],
+        ..Default::default()
+    };
+    let mut state = bmz_skin::LuaLoadRuntimeState::default();
+    state.text_values.insert(2, "Left".into());
+    apply_local_battle_lua_load_state(&mut state, SkinKind::Decide, Some(&player), "OFF");
+    assert_eq!(state.number_values[&121], 95);
+    assert_eq!(state.number_values[&20743], 91);
+    assert_eq!(state.number_values[&20747], i32::MIN);
+    apply_battle_score_refs(&mut state, &player, Some([60, 41]));
+    assert_eq!(state.text_values[&1], "Right");
+    assert_eq!(state.text_values[&20743], "Left");
+    assert_eq!(state.number_values[&121], 41);
+    assert_eq!(state.number_values[&20743], 60);
+    assert_eq!(state.number_values[&20747], -19);
 }
 
 #[test]

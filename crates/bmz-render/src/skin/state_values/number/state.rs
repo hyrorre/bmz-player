@@ -41,6 +41,12 @@ pub(in crate::skin) fn skin_number_with_window(
     state: &SkinDrawState,
     window: Option<i32>,
 ) -> Option<i64> {
+    if let Some(player) = state.local_player()
+        && let Some(id) = crate::snapshot::LocalBattleSnapshot::score_ref(ref_id)
+    {
+        let side = i32::from(id != ref_id && state.battle_result_primary.is_some());
+        return player.score_number(id + side, state.battle_scores());
+    }
     if state.select_screen
         && !matches!(ref_id,54|55) // Existing DP option and HS-FIX value refs.
         && let Some(value) = mixer::number(&state.mixer, ref_id)
@@ -620,9 +626,10 @@ pub(in crate::skin) fn skin_number_with_window(
         // NUMBER_TARGET_SCORE / NUMBER_TARGET_SCORE2は進行度に関係なく最終ターゲットを返す。
         121 | 151 => state.target_ex_score.map(i64::from),
         122 | 123 | 135 | 136 | 157 | 158 => {
-            state.target_ex_score.map(|target| score_rate_parts(target, state.total_notes)).map(
-                |parts| (if matches!(ref_id, 122 | 135 | 157) { parts.0 } else { parts.1 }) as i64,
-            )
+            let notes = state.battle_target().map_or(state.total_notes, |(_, notes)| notes);
+            state.target_ex_score.map(|target| score_rate_parts(target, notes)).map(|parts| {
+                (if matches!(ref_id, 122 | 135 | 157) { parts.0 } else { parts.1 }) as i64
+            })
         }
         183 | 184 => result_mybest_ex_score_display(state).map(|best| {
             let parts = score_rate_parts(best, state.total_notes);

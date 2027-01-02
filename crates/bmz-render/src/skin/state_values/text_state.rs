@@ -164,6 +164,16 @@ pub(super) fn skin_state_text_for_destination(
     {
         return state.bar_text.to_string();
     }
+    if (matches!(text.ref_id, 1 | 3) || text.id == "bmz_select_target")
+        && let Some(draw) = draw_state
+        && let Some(player) = draw.local_player()
+    {
+        return if placement.is_some_and(|(dest, frame)| destination_is_player2(dest, frame, draw)) {
+            state.player_name.to_string()
+        } else {
+            player.name.clone()
+        };
+    }
     match text.id.as_str() {
         "bmz_select_arrange" => return state.select_arrange.to_string(),
         "bmz_select_arrange_2p" => return state.select_arrange_2p.to_string(),
@@ -217,6 +227,7 @@ fn skin_text_with_window(
     state: &SkinTextState<'_>,
     window: Option<i32>,
 ) -> String {
+    let ref_id = draw_state.map_or(ref_id, |draw| draw.battle_text_ref(ref_id));
     if let Some(value) = crate::scene::detail_options::text(
         ref_id,
         draw_state.and_then(|state| state.detail_options.as_deref()),
@@ -266,6 +277,21 @@ fn skin_text_with_window(
         SKIN_TEXT_BMZ_PLAYER2_NAME => draw_state
             .and_then(|draw| draw.local_player())
             .map(|player| player.name.clone())
+            .unwrap_or_default(),
+        1 | 3 | 20742 if let Some(player) = draw_state.and_then(|s| s.local_player()) => {
+            player.name.clone()
+        }
+        20743 if draw_state.is_some_and(|s| s.local_player().is_some()) => {
+            state.player_name.to_string()
+        }
+        20748 | 20749 => draw_state
+            .and_then(|s| {
+                Some(s.local_player()?.comparison_line(
+                    (ref_id - 20748) as usize,
+                    state.player_name,
+                    s.battle_scores(),
+                ))
+            })
             .unwrap_or_default(),
         1 => state.rival_or_target_name.unwrap_or_default().to_string(),
         2 => state.player_name.to_string(),
@@ -537,6 +563,7 @@ pub(super) fn lua_main_state_text_values(
         SKIN_TEXT_BMZ_PLAYER2_NAME,
     ];
     if draw_state.local_player().is_some() {
+        refs.extend([20742, 20743, 20748, 20749]);
         refs.extend(SKIN_REF_BMZ_PLAYER2_BASE..=SKIN_REF_BMZ_PLAYER2_LAST);
     }
     refs.extend(120..=129);
@@ -683,6 +710,11 @@ pub fn lua_main_state_number(ref_id: i32, state: &SkinDrawState) -> i64 {
 
 /// 通常の数値描画では非表示のまま、Luaと数値式にはbeatoraja互換の欠損値を渡す。
 pub(in crate::skin) fn lua_missing_number(ref_id: i32, state: &SkinDrawState) -> Option<i64> {
+    if state.local_player().is_some()
+        && crate::snapshot::LocalBattleSnapshot::score_ref(ref_id).is_some()
+    {
+        return Some(i64::from(i32::MIN));
+    }
     // ScoreDataProperty initializes BEST_RATE to zero, even without ScoreData.
     if matches!(ref_id, 183 | 184) {
         return Some(0);

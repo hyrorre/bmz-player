@@ -209,13 +209,60 @@ impl WinitApp {
         self.select.session_mode == SessionMode::LocalBattle && !self.select.ir_battle.active
     }
 
+    pub(super) fn battle_bests(
+        &self,
+        key: ScoreKey,
+        participant: Option<(&str, i64)>,
+    ) -> [Option<u32>; 2] {
+        use crate::storage::score_db::ScoreDatabase;
+        let best = |db: &ScoreDatabase| {
+            db.best_scores_for_charts(&[key])
+                .ok()?
+                .pop()
+                .filter(|s| s.numeric_score_available)
+                .map(|s| s.ex_score)
+        };
+        let other = participant.and_then(|(id, created)| {
+            let paths = &self.boot.app_paths;
+            let player =
+                crate::local_battle::load_player(paths, &self.boot.profile_config.id, id).ok()?;
+            if player.participant()? != (id, created) {
+                return None;
+            }
+            let path = crate::paths::resolve_profile_paths(paths, id).ok()?.score_db;
+            best(&crate::screens::select_ir::open_rival_database(&path).ok()?)
+        });
+        [best(&self.boot.score_db), other]
+    }
+
     pub(super) fn selected_player2_snapshot(&self) -> bmz_render::snapshot::LocalBattleSnapshot {
         let profile = &self.boot.profile_config;
-        self.local_battle.player.snapshot_for_source(
+        let mut snapshot = self.local_battle.player.snapshot_for_source(
             self.selected_source_key_mode().unwrap_or(profile.active_source_mode),
             self.selected_play_config_key_mode().unwrap_or_default(),
             profile.play.assist.auto_scratch,
-        )
+        );
+        if let Some(row) = self.selected_chart_row()
+            && let Some(key) = row.score_key(profile.play.ln_mode_policy, profile.score_modes())
+        {
+            snapshot.bests[0] = row
+                .best_score
+                .as_ref()
+                .filter(|s| {
+                    s.numeric_score_available
+                        && s.chart_sha256 == key.chart_sha256
+                        && s.rule_mode == key.rule_mode
+                        && s.ln_policy == key.ln_policy
+                        && s.double_option == key.double_option
+                })
+                .map(|s| s.ex_score);
+            snapshot.bests[1] = self
+                .local_battle
+                .player
+                .participant()
+                .and_then(|p| self.select.select_ir.battle_best(p, key));
+        }
+        snapshot
     }
 
     /// JSON/Lua actions and physical controls edit the same in-memory preferences.

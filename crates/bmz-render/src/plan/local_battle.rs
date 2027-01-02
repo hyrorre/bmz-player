@@ -39,7 +39,19 @@ pub(super) fn push_panel(
     match scene {
         AppSceneSnapshot::Select(s) if !s.in_settings => {
             let Some(player) = s.local_battle.as_deref() else { return };
-            block(commands, Rect { x: 0.016, y: 0.93, width: 0.68, height: 0.048 }, PANEL);
+            block(commands, Rect { x: 0.016, y: 0.93, width: 0.968, height: 0.064 }, PANEL);
+            for (side, color) in [LEFT, RIGHT].into_iter().enumerate() {
+                label(
+                    commands,
+                    Rect { x: 0.03 + side as f32 * 0.48, y: 0.966, width: 0.46, height: 0.019 },
+                    color,
+                    format!(
+                        "{}P   {}",
+                        side + 1,
+                        player.comparison_line(side, &s.player_name, None)
+                    ),
+                );
+            }
             block(commands, Rect { x: 0.016, y: 0.93, width: 0.003, height: 0.048 }, RIGHT);
             label(
                 commands,
@@ -157,6 +169,11 @@ pub(super) fn push_panel(
                     "" => "-",
                     label => label,
                 };
+                let comparison = player.comparison_line(
+                    side,
+                    &s.player_name,
+                    Some([s.ex_score, other.ex_score]),
+                );
                 if full_result {
                     let area = |offset, y, width, height| Rect { x: x + offset, y, width, height };
                     block(commands, area(0.0, 0.235, 0.465, 0.69), Color::rgb(0.045, 0.064, 0.097));
@@ -177,6 +194,7 @@ pub(super) fn push_panel(
                     );
                     label(commands, area(0.286, 0.354, 0.16, 0.026), DIM, "MAX COMBO");
                     label(commands, area(0.286, 0.397, 0.16, 0.068), WHITE, combo.to_string());
+                    label(commands, area(0.02, 0.479, 0.425, 0.025), color, comparison);
                     for (index, (heading, value)) in [
                         ("PGREAT", judges.pgreat),
                         ("GREAT", judges.great),
@@ -234,7 +252,7 @@ pub(super) fn push_panel(
                     );
                     continue;
                 }
-                block(commands, Rect { x, y: 0.777, width: 0.465, height: 0.18 }, PANEL);
+                block(commands, Rect { x, y: 0.777, width: 0.465, height: 0.21 }, PANEL);
                 block(commands, Rect { x, y: 0.777, width: 0.465, height: 0.004 }, color);
                 let x = x + 0.014;
                 let area = |offset, y, width, height| Rect { x: x + offset, y, width, height };
@@ -244,6 +262,7 @@ pub(super) fn push_panel(
                     color,
                     format!("{}P   {name}", side + 1),
                 );
+                label(commands, area(0.0, 0.953, 0.436, 0.021), color, comparison);
                 label(commands, area(0.316, 0.795, 0.12, 0.031), WHITE, outcome);
                 label(
                     commands,
@@ -381,6 +400,10 @@ fn local_battle_result_compares_ex_independently_of_clear_lamps_in_both_layouts(
                 })
                 .collect();
             assert_eq!(verdicts, outcomes);
+            assert_eq!(
+                labels.iter().filter(|s| s.starts_with("MY BEST  ---    TARGET")).count(),
+                2
+            );
             assert!(labels.contains(&"GAUGE   HAZARD   0.0%"));
             assert!(labels.contains(&"GAUGE   HARD   72.0%"));
             if full {

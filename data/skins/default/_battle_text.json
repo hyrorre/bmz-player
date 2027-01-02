@@ -6,6 +6,8 @@
   { "id": "failed", "align": 1, "constantText": "FAILED", "size": 16 },
   { "id": "auto_scratch", "constantText": "AUTO SCRATCH", "size": 14 },
   { "id": "green", "align": 1, "constantText": "GREEN", "size": 13 },
+  { "id": "left_compare", "ref": 20748, "align": 1, "size": 14, "overflow": 1 },
+  { "id": "right_compare", "ref": 20749, "align": 1, "size": 14, "overflow": 1 },
   { "id": "score", "align": 1, "constantText": "EX SCORE", "size": 13 },
   { "id": "combo", "align": 1, "constantText": "COMBO", "size": 13 },
   { "id": "hs", "align": 1, "constantText": "HI-SPEED", "size": 13 },

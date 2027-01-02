@@ -3195,21 +3195,30 @@ Luaの`main_state.number()`では423 / 424 / 425が1P、3423 / 3424 / 3425が2P�
 FAST / SLOWはPGREATを除き空POORを含みます。CBはBADと通常POORの合計です。
 AUTO BATTLEでも演奏中は2Pの統計を参照できます。423 / 424 / 425を2Pに割り当てるには`bmzBattleSide=2`を明示します。
 beatorajaと共用する場合は`main_state.option(20700) or main_state.number(20702) == 3`で表示を切り替えます。
-選曲画面のTARGET SCOREは対戦中は無効です。`event_index(41)`と画像のref `41`はTARGET SCORE用で、2Pのゲージには`20710`を使います。
 演奏中はAUTO BATTLEとG-BATTLEでも`main_state.number(20710)`で対戦相手の現在のゲージ種類を取得できます。
-アプリ側のプロファイル選択画面を開けます。スキンには表示名とプレイ設定だけを渡します。
+対戦中は通常のTARGET設定を保持し、変更操作を無効にします。`event_index(41)`と画像のref `41`はTARGET SCORE用で、2Pのゲージには`20710`を使います。
+アプリ側のプロファイル選択画面を開けます。スキンには表示名・スコア・プレイ設定を渡します。
 IDやファイル名を指定して別のプロファイルへ書き込む機能はありません。
 
 | 種類 | ID | 意味 |
 | --- | ---: | --- |
 | option | 20700 | LOCAL BATTLEの2Pが参加中。G-BATTLEの相手一覧中はfalse |
 | text | 20701 | 2P表示名。ゲストならGUEST |
+| number | 20740 / 20741 | 1P / 2PのMY BEST（通常SPの自己ベストEX SCORE） |
+| text / number | 20742 / 20743 | 1P / 2Pから見たTARGETの名前 / EX SCORE。選曲・決定時は相手のMY BEST、演奏中は相手の現在値、リザルトは最終値 |
+| number | 20744 / 20745 | 1P / 2Pの今回のEX SCORE − 自分のMY BEST（演奏中・リザルト） |
+| number | 20746 / 20747 | 1P / 2Pの今回のEX SCORE − 相手のEX SCORE（演奏中・リザルト）。進行度による換算なし |
+| text | 20748 / 20749 | 1P / 2PのMY BESTとTARGETの表示行。記録なしは `---`、0点は `0` |
 | number / event_index / image・imagesetのref | 20702 | [従来の0..4](#bmz-attempt-session-mode-ref)に5=LOCAL BATTLEを追加 |
 | option | 20703 / 20704 | 2PがGUEST / 2Pが演奏中のレーン設定を操作中 |
 | option | 20705 / 20706 | 1P / 2Pが演奏中にFAILED |
 | option | 20707 / 20708 / 20709 | リザルトで1Pの勝ち / 負け / 引き分け。LR2の352 / 353 / 354は演奏中の途中経過にも対応。満点の異なる対戦と手動中断ではすべてfalse |
 | option | 20729 | 採点中に手動で中断した対戦（NO CONTEST） |
 | option | 20730 / 20731 | 1P / 2PのAUTO SCRATCHが有効。リザルトではその曲の演奏時の値 |
+
+LOCAL BATTLEでは既存のnumber `150/170` がMY BEST、`121/151` がTARGET、`152/172` と `108/128/153` がそれぞれとの差、text `1/3` が相手名です。
+共有の参照は通常1P視点で、2P側の描画先では視点が入れ替わります。Luaから両者を指定する場合は上表の固定IDを使います。
+記録なし・クリアのみ・GUESTのMY BESTとその差分は非表示で、Luaのnumberでは `-2147483648` を返します。GUESTの演奏スコアは通常どおりTARGETに使います。
 
 選曲画面の`act=-10020`は6モードを循環し、`act=-10023`はLOCAL BATTLEの開始準備と解除を切り替えます。
 `act=-10021`はBMZ メニューの2Pプロファイル設定を開きます。`act=15`でLOCAL BATTLEのまま曲を開始できます。
@@ -3302,7 +3311,7 @@ LOCAL BATTLEのResultでは、通常のリザルト部品を左右に配置し�
 `"bmzBattleSide": 2`を指定できます。EX SCORE、判定数、FAST/SLOW、BP・CB、ランク、
 クリアランプ、ゲージとその履歴、タイミング統計、配置を2Pの確定結果から描画します。
 画面全体の勝敗やプレイヤー名は指定のないdestinationで参照します。
-個人ベスト、ターゲット、IR、リプレイ保存欄は対戦用の値に切り替わりません。
+MY BESTとTARGETも指定した側から見た値です。IR、リプレイ保存欄は対戦用の値に切り替わりません。
 
 ### BMZ Attempt Session Mode Ref
 

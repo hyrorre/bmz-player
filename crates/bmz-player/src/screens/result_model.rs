@@ -258,6 +258,17 @@ impl ResultSummary {
         }
     }
 
+    pub(crate) fn apply_battle_scores(&mut self, bests: [Option<u32>; 2]) -> bool {
+        let Some(other) = self.battle_opponent.as_mut() else { return false };
+        let Some(player) = other.local.as_deref_mut() else { return false };
+        player.bests = bests;
+        self.previous_best_ex_score = bests[0];
+        self.best_ex_score = bests[0];
+        self.target_ex_score = Some(other.ex_score);
+        self.effective_target_name = Some(player.name.clone());
+        true
+    }
+
     pub fn ex_score_rate(&self) -> f32 {
         if self.total_notes == 0 {
             1.0

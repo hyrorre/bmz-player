@@ -27,6 +27,7 @@ pub(super) fn graph_value(graph_type: i32, state: &SkinDrawState) -> f32 {
         // Project the integer EX first, just like the score difference numbers.
         112 => score_rate(projected_best_score_at_progress(state).unwrap_or(0), state.total_notes),
         113 => score_rate(result_mybest_ex_score(state).unwrap_or(0), state.total_notes),
+        114 | 115 if let Some((ex, notes)) = state.battle_target() => score_rate(ex, notes),
         114 => score_rate(
             projected_score_at_progress(state.target_ex_score.unwrap_or(0), state),
             state.total_notes,

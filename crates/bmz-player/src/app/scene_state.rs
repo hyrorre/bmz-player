@@ -252,7 +252,16 @@ impl WinitApp {
                 AppSceneSnapshot::Decide(snapshot)
             }
             AppViewState::Play => {
-                AppSceneSnapshot::Play(self.play.last_play_snapshot.clone().unwrap_or_default())
+                let mut snapshot = self.play.last_play_snapshot.clone().unwrap_or_default();
+                if let Some(other) = snapshot.opponent.as_mut()
+                    && let Some(player) = other.local.as_deref_mut()
+                {
+                    player.bests = self.play.battle_bests;
+                    snapshot.best_ex_score = player.bests[0];
+                    snapshot.target_ex_score = Some(other.ex_score);
+                    snapshot.effective_target_name = Some(player.name.clone());
+                }
+                AppSceneSnapshot::Play(snapshot)
             }
             AppViewState::Result => {
                 // `view_state` only returns Result when one of the result sources exists.

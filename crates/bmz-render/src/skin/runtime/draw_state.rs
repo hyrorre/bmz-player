@@ -123,6 +123,8 @@ pub struct SkinDrawState {
     pub has_gauge_2p: bool,
     pub opponent_gauge_type: Option<i32>,
     pub lr2_opponent: Option<crate::snapshot::OpponentRenderSnapshot>,
+    /// Original 1P EX and note count when drawing a projected 2P Result panel.
+    pub battle_result_primary: Option<(u32, u32)>,
     pub lr2_horizontal: bool,
     pub gauge_auto_shift: bool,
     pub gauge_max: f32,
@@ -555,6 +557,29 @@ impl SkinDrawState {
         self.skin_attempt.keys.rule_key_mode()
     }
 
+    pub(in crate::skin) fn battle_scores(&self) -> Option<[u32; 2]> {
+        if !self.play_screen && self.result_failed.is_none() {
+            return None;
+        }
+        Some([
+            self.battle_result_primary.map_or(self.ex_score, |p| p.0),
+            self.lr2_opponent.as_ref()?.ex_score,
+        ])
+    }
+
+    pub(in crate::skin) fn battle_target(&self) -> Option<(u32, u32)> {
+        let other = self.lr2_opponent.as_ref()?;
+        other.local.as_ref()?;
+        self.battle_scores()?;
+        Some(self.battle_result_primary.unwrap_or((other.ex_score, other.total_notes)))
+    }
+
+    /// The Lua text table is shared between Result panels. Resolve only the
+    /// relative TARGET name through the fixed 2P target, without cloning the table.
+    pub fn battle_text_ref(&self, id: i32) -> i32 {
+        if self.battle_result_primary.is_some() && matches!(id, 1 | 3) { 20743 } else { id }
+    }
+
     pub fn local_player(&self) -> Option<&crate::snapshot::LocalBattleSnapshot> {
         self.lr2_opponent.as_ref()?.local.as_deref()
     }
@@ -577,6 +602,10 @@ impl SkinDrawState {
         let missed = if failed { other.total_notes.saturating_sub(other.past_notes) } else { 0 };
         let cb = counts.bad.saturating_add(counts.poor).saturating_add(missed);
         let mut result = Box::new(self.clone());
+        result.battle_result_primary = Some((self.ex_score, self.total_notes));
+        result.best_ex_score = player.bests[1];
+        result.previous_best_ex_score = player.bests[1];
+        result.target_ex_score = Some(self.ex_score);
         result.ex_score = other.ex_score;
         result.total_notes = other.total_notes;
         result.past_notes = other.total_notes;
@@ -721,6 +750,7 @@ impl Default for SkinDrawState {
             has_gauge_2p: false,
             opponent_gauge_type: None,
             lr2_opponent: None,
+            battle_result_primary: None,
             lr2_horizontal: false,
             gauge_auto_shift: false,
             gauge_max: 100.0,

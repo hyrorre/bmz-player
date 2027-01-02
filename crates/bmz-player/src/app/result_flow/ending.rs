@@ -159,6 +159,9 @@ impl WinitApp {
             }
         };
         for summary in finished.summaries_mut() {
+            if summary.apply_battle_scores(self.play.battle_bests) {
+                continue;
+            }
             crate::app::skin_flow_prewarm::apply_final_play_target(
                 summary,
                 started.running.effective_target.as_ref(),

@@ -245,6 +245,13 @@ pub(in crate::skin) fn battle_number_ref(
     frame: &ResolvedSkinFrame,
     state: &SkinDrawState,
 ) -> i32 {
+    if id != 271
+        && let Some(shared) = crate::snapshot::LocalBattleSnapshot::score_ref(id)
+        && shared != id
+        && destination_is_player2(destination, frame, state)
+    {
+        return shared + 1;
+    }
     if matches!(id, 423..=425) && destination.bmz_battle_side == 2 && state.auto_battle_play() {
         return id + 3000;
     }
