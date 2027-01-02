@@ -670,6 +670,7 @@ test('chart videos embed only supported YouTube links using the video ID', async
     'https://youtube.com.example.org/watch?v=' + id,
     'https://youtu.be/' + id + '/other',
     'https://youtube.com/watch?v=bad',
+    'https://[invalid',
     'https://example.org/' + id,
   ]) {
     expect(youtubeEmbedUrl(link)).toBeNull()
@@ -701,6 +702,7 @@ test('chart info accepts multiple links independently of scores and rejects stal
     const links = ['https://example.org/a', 'http://example.org/b']
     const data = { revision: 0, description: '説明', body: links, diff: links, video: links }
     expect((await put({ ...data, video: ['javascript:alert(1)'] })).status).toBe(400)
+    expect((await put({ ...data, body: ['https://[invalid'] })).status).toBe(400)
     expect((await put(data)).status).toBe(200)
     expect((await put(data)).status).toBe(409)
     expect(await latestChartInfo(sha256)).toEqual({ ...data, revision: 1 })

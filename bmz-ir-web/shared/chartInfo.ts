@@ -1,8 +1,16 @@
 export const linkKinds = ['body', 'diff', 'video'] as const
 export const bundledDiff = '同梱'
 
+function parseUrl(link: string): URL | null {
+  try {
+    return new URL(link)
+  } catch {
+    return null
+  }
+}
+
 export function youtubeEmbedUrl(link: string): string | null {
-  const url = URL.parse(link)
+  const url = parseUrl(link)
   if (
     !url ||
     !['http:', 'https:'].includes(url.protocol) ||
@@ -61,7 +69,7 @@ export function parseChartInfo(input: unknown): ChartInfo | null {
     for (const link of links) {
       if (typeof link !== 'string' || link.length > 2048 || !/^https?:\/\/[^\s\\]+$/i.test(link))
         return null
-      const url = URL.parse(link)
+      const url = parseUrl(link)
       if (!url || url.username || url.password || url.href.length > 2048) return null
       if (!info[kind].includes(url.href)) info[kind].push(url.href)
     }
