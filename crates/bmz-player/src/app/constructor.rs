@@ -449,7 +449,7 @@ impl WinitApp {
                 last_started_chart_id: None,
                 replay_retry: None,
                 last_battle_target: None,
-                last_player2_profile_id: None,
+                last_player2_profile: None,
                 started_with_local_setting: false,
                 play_table_text_primary: String::new(),
                 play_table_text_secondary: String::new(),

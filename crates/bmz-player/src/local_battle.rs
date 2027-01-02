@@ -29,6 +29,10 @@ pub struct Player2Options {
 }
 
 impl Player2Options {
+    pub(crate) fn participant(&self) -> Option<(&str, i64)> {
+        self.profile_id.as_deref().map(|id| (id, self.created_at))
+    }
+
     pub fn from_profile(profile: &ProfileConfig, guest: bool) -> Self {
         let play = &profile.play;
         // Preload matching compares snapshots by value. A non-finite TOML
@@ -272,6 +276,9 @@ impl LocalBattleState {
     /// same participant is still available at the configured path.
     pub fn can_rejoin(&self, paths: &AppPaths, host: &ProfileConfig) -> bool {
         self.matches(host)
+            // With no temporary edits, join afresh to pick up external changes
+            // since startup or the last successful save.
+            && self.baseline.lock().is_ok_and(|baseline| *baseline != self.player)
             && self.player.profile_id.as_deref().is_some_and(|id| {
                 load_player(paths, &host.id, id)
                     .is_ok_and(|current| current.created_at == self.player.created_at)
@@ -641,6 +648,19 @@ mod tests {
         assert_eq!(guest.player_for_start(&host).random, before.random);
         assert_eq!(guest.player.gauge, before.gauge);
         assert_eq!(battle.player_for_start(&host).random, RandomOptionConfig::Mirror);
+    }
+
+    #[test]
+    fn local_battle_reloads_unedited_player_but_keeps_temporary_changes() {
+        let (_dir, paths, host, path) = pair();
+        let mut state = LocalBattleState::new(&paths, &host);
+        let mut updated = load_profile_config(&path).unwrap();
+        updated.display_name = "Updated".into();
+        save_profile_config(&path, &updated).unwrap();
+        assert!(!state.can_rejoin(&paths, &host));
+        assert_eq!(LocalBattleState::new(&paths, &host).player.name, "Updated");
+        state.player.gauge = GaugeTypeConfig::Hazard;
+        assert!(state.can_rejoin(&paths, &host));
     }
 
     #[test]

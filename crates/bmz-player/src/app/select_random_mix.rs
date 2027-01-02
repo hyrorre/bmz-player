@@ -8,7 +8,7 @@ impl WinitApp {
         if self.arena_refuses_ordinary_play() {
             return;
         }
-        if self.select.session_mode == SessionMode::LocalBattle {
+        if self.effective_start_mode() == SessionMode::LocalBattle {
             self.show_local_battle_unavailable();
             return;
         }

@@ -103,7 +103,7 @@ impl WinitApp {
         if self.arena_refuses_ordinary_play() {
             return;
         }
-        if self.select.session_mode == SessionMode::LocalBattle {
+        if self.effective_start_mode() == SessionMode::LocalBattle {
             self.show_local_battle_unavailable();
             return;
         }
@@ -138,7 +138,7 @@ impl WinitApp {
         auto_advance_intermediate_results: bool,
     ) -> Result<()> {
         anyhow::ensure!(
-            self.select.session_mode != SessionMode::LocalBattle,
+            self.effective_start_mode() != SessionMode::LocalBattle,
             "{}",
             Localizer::new(self.boot.profile_config.ui.locale())
                 .text("toast-local-battle-unavailable")

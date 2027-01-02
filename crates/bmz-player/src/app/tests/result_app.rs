@@ -67,6 +67,24 @@ pub(super) fn with_result_app(test: impl FnOnce(Box<WinitApp>, i64, &std::path::
 
 #[test]
 #[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn local_battle_retry_into_practice_stages_configuration() {
+    with_result_app(|mut app, chart_id, _| {
+        for mode in [ResultRetryMode::SameArrange, ResultRetryMode::DifferentArrange] {
+            enter_result(&mut app, chart_id);
+            app.result.last_play_session_mode = SessionMode::LocalBattle;
+            app.set_session_mode(SessionMode::Practice);
+            app.retry_last_chart_with_mode(mode);
+            let decide = app.play.pending_decide.take().expect("practice decide");
+            assert!(decide.options.local_battle.is_none());
+            let practice = decide.launch.into_practice_session().unwrap();
+            assert_eq!(practice.chart_id, chart_id);
+            assert_eq!(practice.phase, PracticePhase::Config);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
 fn local_battle_result_retries_discard_incompatible_arrangements_and_persistence() {
     with_result_app(|mut app, chart_id, path| {
         enter_result(&mut app, chart_id);
@@ -179,5 +197,11 @@ fn local_battle_result_retries_discard_incompatible_arrangements_and_persistence
         assert_eq!(again.chart.total_notes, 2);
         assert_eq!(again.opponent_chart.unwrap().total_notes, 2);
         assert!(again.chart.bgm_events.is_empty());
+        app.local_battle.player.profile_id = Some("second".into());
+        let (_, created) = app.local_battle.player.participant().unwrap();
+        app.play.last_player2_profile = Some(("second".into(), created + 1));
+        let replacement = app.result_retry_same_arrange_options();
+        assert!(replacement.local_battle.is_some());
+        assert_eq!(replacement.retry_chart_sha256, None);
     });
 }

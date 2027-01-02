@@ -90,6 +90,14 @@ impl WinitApp {
             );
             return;
         }
+        // Entering practice from a local result needs a configuration phase
+        // and its own preload, even when the user requested the same layout.
+        if self.result.last_play_session_mode == SessionMode::LocalBattle
+            && self.retry_session_mode().is_practice()
+        {
+            self.enter_practice(chart_id, Default::default());
+            return;
+        }
         let mut options = match mode {
             ResultRetryMode::SameArrange => self.result_retry_same_arrange_options(),
             ResultRetryMode::DifferentArrange => self.result_retry_different_arrange_options(),
@@ -175,7 +183,8 @@ impl WinitApp {
     fn same_battle_players(&self) -> bool {
         match (self.result.last_play_session_mode, self.retry_session_mode()) {
             (SessionMode::LocalBattle, SessionMode::LocalBattle) => {
-                self.play.last_player2_profile_id == self.local_battle.player.profile_id
+                self.play.last_player2_profile.as_ref().map(|(id, created)| (id.as_str(), *created))
+                    == self.local_battle.player.participant()
             }
             (SessionMode::LocalBattle, _) | (_, SessionMode::LocalBattle) => false,
             _ => true,

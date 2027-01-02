@@ -954,6 +954,8 @@ impl WinitApp {
     pub(super) fn set_session_mode(&mut self, session_mode: SessionMode) {
         if session_mode != self.select.session_mode {
             if self.select.session_mode == SessionMode::LocalBattle {
+                // Returning to LOCAL after this is an explicit mode change.
+                self.play.started_with_local_setting = false;
                 self.save_local_battle_player();
             }
             if session_mode == SessionMode::LocalBattle

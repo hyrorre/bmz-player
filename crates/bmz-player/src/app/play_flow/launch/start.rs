@@ -278,8 +278,11 @@ impl WinitApp {
         self.play.started_with_local_setting = self.select.session_mode == SessionMode::LocalBattle;
         self.result.last_play_freq_semitones = options.freq_semitones;
         self.play.last_battle_target = options.battle_target.clone();
-        self.play.last_player2_profile_id =
-            options.local_battle.as_ref().and_then(|player| player.profile_id.clone());
+        self.play.last_player2_profile = options
+            .local_battle
+            .as_ref()
+            .and_then(|player| player.participant())
+            .map(|(id, created)| (id.to_owned(), created));
         // リザルトの非同期 IR state は今回の試行だけを表す。retry 中にも残すと
         // 同じ chart hash の前回スコアを次の Result で表示し得るため、Play へ
         // 入る時点で直ちに手放す（バックグラウンド送信自体は継続する）。

@@ -532,8 +532,11 @@ impl WinitApp {
     /// Fresh play options at an explicit FREQ. Course starts pass the course-
     /// adjusted FREQ so a DAN course never inherits the save-disabling flag.
     pub(super) fn play_start_options_with_freq(&self, freq_semitones: i8) -> PlayStartOptions {
-        let mode = self.select.session_mode_once.unwrap_or(self.select.session_mode);
-        self.play_start_options_for_mode(freq_semitones, mode)
+        self.play_start_options_for_mode(freq_semitones, self.effective_start_mode())
+    }
+
+    pub(super) fn effective_start_mode(&self) -> SessionMode {
+        self.select.session_mode_once.unwrap_or(self.select.session_mode)
     }
 
     pub(super) fn play_start_options_for_mode(

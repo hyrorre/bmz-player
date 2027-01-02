@@ -129,6 +129,11 @@ fn auto_and_practice_buttons_start_once_and_keep_the_session_mode_setting() {
             let retry = app.result_retry_same_arrange_options();
             assert_eq!(retry.session_mode, SessionMode::Autoplay);
             assert!(retry.local_battle.is_none());
+            if setting == SessionMode::LocalBattle {
+                app.set_session_mode(SessionMode::Normal);
+                app.set_session_mode(SessionMode::LocalBattle);
+                assert!(app.result_retry_same_arrange_options().local_battle.is_some());
+            }
             app.abort_pending_play_start();
             assert_setting(&app, setting);
 
@@ -145,6 +150,33 @@ fn auto_and_practice_buttons_start_once_and_keep_the_session_mode_setting() {
             app.enter_or_play_selected();
             assert_eq!(app.play.pending_decide.as_ref().unwrap().options.session_mode, setting);
             cancel_decide(&mut app);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn local_battle_course_buttons_use_the_one_shot_mode() {
+    with_select_app(|mut app, chart_id| {
+        app.set_session_mode(SessionMode::LocalBattle);
+        for (event, expected) in [(315, SessionMode::Normal), (16, SessionMode::Autoplay)] {
+            select_course(&mut app, chart_id);
+            app.execute_select_skin_event(event, 1);
+            assert_setting(&app, SessionMode::LocalBattle);
+            let decide = app.play.pending_decide.as_ref().unwrap();
+            assert_eq!(decide.options.session_mode, expected);
+            assert!(decide.options.local_battle.is_none());
+            if event == 315 {
+                cancel_decide(&mut app);
+            } else {
+                assert_eq!(enter_decided_play(&mut app), expected);
+                app.clear_pending_play_start();
+                app.finish_active_course();
+                app.retry_course_with_mode(ResultRetryMode::SameArrange);
+                let course = app.play.active_course.as_ref().unwrap();
+                assert_eq!(course.entry_start_options[0].session_mode, expected);
+                assert_setting(&app, SessionMode::LocalBattle);
+            }
         }
     });
 }
