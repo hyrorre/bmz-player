@@ -306,6 +306,148 @@ fn queue_second_tap(game: &mut GameSession, right: bool, lane: Lane, time: i64) 
     });
 }
 
+fn charge_game(
+    mode: LongNoteMode,
+    gauge: GaugeTypeConfig,
+    tap: i64,
+) -> (GameSession, ScheduledSoundQueue) {
+    use bmz_chart::model::{JudgeRankKind, JudgeRankSpec, LongNoteStyle};
+    let (game, _, audio) =
+        prepare_with_chart(KeyMode::K7, gauge, gauge, RuleMode::Beatoraja, |chart| {
+            chart.metadata.judge_rank_spec =
+                Some(JudgeRankSpec { kind: JudgeRankKind::BmsRank, value: 2 });
+            let notes = &mut chart.lane_notes[Lane::Key1.index()];
+            notes[0].kind = NoteKind::LongStart;
+            notes[1].kind = NoteKind::LongEnd;
+            chart.long_notes.push(LongNotePair {
+                lane: Lane::Key1,
+                style: LongNoteStyle::ChannelPair,
+                mode: Some(mode),
+                start_note_id: notes[0].id,
+                end_note_id: notes[1].id,
+                start_tick: notes[0].tick,
+                start_sub_tick: 0,
+                end_tick: notes[1].tick,
+                end_sub_tick: 0,
+                start_time: notes[0].time,
+                end_time: notes[1].time,
+                sound: None,
+            });
+            chart.lane_notes[Lane::Key2.index()].push(note(3, Lane::Key2, tap));
+            chart.total_notes = 3;
+        });
+    (game, audio)
+}
+
+#[test]
+fn local_battle_empty_free_zone_closes_both_before_the_next_press() {
+    for split in [false, true] {
+        let (mut game, _, mut audio) = prepare_with_chart(
+            KeyMode::K7,
+            GaugeTypeConfig::Hazard,
+            GaugeTypeConfig::Hazard,
+            RuleMode::Beatoraja,
+            |chart| {
+                let mut end = note(1, Lane::Key1, 1_500_000);
+                end.kind = NoteKind::FreeZoneEnd;
+                chart.metadata.free_zones.push(bmz_chart::model::FreeZone {
+                    note_id: end.id,
+                    lane: end.lane,
+                    start_tick: ChartTick(0),
+                    start_sub_tick: 0,
+                    end_tick: end.tick,
+                    end_sub_tick: 0,
+                    start_time: TimeUs(1_000_000),
+                    end_time: end.time,
+                    inner_notes: vec![],
+                });
+                chart.lane_notes[Lane::Key1.index()] = vec![end];
+                chart.lane_notes[Lane::Key2.index()].push(note(2, Lane::Key2, 1_500_500));
+            },
+        );
+        advance(&mut game, &mut audio, 0);
+        assert_eq!(advance(&mut game, &mut audio, 1_499_999).state, PlayState::Playing);
+        queue_second_tap(&mut game, false, Lane::Key2, 1_500_500);
+        if split {
+            assert_eq!(advance(&mut game, &mut audio, 1_500_000).state, PlayState::Failed);
+        }
+        assert_eq!(advance(&mut game, &mut audio, 1_501_000).state, PlayState::Failed);
+        for player in [&game, game.local_player().unwrap()] {
+            assert_eq!(player.score.ex_score(), 0);
+            assert_eq!(player.scoring_closed_at, Some(TimeUs(1_500_000)));
+        }
+    }
+}
+
+#[test]
+fn local_battle_deferred_bad_closes_both_before_a_later_press() {
+    for (mode, end) in [(LongNoteMode::Ln, 2_000_001), (LongNoteMode::Hln, 2_000_000)] {
+        let (mut game, mut audio) = charge_game(mode, GaugeTypeConfig::Hazard, 2_000_500);
+        advance(&mut game, &mut audio, 0);
+        for side in [false, true] {
+            queue_second_tap(&mut game, side, Lane::Key1, 1_190_000);
+        }
+        advance(&mut game, &mut audio, 1_190_000);
+        assert_eq!(advance(&mut game, &mut audio, end - 1).state, PlayState::Playing);
+        queue_second_tap(&mut game, true, Lane::Key2, 2_000_500);
+        assert_eq!(advance(&mut game, &mut audio, 2_001_000).state, PlayState::Failed);
+        for player in [&game, game.local_player().unwrap()] {
+            assert_eq!(player.score.ex_score(), 0);
+            assert_eq!(player.scoring_closed_at, Some(TimeUs(end)));
+        }
+    }
+}
+
+#[test]
+fn local_battle_hcn_damage_closes_both_before_a_later_submillisecond_press() {
+    for right in [false, true] {
+        for split in [false, true] {
+            let (mut game, mut audio) =
+                charge_game(LongNoteMode::Hcn, GaugeTypeConfig::ExHard, 1_410_500);
+            advance(&mut game, &mut audio, 0);
+            advance(&mut game, &mut audio, 1_210_001);
+            game.gauge.set_initial_value(4.0);
+            game.local_player_mut().unwrap().gauge.set_initial_value(4.0);
+            assert_eq!(advance(&mut game, &mut audio, 1_410_001).state, PlayState::Playing);
+            queue_second_tap(&mut game, right, Lane::Key2, 1_410_500);
+            if split {
+                assert_eq!(advance(&mut game, &mut audio, 1_410_002).state, PlayState::Failed);
+            }
+            assert_eq!(advance(&mut game, &mut audio, 1_411_001).state, PlayState::Failed);
+            for player in [&game, game.local_player().unwrap()] {
+                assert_eq!(player.score.ex_score(), 0);
+                assert_eq!(player.scoring_closed_at, Some(TimeUs(1_410_002)));
+            }
+        }
+    }
+}
+
+#[test]
+fn local_battle_charge_tail_closes_both_before_a_later_submillisecond_press() {
+    for mode in [LongNoteMode::Cn, LongNoteMode::Hcn] {
+        for right in [false, true] {
+            for split in [false, true] {
+                let (mut game, mut audio) = charge_game(mode, GaugeTypeConfig::Hazard, 2_210_500);
+                advance(&mut game, &mut audio, 0);
+                for side in [false, true] {
+                    queue_second_tap(&mut game, side, Lane::Key1, 1_000_000);
+                }
+                advance(&mut game, &mut audio, 1_000_000);
+                assert_eq!(advance(&mut game, &mut audio, 2_210_000).state, PlayState::Playing);
+                queue_second_tap(&mut game, right, Lane::Key2, 2_210_500);
+                if split {
+                    assert_eq!(advance(&mut game, &mut audio, 2_210_001).state, PlayState::Failed);
+                }
+                assert_eq!(advance(&mut game, &mut audio, 2_211_000).state, PlayState::Failed);
+                for player in [&game, game.local_player().unwrap()] {
+                    assert_eq!(player.score.ex_score(), 2, "{mode:?} {right} {split}");
+                    assert_eq!(player.scoring_closed_at, Some(TimeUs(2_210_001)));
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn local_battle_double_failure_cuts_off_the_same_inputs_across_wake_intervals() {
     for (rule, before) in [(RuleMode::Lr2, 1_200_000), (RuleMode::Beatoraja, 1_210_000)] {

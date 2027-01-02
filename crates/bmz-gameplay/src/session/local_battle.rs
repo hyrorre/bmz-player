@@ -137,6 +137,7 @@ fn next_boundary(player: &GameSession, after: TimeUs, limit: TimeUs) -> TimeUs {
     }
     for due in [
         player.judge.next_miss_due(&player.chart),
+        player.judge.next_hold_end_due(&player.chart),
         player.judge.next_held_mine_due(&player.chart, &player.lane_keyon_started_at),
     ]
     .into_iter()
@@ -144,6 +145,17 @@ fn next_boundary(player: &GameSession, after: TimeUs, limit: TimeUs) -> TimeUs {
     {
         if due > after {
             until = until.min(due);
+        }
+    }
+    for zone in &player.chart.metadata.free_zones {
+        if zone.end_time > after {
+            until = until.min(zone.end_time);
+        }
+    }
+    if !player.chart.long_notes.is_empty() {
+        let tick = super::hcn::next_battle_hold_boundary(player, until);
+        if tick > after {
+            return tick;
         }
     }
     until

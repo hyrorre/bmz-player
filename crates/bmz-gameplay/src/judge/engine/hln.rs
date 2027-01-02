@@ -139,6 +139,28 @@ impl HlnState {
 }
 
 impl JudgeCore {
+    pub(super) fn next_hln_end(&self, chart: &PlayableChart) -> Option<TimeUs> {
+        self.hln
+            .bodies
+            .iter()
+            .filter_map(|body| {
+                let active = body.active?;
+                let pair = &chart.long_notes[body.pair_index];
+                let end = pair.end_time.max(active.started_at);
+                let margin = long_release_margin_us(
+                    self.window_set,
+                    self.scratch_lane_mask[pair.lane.index()],
+                );
+                Some(
+                    active
+                        .pending_release
+                        .and_then(|p| p.deadline(margin))
+                        .map_or(end, |at| at.min(end)),
+                )
+            })
+            .min()
+    }
+
     /// Preview the next gauge crossing without advancing any body. An edge
     /// can have integrated a body past the lane's last integer poll.
     pub(crate) fn next_hln_tick(&self, chart: &PlayableChart, until: TimeUs) -> Option<TimeUs> {
