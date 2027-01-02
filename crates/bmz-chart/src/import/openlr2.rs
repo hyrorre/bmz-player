@@ -713,7 +713,6 @@ fn finish(
     }
     use super::intermediate::IntermediateObjectKind as K;
     retime!(
-        scroll_events: K::SetScroll { .. },
         judge_rank_events: K::SetJudgeRank { .. },
         bgm_volume_events: K::SetBgmVolume { .. },
         key_volume_events: K::SetKeyVolume { .. },
@@ -722,6 +721,10 @@ fn finish(
         bga_argb_events: K::SetBgaArgb { .. },
         bga_keybound_events: K::BgaKeybound { .. }
     );
+    for event in &mut chart.scroll_events {
+        event.time = at_ext(event.tick, event.sub_tick, event.time);
+        event.tick.0 = event.tick.0.saturating_add(shift_ticks);
+    }
     for event in &mut chart.speed_events {
         event.time = at_ext(event.tick, event.sub_tick, event.time);
         event.tick.0 = event.tick.0.saturating_add(shift_ticks);
@@ -1945,9 +1948,8 @@ mod tests {
         assert_eq!(chart.total_notes, 2);
     }
 
-    /// O10-3n: the events of a tick that keeps only the tick are timed where they are written: at the
-    /// head of bar 1, at the STOP of its last position (before the STOP) and at the head of bar 2
-    /// (after it), as the plain loader times them.
+    /// O10-3n: SCROLL and SPEED keep distinct positions and times on either side
+    /// of a STOP even when both positions share the same integer tick.
     #[test]
     fn o10_3n_events_in_a_tick_with_a_stop_keep_their_own_positions() {
         let text = format!(
@@ -1956,8 +1958,11 @@ mod tests {
         );
         let chart = load(&text);
         let at: Vec<_> =
-            chart.scroll_events.iter().map(|e| (e.tick.0, e.time.0, e.factor)).collect();
-        assert_eq!(at, [(3840, 2_000_000, 2.0), (3841, 2_000_585, 4.0), (3841, 4_000_781, 3.0)]);
+            chart.scroll_events.iter().map(|e| (e.scroll_tick(), e.time.0, e.factor)).collect();
+        assert_eq!(
+            at,
+            [(3840.0, 2_000_000, 2.0), (3841.125, 2_000_585, 4.0), (3841.5, 4_000_781, 3.0)]
+        );
         let at: Vec<_> =
             chart.speed_events.iter().map(|e| (e.scroll_tick(), e.time.0, e.factor)).collect();
         assert_eq!(at, [(3841.125, 2_000_585, 2.0), (3841.5, 4_000_781, 3.0)]);

@@ -312,6 +312,7 @@ fn remove_scroll_changes(chart: &mut PlayableChart) -> bool {
     if (start_scroll - 1.0).abs() > f64::EPSILON {
         chart.scroll_events.push(ScrollEvent {
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(0),
             factor: start_scroll,
         });
@@ -328,14 +329,24 @@ fn add_scroll_changes(chart: &mut PlayableChart, config: AssistOptionConfig, rng
         if (index + 1) % section == 0 {
             let unit = f64::from(rng.next_int_bound(1_000_001)) / 1_000_000.0;
             let factor = base * (1.0 + (unit * 2.0 - 1.0) * config.scroll_rate);
-            events.push(ScrollEvent { tick: line.tick, time: line.time, factor });
+            events.push(ScrollEvent {
+                tick: line.tick,
+                sub_tick: line.sub_tick,
+                time: line.time,
+                factor,
+            });
         }
     }
     if events.is_empty() {
         return;
     }
     chart.scroll_events.clear();
-    chart.scroll_events.push(ScrollEvent { tick: ChartTick(0), time: TimeUs(0), factor: base });
+    chart.scroll_events.push(ScrollEvent {
+        tick: ChartTick(0),
+        sub_tick: 0,
+        time: TimeUs(0),
+        factor: base,
+    });
     chart.scroll_events.extend(events);
 }
 
@@ -343,7 +354,7 @@ fn initial_scroll_factor(chart: &PlayableChart) -> f64 {
     chart
         .scroll_events
         .iter()
-        .take_while(|event| event.time.0 <= 0)
+        .take_while(|event| event.tick.0 == 0 && event.sub_tick == 0)
         .last()
         .map_or(1.0, |event| event.factor)
 }
@@ -374,7 +385,7 @@ fn retime_chart_to_constant_bpm(chart: &mut PlayableChart) {
         event.tick = tick_at(event.time);
     }
     for event in &mut chart.scroll_events {
-        event.tick = tick_at(event.time);
+        (event.tick, event.sub_tick) = position_at(event.time);
     }
     for event in &mut chart.speed_events {
         (event.tick, event.sub_tick) = position_at(event.time);
@@ -792,8 +803,13 @@ mod tests {
                 kind: TimingEventKind::BpmChange { bpm: 180.0 },
             }],
             scroll_events: vec![
-                ScrollEvent { tick: ChartTick(0), time: TimeUs(0), factor: 1.0 },
-                ScrollEvent { tick: ChartTick(960), time: TimeUs(1_000_000), factor: 0.5 },
+                ScrollEvent { tick: ChartTick(0), sub_tick: 0, time: TimeUs(0), factor: 1.0 },
+                ScrollEvent {
+                    tick: ChartTick(960),
+                    sub_tick: 0,
+                    time: TimeUs(1_000_000),
+                    factor: 0.5,
+                },
             ],
             speed_events: Vec::new(),
             judge_rank_events: Vec::new(),
@@ -942,6 +958,22 @@ mod tests {
         );
         assert_eq!(scaled.long_note_release_margin_us, 100_000);
         assert_eq!(scaled.long_scratch_release_margin_us, 60_000);
+    }
+
+    #[test]
+    fn scroll_removal_keeps_only_the_origin_rate_when_positions_share_zero_us() {
+        let mut chart = chart();
+        chart.scroll_events = [(0, 2.0), (125_000, 3.0)]
+            .map(|(sub_tick, factor)| ScrollEvent {
+                tick: ChartTick(0),
+                sub_tick,
+                time: TimeUs(0),
+                factor,
+            })
+            .to_vec();
+        assert!(remove_scroll_changes(&mut chart));
+        assert_eq!(chart.scroll_events.len(), 1);
+        assert_eq!(chart.scroll_events[0].factor, 2.0);
     }
 
     #[test]
