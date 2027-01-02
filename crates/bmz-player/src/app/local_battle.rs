@@ -1,5 +1,17 @@
 use super::*;
+use crate::screens::result_model::BattleBest;
+use crate::storage::score_db::ScoreDatabase;
 use bmz_core::key_mode::InputKeyMode;
+
+// score_best aggregates lamp, EX and BP independently of the representative replay.
+pub(super) fn battle_best(db: &ScoreDatabase, key: ScoreKey) -> Option<BattleBest> {
+    let s = db.best_scores_for_charts(&[key]).ok()?.pop()?;
+    Some(BattleBest {
+        clear: bmz_core::clear::ClearType::from_label(&s.clear_type),
+        ex_score: s.numeric_score_available.then_some(s.ex_score),
+        bp: s.numeric_score_available.then_some(s.bp),
+    })
+}
 
 #[derive(Default)]
 pub(super) struct Player2Controls {
@@ -213,15 +225,7 @@ impl WinitApp {
         &self,
         key: ScoreKey,
         participant: Option<(&str, i64)>,
-    ) -> [Option<u32>; 2] {
-        use crate::storage::score_db::ScoreDatabase;
-        let best = |db: &ScoreDatabase| {
-            db.best_scores_for_charts(&[key])
-                .ok()?
-                .pop()
-                .filter(|s| s.numeric_score_available)
-                .map(|s| s.ex_score)
-        };
+    ) -> [BattleBest; 2] {
         let other = participant.and_then(|(id, created)| {
             let paths = &self.boot.app_paths;
             let player =
@@ -230,9 +234,9 @@ impl WinitApp {
                 return None;
             }
             let path = crate::paths::resolve_profile_paths(paths, id).ok()?.score_db;
-            best(&crate::screens::select_ir::open_rival_database(&path).ok()?)
+            battle_best(&crate::screens::select_ir::open_rival_database(&path).ok()?, key)
         });
-        [best(&self.boot.score_db), other]
+        [battle_best(&self.boot.score_db, key), other].map(Option::unwrap_or_default)
     }
 
     pub(super) fn selected_player2_snapshot(&self) -> bmz_render::snapshot::LocalBattleSnapshot {

@@ -605,6 +605,10 @@ impl SkinDrawState {
         result.battle_result_primary = Some((self.ex_score, self.total_notes));
         result.best_ex_score = player.bests[1];
         result.previous_best_ex_score = player.bests[1];
+        result.previous_best_clear_index = player.best_clear.map(|c| c as i64);
+        result.best_clear_index = result.previous_best_clear_index;
+        result.previous_best_bp = player.best_bp;
+        result.best_bp = player.best_bp;
         result.target_ex_score = Some(self.ex_score);
         result.ex_score = other.ex_score;
         result.total_notes = other.total_notes;

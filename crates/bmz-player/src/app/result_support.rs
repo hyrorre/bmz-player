@@ -489,8 +489,12 @@ pub(super) fn apply_result_summary_lua_load_state(
     for option in 320..=327 {
         runtime_state.option_values.insert(option, false);
     }
-    if let Some(option) =
-        result_best_rank_option_id(summary.previous_best_ex_score.unwrap_or(0), summary.total_notes)
+    if (summary.previous_best_ex_score.is_some()
+        || summary.battle_opponent.as_ref().and_then(|o| o.local.as_ref()).is_none())
+        && let Some(option) = result_best_rank_option_id(
+            summary.previous_best_ex_score.unwrap_or(0),
+            summary.total_notes,
+        )
     {
         runtime_state.option_values.insert(option, true);
     }

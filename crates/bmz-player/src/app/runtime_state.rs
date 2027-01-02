@@ -186,7 +186,7 @@ pub(super) struct PlayRuntimeState {
     /// Unconsumed single-chart replay input and settings, retained through Result.
     pub(super) replay_retry: Option<Box<PlayStartOptions>>,
     /// Retained across Result retry so the same IR ghost remains selected.
-    pub(super) battle_bests: [Option<u32>; 2],
+    pub(super) battle_bests: [crate::screens::result_model::BattleBest; 2],
     pub(super) last_player2_profile: Option<(String, i64)>,
     pub(super) started_with_local_setting: bool,
     pub(super) last_battle_target: Option<crate::screens::play_start::BattleTarget>,

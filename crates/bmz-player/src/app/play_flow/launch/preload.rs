@@ -411,7 +411,7 @@ impl WinitApp {
                 play_skin_key_mode,
                 options.assist.auto_scratch,
             );
-            player.bests = self.play.battle_bests;
+            player.bests = self.play.battle_bests.map(|b| b.ex_score);
             snapshot.effective_target_name = Some(player.name.clone());
             snapshot.opponent =
                 Some(bmz_render::snapshot::OpponentRenderSnapshot::for_local_player(player));
@@ -593,10 +593,10 @@ impl WinitApp {
         );
         if let Some(player) = &options.local_battle {
             let mut local = player.snapshot(input, options.assist.auto_scratch);
-            local.bests = score_key
+            self.play.battle_bests = score_key
                 .map(|key| self.battle_bests(key, player.participant()))
                 .unwrap_or_default();
-            self.play.battle_bests = local.bests;
+            local.bests = self.play.battle_bests.map(|b| b.ex_score);
             apply_battle_score_refs(&mut runtime, &local, Some([0; 2]));
         }
         let selection = play_skin_selection_for_session(&profile.skin, input, options.session_mode);

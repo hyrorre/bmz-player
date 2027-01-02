@@ -256,7 +256,7 @@ impl WinitApp {
                 if let Some(other) = snapshot.opponent.as_mut()
                     && let Some(player) = other.local.as_deref_mut()
                 {
-                    player.bests = self.play.battle_bests;
+                    player.bests = self.play.battle_bests.map(|b| b.ex_score);
                     snapshot.best_ex_score = player.bests[0];
                     snapshot.target_ex_score = Some(other.ex_score);
                     snapshot.effective_target_name = Some(player.name.clone());

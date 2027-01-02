@@ -407,7 +407,7 @@ impl WinitApp {
             (updated.skin_attempt, updated.best_ex_score) =
                 self.queue_play_skin_for_chart(chart_id, &options, None, Some(prepared));
             if let Some(player) = updated.opponent.as_mut().and_then(|o| o.local.as_deref_mut()) {
-                player.bests = self.play.battle_bests;
+                player.bests = self.play.battle_bests.map(|b| b.ex_score);
             }
             self.reload_decide_skin_for_chart(&updated, false);
             self.request_scene_skin(SkinKind::Decide);

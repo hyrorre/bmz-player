@@ -398,6 +398,9 @@ impl Default for SkinLogicalInputSnapshot {
 pub struct LocalBattleSnapshot {
     /// Numeric ordinary SP personal records, in seat order. Zero is a valid score.
     pub bests: [Option<u32>; 2],
+    /// Second player's ordinary SP records for the Result panel.
+    pub best_clear: Option<bmz_core::clear::ClearType>,
+    pub best_bp: Option<u32>,
     pub name: String,
     pub guest: bool,
     pub fast_slow_threshold_enabled: bool,

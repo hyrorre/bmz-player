@@ -249,6 +249,43 @@ fn local_battle_lr2_select_uses_the_same_gauge_cells_on_both_sides() {
 }
 
 #[test]
+fn local_battle_best_clear_rank_and_misses_are_independent() {
+    use bmz_core::clear::ClearType;
+    let mut state = battle_state();
+    state.result_failed = Some(false);
+    state.total_notes = 1000;
+    state.previous_best_ex_score = Some(1800);
+    state.previous_best_clear_index = Some(ClearType::Easy as i64);
+    state.previous_best_bp = Some(20);
+    state.result_bp = Some(8);
+    let other = state.lr2_opponent.as_mut().unwrap();
+    other.total_notes = 1000;
+    other.judge_counts.bad = 42;
+    let player = other.local.as_mut().unwrap();
+    player.clear = Some(ClearType::Hard);
+    player.bests = [Some(1800), Some(1610)];
+    player.best_clear = Some(ClearType::Normal);
+    player.best_bp = Some(30);
+    let second = state.second_result_state().unwrap();
+    for (draw, clear, rank, bp, diff) in
+        [(&state, ClearType::Easy, 320, 20, -12), (&*second, ClearType::Normal, 321, 30, 12)]
+    {
+        assert_eq!(skin_image_ref_number(371, draw), Some(clear as i64));
+        assert!(best_rank_op_matches(rank, draw));
+        assert_eq!(skin_state_number(176, draw), Some(bp));
+        assert_eq!(skin_state_number(178, draw), Some(diff));
+    }
+    let player = state.lr2_opponent.as_mut().unwrap().local.as_mut().unwrap();
+    player.bests[1] = None;
+    player.best_bp = None;
+    let second = state.second_result_state().unwrap();
+    assert_eq!(skin_image_ref_number(371, &second), Some(ClearType::Normal as i64));
+    assert!(!(320..=327).any(|op| best_rank_op_matches(op, &second)));
+    assert_eq!(skin_state_number(176, &second), None);
+    assert_eq!(skin_state_number(178, &second), None);
+}
+
+#[test]
 fn local_battle_result_reuses_the_same_score_destination_for_both_players() {
     use bmz_core::clear::ClearType;
     let mut state = battle_state();

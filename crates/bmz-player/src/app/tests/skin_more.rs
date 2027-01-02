@@ -2,6 +2,34 @@ use super::*;
 use bmz_core::key_mode::SourceKeyMode;
 
 #[test]
+fn local_battle_profiles_use_independent_lamp_ex_and_miss_records() {
+    use crate::storage::score_db::{ScoreDatabase, fixture_score_record};
+    let dir = tempfile::tempdir().unwrap();
+    let records = [("one", 1800, ClearType::Hard, 5), ("two", 1610, ClearType::ExHard, 9)];
+    let bests = records.map(|(name, ex, lamp, misses)| {
+        let mut db = ScoreDatabase::open(&dir.path().join(name)).unwrap();
+        crate::storage::migration::run_score_migrations(db.conn_mut()).unwrap();
+        for (score, clear, bp) in
+            [(ex, ClearType::Easy, 30), (ex - 50, lamp, 25), (ex - 100, ClearType::Normal, misses)]
+        {
+            let mut play = fixture_score_record(score, clear);
+            play.total_notes = 1000;
+            play.score.judges.fast_bad = bp;
+            play.played_at += i64::from(ex - score);
+            db.insert_score(&play).unwrap();
+        }
+        let play = fixture_score_record(ex, lamp);
+        let key = ScoreKey::new(play.chart_sha256, play.ln_policy);
+        crate::app::local_battle::battle_best(&db, key).unwrap()
+    });
+    for (best, (_, ex, lamp, misses)) in bests.into_iter().zip(records) {
+        assert_eq!(best.clear, Some(lamp));
+        assert_eq!(best.ex_score, Some(ex));
+        assert_eq!(best.bp, Some(misses));
+    }
+}
+
+#[test]
 fn local_battle_result_load_agrees_with_draw_and_ignores_solo_targets() {
     use bmz_render::snapshot::{LocalBattleSnapshot, OpponentRenderSnapshot};
     for (other_ex, other_notes, aborted, flags) in [
@@ -23,7 +51,16 @@ fn local_battle_result_load_agrees_with_draw_and_ignores_solo_targets() {
         opponent.ex_score = other_ex;
         opponent.total_notes = other_notes;
         summary.battle_opponent = Some(opponent);
-        assert!(summary.apply_battle_scores([Some(6), Some(0)]));
+        use crate::screens::result_model::BattleBest;
+        assert!(summary.apply_battle_scores([
+            BattleBest { ex_score: Some(6), bp: Some(1), clear: Some(ClearType::Easy) },
+            BattleBest { ex_score: Some(0), bp: Some(4), clear: Some(ClearType::Failed) },
+        ]));
+        assert_eq!(summary.previous_best_bp, Some(1));
+        assert_eq!(summary.previous_best_clear_type, Some(ClearType::Easy));
+        let p2 = summary.battle_opponent.as_ref().unwrap().local.as_ref().unwrap();
+        assert_eq!(p2.best_clear, Some(ClearType::Failed));
+        assert_eq!(p2.best_bp, Some(4));
         assert_eq!(summary.previous_best_ex_score, Some(6));
         assert_eq!(summary.target_ex_score, Some(other_ex));
         let mut state = bmz_skin::LuaLoadRuntimeState::default();

@@ -190,7 +190,7 @@ impl WinitApp {
                     && let Some(player) = other.local.as_deref()
                 {
                     let mut local = player.clone();
-                    local.bests = self.play.battle_bests;
+                    local.bests = self.play.battle_bests.map(|b| b.ex_score);
                     apply_battle_score_refs(
                         &mut runtime_state,
                         &local,
