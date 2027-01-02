@@ -1334,6 +1334,8 @@ Worker設定が必要な`cf:types`はbuild後に実行します。
   schema変更時の生成は`bun run db:generate`、ローカル適用は`bun run db:migrate`です。
 - Cloudflare向け設定はbuildが生成する`.output/server/wrangler.json`を使います。
   D1 bindingは`DB`、R2 bindingは`BLOB`です。配布先の定義は[wrangler.jsonc](../wrangler.jsonc)を確認します。
+- `bmz-player` は Observability の取り込み量を抑えるため、Traces の記録率を 5% に設定します。
+  Workers Logs と呼び出しログは全件記録する設定です。個別のリクエストに対応する Trace が残らない場合があります。
 - replay blobは`hub:blob`経由で保存し、ローカルは`.data/blob`を使います。
   配布先のbinding・環境変数は設定と[.env.example](../.env.example)を確認します。
 - `.env`、認証token、production dataはコミットしません。
