@@ -4,6 +4,7 @@ use super::*;
 /// recording still has metadata for later stages, but no input for them.
 pub(super) struct CourseReplayStart {
     course_id: i64,
+    course_source: String,
     definition: bmz_core::course::CourseDefinition,
     ln_policy: crate::ln_policy::LnScorePolicy,
     rule_mode: RuleMode,
@@ -22,6 +23,7 @@ impl CourseReplayStart {
         }
         Some(Box::new(Self {
             course_id: course.course_id,
+            course_source: course.course_source.clone(),
             definition,
             ln_policy: course.ln_policy,
             rule_mode: course.rule_mode,
@@ -225,6 +227,7 @@ impl WinitApp {
             folder_ir_disabled,
             ir_charts,
             course_id,
+            course_source: stored.source,
             definition,
             ln_policy_setting,
             ln_policy: course_metrics.ln_policy,
@@ -406,6 +409,10 @@ impl WinitApp {
         };
 
         let mut definition = stored.definition;
+        // Keep the score's verified identity even for unplayed replay stages.
+        for (entry, sha) in definition.entries.iter_mut().zip(&identity.chart_sha256s) {
+            entry.sha256 = Some(crate::storage::common::hash_to_hex(sha));
+        }
         let ir_charts = match resolve_course_chart_sources(
             &self.boot.library_db,
             &mut definition,
@@ -494,6 +501,7 @@ impl WinitApp {
         self.begin_loaded_course_replay(
             CourseReplayStart {
                 course_id,
+                course_source: stored.source,
                 definition,
                 ln_policy,
                 rule_mode,
@@ -555,6 +563,7 @@ impl WinitApp {
     ) {
         let CourseReplayStart {
             course_id,
+            course_source,
             mut definition,
             ln_policy,
             rule_mode,
@@ -574,6 +583,7 @@ impl WinitApp {
             folder_ir_disabled: self.course_folder_ir_disabled(&ir_charts),
             ir_charts,
             course_id,
+            course_source,
             definition,
             ln_policy_setting,
             ln_policy,

@@ -101,6 +101,7 @@ fn local_battle_result_retries_discard_incompatible_arrangements_and_persistence
                 app.result_retry_different_arrange_options(),
             ] {
                 assert_eq!(options.arrange, ArrangeOption::Normal);
+                assert_eq!(options.session_mode, next);
                 assert_eq!(options.double_option, DoubleOption::Off);
                 assert_eq!(options.key_mode_conversion, KeyModeConversionConfig::Off);
                 assert_eq!(options.score_save_disabled, !was_local);
@@ -154,8 +155,10 @@ fn local_battle_result_retries_discard_incompatible_arrangements_and_persistence
         assert_eq!(prepared.chart.total_notes, 1);
         assert_eq!(prepared.opponent_chart.as_ref().unwrap().total_notes, 2);
         let seed = prepared.applied_arrange.seed;
-        app.result.finished_play.as_mut().unwrap().applied_arrange =
-            prepared.applied_arrange.clone();
+        let finished = app.result.finished_play.as_mut().unwrap();
+        let finished_sha = prepared.chart.identity.file_sha256;
+        finished.result.chart_sha256 = finished_sha;
+        finished.applied_arrange = prepared.applied_arrange.clone();
         app.play.play_media_cache = Some(PlayMediaCache {
             chart_id: id,
             prepared_chart: Some(prepared),
@@ -169,7 +172,9 @@ fn local_battle_result_retries_discard_incompatible_arrangements_and_persistence
         app.boot.profile_config.play.assist.auto_scratch = false;
         app.apply_profile_settings_changes(&before, None);
         assert!(app.play.play_media_cache.as_ref().unwrap().prepared_chart.is_none());
-        let again = prepare(&app, app.result_retry_same_arrange_options());
+        let retry = app.result_retry_same_arrange_options();
+        assert_eq!(retry.retry_chart_sha256, Some(finished_sha));
+        let again = prepare(&app, retry);
         assert_eq!(again.applied_arrange.seed, seed);
         assert_eq!(again.chart.total_notes, 2);
         assert_eq!(again.opponent_chart.unwrap().total_notes, 2);

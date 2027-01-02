@@ -284,7 +284,15 @@ impl WinitApp {
         let mode_changed = pending.key_modes != modes;
         let input_changed = pending.key_modes.input() != modes.input();
         let skin_changed = self.play.last_play_snapshot.as_ref().is_some_and(|snapshot| {
+            // A #RANDOM branch can resolve a different LN score bucket without
+            // changing the key layout. Refresh the entry best in that case too.
             !snapshot.skin_attempt.keys.matches_play(prepared.skin_attempt.keys)
+                || snapshot.ln_score_policy_index
+                    != Some(crate::skin_extension::ln_score_policy_index(
+                        prepared.score_key.ln_policy,
+                    ))
+                || snapshot.rule_mode_index
+                    != crate::skin_extension::rule_mode_index(prepared.score_key.rule_mode)
         });
         if !mode_changed
             && !skin_changed
@@ -312,6 +320,7 @@ impl WinitApp {
         };
         snapshot.time = playstart;
         if let Some((attempt, best_ex_score)) = refreshed {
+            snapshot.skin_attempt.chart_records = attempt.chart_records;
             snapshot.skin_attempt.best_score_options = attempt.best_score_options;
             snapshot.best_ex_score = best_ex_score;
             snapshot.projected_best_ex_score = snapshot.best_ex_score.map(|_| 0);
@@ -421,6 +430,7 @@ impl WinitApp {
     }
 
     pub(super) fn show_play_load_error(&mut self, error: &str) {
+        self.arena_load_failed();
         let text = Localizer::new(self.boot.profile_config.ui.locale());
         let mut args = FluentArgs::new();
         // The overlay has no automatic wrapping. Put error-chain contexts on
@@ -490,6 +500,7 @@ impl WinitApp {
             return;
         }
         self.discard_cli_play_on_select();
+        self.reset_autoplay_session_mode_on_select();
         self.reload_select_items();
         self.reload_skin_for_scene_entry(SkinKind::Select);
         self.restart_select_scene_timers();
@@ -521,6 +532,15 @@ impl WinitApp {
     /// Fresh play options at an explicit FREQ. Course starts pass the course-
     /// adjusted FREQ so a DAN course never inherits the save-disabling flag.
     pub(super) fn play_start_options_with_freq(&self, freq_semitones: i8) -> PlayStartOptions {
+        let mode = self.select.session_mode_once.unwrap_or(self.select.session_mode);
+        self.play_start_options_for_mode(freq_semitones, mode)
+    }
+
+    pub(super) fn play_start_options_for_mode(
+        &self,
+        freq_semitones: i8,
+        session_mode: SessionMode,
+    ) -> PlayStartOptions {
         // beatoraja assigns a 24-bit seed even to NORMAL/MIRROR. Generate both
         // sides here so preload, retry, replay and IR all observe one stable pair.
         let option_seeds = crate::random_option_seed::RandomOptionSeeds::fresh(true);
@@ -529,8 +549,8 @@ impl WinitApp {
         let cli_auto_scratch = self.boot.profile_config.cli_auto_scratch();
         let mut options = PlayStartOptions {
             score_save_disabled: cli_auto_scratch,
-            session_mode: self.select.session_mode,
-            autoplay: self.select.session_mode.primary_autoplay(),
+            session_mode,
+            autoplay: session_mode.primary_autoplay(),
             assist: self.boot.profile_config.play.assist,
             gauge: Some(self.select.gauge_option),
             gauge_auto_shift: self.select.gauge_auto_shift_option,
@@ -540,16 +560,10 @@ impl WinitApp {
             double_option: self.select.double_option,
             hs_fix: self.select.hs_fix_option,
             target: self.select.target_option,
-            arrange_seed: Some(
-                seed.map_or(i64::from(option_seeds.p1.value()), |s| (s & 0xff_ffff) as i64),
-            ),
-            arrange_seed_2p: seed
-                .map(|s| ((s >> 24) & 0xff_ffff) as i64)
-                .or_else(|| option_seeds.p2.map(|seed| i64::from(seed.value()))),
+            arrange_seed: Some(i64::from(option_seeds.p1.value())),
+            arrange_seed_2p: option_seeds.p2.map(|seed| i64::from(seed.value())),
             random_trainer_seed,
-            bms_random_seed: Some(
-                seed.unwrap_or_else(crate::random_option_seed::fresh_bms_random_seed),
-            ),
+            bms_random_seed: Some(crate::random_option_seed::fresh_bms_random_seed()),
             key_mode_conversion: self.boot.profile_config.play.key_mode_conversion,
             seven_to_nine_pattern: self.boot.profile_config.play.seven_to_nine_pattern,
             seven_to_nine_type: self.boot.profile_config.play.seven_to_nine_type,
@@ -565,6 +579,9 @@ impl WinitApp {
         };
         if options.session_mode == SessionMode::LocalBattle {
             self.apply_local_battle_options(&mut options);
+        }
+        if let Some(seed) = seed {
+            options.fix_seed(seed);
         }
         options.assist.auto_scratch |= cli_auto_scratch;
         crate::screens::play_start::apply_freq_option(&mut options, freq_semitones);

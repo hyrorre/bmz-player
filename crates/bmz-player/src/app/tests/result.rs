@@ -4,7 +4,7 @@ use super::*;
 #[path = "result_app.rs"]
 mod result_app;
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[path = "result_held_retry.rs"]
 mod held_retry;
 
@@ -17,6 +17,7 @@ fn result_video_export_does_not_switch_to_another_copy_of_the_chart() {
     let db = &boot.library_db;
     let id = db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
     let mut play = debug_boot_finished_play_session();
+    play.chart_path = Some(crate::chart_source::ChartLocator::parse(&path).unwrap().to_path_buf());
     play.result.chart_sha256 = db.chart_sha256_by_chart_id(id).unwrap().unwrap();
     play.stored.pending_replay = Some(Arc::new(crate::storage::replay::ReplayFile::new(
         play.result.chart_sha256,
@@ -1746,6 +1747,38 @@ fn result_gauge_graph_cycle_matches_beatoraja_order() {
 }
 
 #[test]
+fn result_gauge_graph_cycle_skips_gauges_the_course_did_not_record() {
+    let points = |kinds: &[GaugeType]| {
+        kinds
+            .iter()
+            .map(|&kind| bmz_render::snapshot::ResultGaugeGraphPoint {
+                gauge_type: kind as i32,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>()
+    };
+    let next = |current: GaugeType, kinds: &[GaugeType]| {
+        cycle_recorded_result_gauge_graph_type(current as i32, &points(kinds))
+    };
+    use GaugeType::{AssistEasy, Class, Easy, ExClass, ExHard, ExHardClass, Hard, Hazard, Normal};
+    let grade = [Normal, Hard, Hazard];
+    assert_eq!(next(Normal, &grade), Hard as i32);
+    assert_eq!(next(Hard, &grade), Hazard as i32);
+    assert_eq!(next(Hazard, &grade), Normal as i32);
+    let other = [Easy, Normal, Hard, Hazard];
+    assert_eq!(next(Hazard, &other), Easy as i32);
+    assert_eq!(next(Easy, &other), Normal as i32);
+    // From a gauge that was not recorded.
+    assert_eq!(next(ExHard, &grade), Hazard as i32);
+    assert_eq!(next(Class, &grade), Normal as i32);
+    // Single songs and the class gauges of other rules cycle as before.
+    let single = [AssistEasy, Easy, Normal, Hard, ExHard, Hazard];
+    assert_eq!(next(Hard, &single), ExHard as i32);
+    assert_eq!(next(ExHardClass, &[Class, ExClass, ExHardClass]), Class as i32);
+    assert_eq!(next(Hard, &[]), ExHard as i32);
+}
+
+#[test]
 fn result_skin_event_90_toggles_favorite_without_invisible_state() {
     assert_eq!(result_skin_click_action(345), Some(ResultSkinClickAction::ChangeScoringRule));
     assert_eq!(result_skin_click_action(89), Some(ResultSkinClickAction::ToggleFavoriteSong));
@@ -2572,7 +2605,8 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
         PlayStartOptions { target: TargetOption::IrTop, ..Default::default() },
     )
     .unwrap();
-    let sha = hash_to_hex(&prepared.prepared.score_key.chart_sha256);
+    let chart_sha256 = prepared.prepared.score_key.chart_sha256;
+    let sha = hash_to_hex(&chart_sha256);
     let started = open_prepared_winit_play_session(&app.boot.score_db, &audio, prepared).unwrap();
     app.play.last_started_chart_id = Some(chart_id);
     app.install_active_play(chart_id, started);
@@ -2582,6 +2616,7 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
     assert_eq!(play.effective_target_name.as_deref(), Some("NO DATA"));
 
     let mut settled = debug_boot_finished_play_session();
+    settled.result.chart_sha256 = chart_sha256;
     settled.summary.apply_effective_target(None);
     settled.summary.target = TargetOption::IrTop;
     app.play.play_ending = Some(PlayEndingTransition {
@@ -2671,7 +2706,7 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn isolated_result_app(
     event_loop: &EventLoop<AppUserEvent>,
     data: &crate::bootstrap::profile_tests::ProfileTestDir,
@@ -2738,11 +2773,51 @@ fn result_refresh_queues_uppercase_lua_skin_when_recorded_cb_changes() {
     app.skin.skin_pipeline.shutdown_workers();
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+#[ignore = "creates an isolated Winit event loop; run alone"]
+fn play_audio_decide_edits_refresh_a_preloaded_play_skin_at_entry() {
+    use bmz_core::key_mode::InputKeyMode;
+    #[cfg(target_os = "windows")]
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    #[cfg(target_os = "linux")]
+    use winit::platform::x11::EventLoopBuilderExtX11;
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let mut app = isolated_result_app(&event_loop, &data);
+    let kind = SkinKind::Play;
+    let initial = app.boot.profile_config.audio_mix.mixer;
+    app.spawn_play_skin_decode_for(InputKeyMode::K7, SessionMode::Normal, Default::default());
+    let generation = app.skin.skin_pipeline.generation(kind);
+    assert!(app.skin.skin_pipeline.finish_upload(kind, generation));
+    app.skin.skin_pipeline.record_screen_dependencies(kind, Default::default());
+    app.boot.profile_config.audio_mix.mixer.gains[2] = 6;
+    app.refresh_preloaded_play_mixer();
+    assert_eq!(app.skin.skin_pipeline.generation(kind), generation);
+
+    app.skin.skin_pipeline.record_screen_dependencies(
+        kind,
+        bmz_skin::SkinLoadDependencies { mixer: Some((initial, false)), ..Default::default() },
+    );
+    app.refresh_preloaded_play_mixer();
+    let request = app.skin.skin_pipeline.screen_request(kind).unwrap();
+    assert!(request.generation > generation);
+    assert_eq!(request.runtime_state.mixer.gains[2], 6);
+    assert!(app.scene_skin_entry_waiting(kind));
+    app.refresh_preloaded_play_mixer();
+    assert_eq!(app.skin.skin_pipeline.generation(kind), request.generation);
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[test]
 #[ignore = "creates an isolated Winit event loop; run alone"]
 fn result_and_select_entries_reuse_skin_decodes_started_ahead() {
+    #[cfg(target_os = "windows")]
     use winit::platform::windows::EventLoopBuilderExtWindows;
+    #[cfg(target_os = "linux")]
+    use winit::platform::x11::EventLoopBuilderExtX11;
     let event_loop =
         EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
     let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
@@ -2834,6 +2909,68 @@ fn result_and_select_entries_reuse_skin_decodes_started_ahead() {
     assert_eq!(app.skin.skin_pipeline.generation(SkinKind::Result), prewarmed);
     assert!(app.skin.result_skin_prewarm.is_none());
     assert!(!app.scene_skin_entry_waiting(SkinKind::Result));
+
+    // Play can still change EQ after score settlement. Check the load inputs
+    // both when the upload arrived early and when it completes after entry.
+    for in_flight in [false, true] {
+        app.result.finished_play = None;
+        app.prewarm_result_skin_for_finished_play(&finished);
+        let kind = SkinKind::Result;
+        let generation = app.skin.skin_pipeline.generation(kind);
+        let mut stale = upload(kind, generation);
+        let initial = app.boot.profile_config.audio_mix.mixer;
+        stale.uploaded.as_mut().unwrap().load_dependencies.mixer = Some((initial, false));
+        app.boot.profile_config.audio_mix.mixer.eq_enabled = !initial.eq_enabled;
+        if in_flight {
+            app.result.finished_play = Some(finished.clone());
+            app.ensure_result_skin_ready_for_entry(ResultSkinSlot::Normal);
+            assert_eq!(app.skin.skin_pipeline.generation(kind), generation);
+            assert!(app.hold_prewarmed_upload(stale).is_none());
+        } else {
+            assert!(app.hold_prewarmed_upload(stale).is_none());
+            app.result.finished_play = Some(finished.clone());
+            app.ensure_result_skin_ready_for_entry(ResultSkinSlot::Normal);
+        }
+        let request = app.skin.skin_pipeline.screen_request(kind).unwrap();
+        assert!(request.generation > generation);
+        assert_eq!(request.runtime_state.mixer, app.boot.profile_config.audio_mix.mixer);
+        assert!(app.scene_skin_entry_waiting(kind));
+
+        // A second settings edit while the replacement is in flight must
+        // keep the entry gate closed until the matching generation arrives.
+        app.boot.profile_config.audio_mix.mixer.gains[0] += 1;
+        let mut second = upload(kind, request.generation);
+        second.uploaded.as_mut().unwrap().load_dependencies.mixer =
+            Some((request.runtime_state.mixer, request.runtime_state.mixer_supported));
+        assert!(!app.apply_uploaded_skin(second));
+        app.poll_scene_skin_entries();
+        assert!(app.scene_skin_entry_waiting(kind));
+        let latest = app.skin.skin_pipeline.screen_request(kind).unwrap();
+        assert!(latest.generation > request.generation);
+        assert_eq!(latest.runtime_state.mixer, app.boot.profile_config.audio_mix.mixer);
+        assert!(app.apply_uploaded_skin(upload(kind, latest.generation)));
+        app.poll_scene_skin_entries();
+        assert!(!app.scene_skin_entry_waiting(kind));
+    }
+
+    // A failed script has no dependency list. Retry on newer mixer inputs only.
+    let kind = SkinKind::Decide;
+    app.reload_decide_skin_for_chart(&RenderSnapshot::default(), false);
+    app.request_scene_skin(kind);
+    let previous = app.skin.skin_pipeline.generation(kind);
+    let mut stale = upload(kind, previous);
+    stale.uploaded = Err(anyhow::anyhow!("old mixer input"));
+    app.boot.profile_config.audio_mix.mixer.eq_enabled =
+        !app.boot.profile_config.audio_mix.mixer.eq_enabled;
+    assert!(!app.apply_uploaded_skin(stale));
+    let retry = app.skin.skin_pipeline.screen_request(kind).unwrap();
+    assert!(retry.generation > previous);
+    assert_eq!(retry.runtime_state.mixer, app.boot.profile_config.audio_mix.mixer);
+    let mut current = upload(kind, retry.generation);
+    current.uploaded = Err(anyhow::anyhow!("still invalid"));
+    assert!(!app.apply_uploaded_skin(current));
+    assert_eq!(app.skin.skin_pipeline.generation(kind), retry.generation);
+    assert!(!app.skin.skin_pipeline.is_pending(kind));
 
     // An in-flight failure is retried as the entry's load once.
     app.result.finished_play = None;

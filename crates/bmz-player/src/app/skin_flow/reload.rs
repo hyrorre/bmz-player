@@ -76,6 +76,7 @@ impl WinitApp {
                 &self.boot.profile_config,
                 &self.boot.app_config,
                 &self.select,
+                self.audio.audio_runtime.is_some(),
             ),
             &skin,
             self.skin.lua_runtime_mode,
@@ -230,6 +231,7 @@ impl WinitApp {
                 &self.boot.profile_config,
                 &self.boot.app_config,
                 &self.select,
+                self.audio.audio_runtime.is_some(),
             ),
             &self.boot.profile_config.skin,
             self.skin.lua_runtime_mode,
@@ -333,6 +335,7 @@ impl WinitApp {
                 &self.boot.profile_config,
                 &self.boot.app_config,
                 &self.select,
+                self.audio.audio_runtime.is_some(),
             ),
             &skin,
             self.skin.lua_runtime_mode,
@@ -420,6 +423,8 @@ impl WinitApp {
     ) {
         runtime_state.runtime_mode = self.skin.lua_runtime_mode;
         runtime_state.screen_size = self.renderer.render_target_size();
+        runtime_state.mixer = self.boot.profile_config.audio_mix.mixer;
+        runtime_state.mixer_supported = self.audio.audio_runtime.is_some();
         runtime_state.event_index_values.extend(
             skin_display_events::skin_display_options(&self.boot.app_config.video).button_indices(),
         );

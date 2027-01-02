@@ -279,6 +279,7 @@ pub(super) fn select_chart_row(index: usize) -> SelectChartRow {
         last_played_at: None,
         lr2_added_at: None,
         chart: Some(ChartListItem {
+            source_path: None,
             kaleid: bmz_chart::kaleid::KaleidProvenance::imported(),
             chart_id: index as i64,
             md5: [0u8; 16],
@@ -380,7 +381,7 @@ pub(super) fn select_course_row(resolved_count: usize, entry_count: usize) -> Se
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-fn finish_select_list_load(app: &mut WinitApp) {
+pub(super) fn finish_select_list_load(app: &mut WinitApp) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while app.select.list_loader.loading() {
         app.poll_select_list();
@@ -414,7 +415,7 @@ pub(super) fn best_score_with_replay(ex_score: u32, replay_path: &str) -> BestSc
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 impl WinitApp {
     /// テスト用: 物理入力を、現在の画面・プレイセッション・機器割り当てで共通入口から解決する。
     /// コントローラーは DeviceId(16) からの入力として扱う。
@@ -444,6 +445,7 @@ impl WinitApp {
     }
 
     /// テスト用: キーボードのキー名を選曲オプション操作として解決して適用する。
+    #[cfg(windows)]
     fn test_apply_keyboard_option(&mut self, name: &str) -> bool {
         let control =
             *self.test_input(&PhysicalControl::KeyboardKey(name.into()), true, false).scene();
@@ -451,6 +453,7 @@ impl WinitApp {
     }
 
     /// テスト用: 指定機器のボタンを選曲オプション操作として解決して適用する。
+    #[cfg(windows)]
     fn test_apply_gamepad_option(&mut self, device: DeviceId, name: &str) -> bool {
         let control = *self
             .test_device_input(device, &PhysicalControl::GamepadButton(name.into()), true, false)
@@ -476,9 +479,9 @@ impl WinitApp {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[path = "tests/arena.rs"]
-mod arena;
+pub(super) mod arena;
 #[path = "tests/autoplay_folder.rs"]
 mod autoplay_folder;
 #[path = "tests/boot_chart.rs"]
@@ -487,7 +490,7 @@ mod boot_chart;
 mod course;
 #[path = "tests/course_sources.rs"]
 mod course_sources;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[path = "tests/course_transitions.rs"]
 mod course_transitions;
 #[path = "tests/decide_difficulty.rs"]
@@ -516,6 +519,9 @@ mod result_favorites;
 mod runtime;
 #[path = "tests/select.rs"]
 mod select;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[path = "tests/session_mode_once.rs"]
+mod session_mode_once;
 #[path = "tests/skin.rs"]
 mod skin;
 #[path = "tests/skin_more.rs"]

@@ -106,7 +106,7 @@ impl PlayRenderSnapshotCache {
         let bpm_changes = build_bpm_change_points(chart);
         let end_of_note_time = end_of_note_time(chart);
         let scroll_integral = ScrollIntegralCache::from_segments(
-            chart.scroll_events.iter().map(|event| (event.tick.0 as f64, event.factor)),
+            chart.scroll_events.iter().map(|event| (event.scroll_tick(), event.factor)),
         );
         let mut long_note_index: Vec<_> = chart
             .long_notes

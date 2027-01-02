@@ -79,6 +79,7 @@ pub(in crate::skin_loader) fn lr2_document_dependency_fingerprint(
         // branch at load time, even for a previously dynamic cached skin.
         lr2_scratch_flags_present: [54, 55, 56, 57].map(|id| runtime_options.contains_key(&id)),
         screen_size: None,
+        mixer: None,
         lua_runtime_mode: bmz_skin::LuaSkinRuntimeMode::Auto,
         number_values: BTreeMap::new(),
         text_values: BTreeMap::new(),
@@ -155,6 +156,7 @@ pub(in crate::skin_loader) fn document_dependency_fingerprint(
         lr2_continue_assets: Default::default(),
         lr2_scratch_flags_present: Default::default(),
         screen_size: dependencies.screen_size.map(|_| runtime_state.screen_size),
+        mixer: dependencies.mixer.map(|_| (runtime_state.mixer, runtime_state.mixer_supported)),
         lua_runtime_mode: runtime_state.runtime_mode,
         number_values,
         text_values,

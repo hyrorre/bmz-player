@@ -87,12 +87,18 @@ fn eval_skin_document(
     Ok(value)
 }
 
+pub(super) enum LuaOutput {
+    Runtime,
+    Json,
+}
+
 pub(super) fn execute_lua_skin(
     path_context: &SkinPathContext,
     options: &BTreeMap<String, String>,
     files: &BTreeMap<String, String>,
     runtime_state: &LuaLoadRuntimeState,
     virtual_io_files: &BTreeMap<String, String>,
+    output: LuaOutput,
 ) -> Result<ExecutedLuaSkin> {
     let input = path_context.entry_file().to_path_buf();
 
@@ -115,18 +121,24 @@ pub(super) fn execute_lua_skin(
         None,
         &SkinFileSelections::default(),
         &BTreeMap::new(),
-        &LuaLoadRuntimeState { screen_size: runtime_state.screen_size, ..Default::default() },
+        &LuaLoadRuntimeState {
+            screen_size: runtime_state.screen_size,
+            mixer: runtime_state.mixer,
+            mixer_supported: runtime_state.mixer_supported,
+            ..Default::default()
+        },
         virtual_io_files,
         Some(header_dependencies.clone()),
     )?;
     let header = eval_skin_source(&header_lua, &source, &input.to_string_lossy())
         .with_context(|| format!("failed to execute lua skin header: {}", input.display()))?;
-    // Only actual header execution contributes dimensions. Header callback
-    // inference below must not turn runtime-only reads into load dependencies.
-    let header_screen_size = header_dependencies
-        .lock()
-        .map_err(|_| anyhow!("lua header dependency tracker lock poisoned"))?
-        .screen_size;
+    // Capture header-only branches before inferring any runtime callbacks.
+    let (header_screen_size, header_mixer) = {
+        let dependencies = header_dependencies
+            .lock()
+            .map_err(|_| anyhow!("lua header dependency tracker lock poisoned"))?;
+        (dependencies.screen_size, dependencies.mixer)
+    };
     header_instruction_budget.begin_inference();
     let mut header_json = lua_value_to_json(
         &header_lua,
@@ -167,10 +179,10 @@ pub(super) fn execute_lua_skin(
 
     let lua = Lua::new();
     let instruction_budget = install_instruction_limit(&lua)?;
-    // Header-only branches can select options/files based on output dimensions.
-    // Other header main_state values remain neutral and are not propagated.
+    // Header-only branches can select options/files based on output capabilities.
     let dependencies = Arc::new(Mutex::new(SkinLoadDependencies {
         screen_size: header_screen_size,
+        mixer: header_mixer,
         ..Default::default()
     }));
     let main_state_probe = install_sandbox(
@@ -210,6 +222,14 @@ pub(super) fn execute_lua_skin(
             main_state_probe.lock().map_err(|_| anyhow!("main_state probe lock poisoned"))?;
         let actions = probe.take_audio_actions();
         probe.capture_audio_actions = false;
+        // JSON has no Lua setters and can keep its ordinary panel refs. In
+        // Select, live Lua readers must run at the same point as in Compat.
+        probe.select_mixer_panel = matches!(output, LuaOutput::Runtime)
+            && value
+                .as_table()
+                .and_then(|t| t.raw_get::<i32>("type").ok())
+                .or_else(|| header_json.get("type").and_then(json_integer).map(|id| id as i32))
+                == Some(5);
         probe.inferring = true;
         probe
             .file_overlay

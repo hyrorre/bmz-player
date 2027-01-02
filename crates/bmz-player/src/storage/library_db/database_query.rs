@@ -60,9 +60,43 @@ impl LibraryDatabase {
     /// BMS collections often contain the same file in multiple folders; callers
     /// that resolve user collection state should keep those folder contexts.
     pub fn list_charts_by_sha256(&self, sha256: [u8; 32]) -> Result<Vec<ChartListItem>> {
+        self.charts_by_sha256_from(sha256, "charts")
+    }
+
+    /// Keep registered layouts and the path lookup in one SQLite snapshot.
+    /// A scan may otherwise recycle a chart id for another copy in between.
+    pub(crate) fn with_export_charts<T>(
+        &self,
+        sha256: [u8; 32],
+        select: impl FnOnce(&[ChartListItem]) -> Result<T>,
+    ) -> Result<T> {
+        let tx = self.conn.unchecked_transaction()?;
+        let result = select(&self.export_charts_by_sha256(sha256)?)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    /// CLI exports may run before the GUI has upgraded the on-disk library.
+    fn export_charts_by_sha256(&self, sha256: [u8; 32]) -> Result<Vec<ChartListItem>> {
+        let version: i64 = self.conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        match version {
+            // v50 added the rank fields. Older libraries cannot supply the full
+            // chart row, so use the export's own import as for an unregistered file.
+            ..50 => Ok(Vec::new()),
+            // Use the same default as the v53 migration, without modifying the library.
+            50..=52 => self.charts_by_sha256_from(sha256, "(SELECT *, 0 AS lr2_dsc FROM charts)"),
+            _ => self.list_charts_by_sha256(sha256),
+        }
+    }
+
+    fn charts_by_sha256_from(
+        &self,
+        sha256: [u8; 32],
+        source: &'static str,
+    ) -> Result<Vec<ChartListItem>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {CHART_LIST_ITEM_COLUMNS}
-             FROM charts
+             FROM {source} AS charts
              WHERE sha256 = ?1
              ORDER BY {CHART_COPY_ORDER}"
         ))?;
@@ -142,20 +176,39 @@ impl LibraryDatabase {
 
     /// Returns the chart id linked to a chart file path, trying common path normalizations.
     pub fn chart_id_by_chart_file_path(&self, path: &Path) -> Result<Option<i64>> {
-        for candidate in chart_file_path_candidates(path) {
-            let Some(chart_file_id) = self.chart_file_id_by_path(Path::new(&candidate))? else {
-                continue;
-            };
-            let chart_id = self
-                .conn
-                .query_row(
-                    "SELECT chart_id FROM chart_file_links WHERE chart_file_id = ?1 LIMIT 1",
-                    params![chart_file_id],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()?;
-            if chart_id.is_some() {
-                return Ok(chart_id);
+        self.matching_chart_id(path, &[])
+    }
+
+    pub(crate) fn matching_chart_id(
+        &self,
+        path: &Path,
+        copies: &[ChartListItem],
+    ) -> Result<Option<i64>> {
+        // A scan can store relative paths or "..". Match those spellings
+        // before trying the target of a symlink with its own registration.
+        let aliases = copies
+            .iter()
+            .filter_map(|row| {
+                let path = Path::new(row.source_path.as_deref()?);
+                Some((row.chart_id, chart_file_path_candidates(path, false)))
+            })
+            .collect::<Vec<_>>();
+        for candidate in chart_file_path_candidates(path, true) {
+            if let Some(chart_file_id) = self.chart_file_id_by_path(Path::new(&candidate))?
+                && let Some(id) = self
+                    .conn
+                    .query_row(
+                        "SELECT chart_id FROM chart_file_links WHERE chart_file_id = ?1 LIMIT 1",
+                        params![chart_file_id],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()?
+                && (copies.is_empty() || copies.iter().any(|row| row.chart_id == id))
+            {
+                return Ok(Some(id));
+            }
+            if let Some((id, _)) = aliases.iter().find(|(_, keys)| keys.contains(&candidate)) {
+                return Ok(Some(*id));
             }
         }
         Ok(None)

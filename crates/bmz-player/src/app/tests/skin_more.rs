@@ -62,7 +62,6 @@ fn local_battle_lua_load_uses_the_registered_gauge_and_keeps_select_target_separ
     };
     let play = lua_runtime_state_for_play(
         &start,
-        false,
         None,
         "Host",
         SourceKeyMode::K7,
@@ -101,14 +100,8 @@ fn local_battle_play_and_result_load_select_the_played_scratch_options_on_each_s
             ..Default::default()
         };
         start.assist.auto_scratch = primary;
-        let play = lua_runtime_state_for_play(
-            &start,
-            false,
-            None,
-            "Host",
-            SourceKeyMode::K7,
-            Default::default(),
-        );
+        let play =
+            lua_runtime_state_for_play(&start, None, "Host", SourceKeyMode::K7, Default::default());
         assert_eq!(play.number_values[&11], 325);
         assert_eq!(play.number_values[&15], 250);
         assert_eq!(play.number_values[&317], p2.duration_ms);
@@ -315,7 +308,6 @@ fn play_lua_skin_load_reads_the_adopted_target_name_and_setting() {
             };
             let mut runtime_state = lua_runtime_state_for_play(
                 &options,
-                false,
                 None,
                 "Player",
                 SourceKeyMode::K7,
@@ -385,7 +377,6 @@ fn lr2_play_best_clear_load_options_select_one_lamp_class() {
 fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
     let normal = lua_runtime_state_for_play(
         &PlayStartOptions::default(),
-        false,
         None,
         "Player",
         SourceKeyMode::K7,
@@ -435,7 +426,6 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
     };
     let extended = lua_runtime_state_for_play(
         &PlayStartOptions::default(),
-        false,
         None,
         "Player",
         SourceKeyMode::K7,
@@ -464,7 +454,6 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
     assert_eq!(extended.event_index_values.get(&360), Some(&0));
     let nine = lua_runtime_state_for_play(
         &PlayStartOptions::default(),
-        false,
         None,
         "Player",
         SourceKeyMode::K7,
@@ -501,7 +490,6 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
 
     let played_zero = lua_runtime_state_for_play(
         &PlayStartOptions::default(),
-        false,
         Some(0),
         "Player",
         SourceKeyMode::K7,
@@ -517,7 +505,6 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
 
     let played = lua_runtime_state_for_play(
         &PlayStartOptions::default(),
-        false,
         Some(1234),
         "Player",
         SourceKeyMode::K7,
@@ -534,7 +521,6 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
 
     let autoplay = lua_runtime_state_for_play(
         &PlayStartOptions { autoplay: true, ..PlayStartOptions::default() },
-        false,
         None,
         "Player",
         SourceKeyMode::K7,
@@ -551,7 +537,6 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
             replay_player: Some(bmz_gameplay::replay::ReplayPlayer::default()),
             ..PlayStartOptions::default()
         },
-        false,
         None,
         "Player",
         SourceKeyMode::K7,
@@ -564,7 +549,6 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
 
     let practice = lua_runtime_state_for_play(
         &PlayStartOptions { session_mode: SessionMode::Practice, ..PlayStartOptions::default() },
-        true,
         Some(1234),
         "Player",
         SourceKeyMode::K7,

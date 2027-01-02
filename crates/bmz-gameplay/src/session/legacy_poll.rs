@@ -797,5 +797,8 @@ impl LegacyPolling for LegacyOpponent<'_> {
         );
         events
     }
-    fn finish_legacy_poll(&mut self, _time: TimeUs) {}
+    fn finish_legacy_poll(&mut self, _time: TimeUs) {
+        // As the played session does: a mine of a later poll cannot revive a dead course gauge.
+        self.opponent.gauge.latch_dead_course_gauges();
+    }
 }

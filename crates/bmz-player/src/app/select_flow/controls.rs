@@ -164,6 +164,7 @@ impl WinitApp {
             || self.select.ir_battle.active
             || self.select.key_config_edit.is_some()
             || self.viewer_waiting
+            || self.arena_select_locked()
             || self.ui.egui.as_ref().is_some_and(|ui| ui.blocks_game_input(false));
         let panel = if unavailable {
             self.reset_option_session_for_modal();
@@ -651,6 +652,9 @@ impl WinitApp {
     }
 
     pub(super) fn route_settings_control(&mut self, input: &ResolvedInput) -> bool {
+        if self.arena_select_locked() {
+            return true;
+        }
         let control = input.scene();
         let bindings = control.settings_input();
 
@@ -907,6 +911,46 @@ impl WinitApp {
         tracing::info!(session_mode = next.as_str(), "session mode changed");
     }
 
+    /// Runs `start` with `session_mode` in place of the SESSION MODE setting. Options built
+    /// inside use it; the setting and the profile are not written.
+    pub(super) fn with_session_mode_once<T>(
+        &mut self,
+        session_mode: SessionMode,
+        start: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = self.select.session_mode_once.replace(session_mode);
+        let result = start(self);
+        self.select.session_mode_once = previous;
+        result
+    }
+
+    /// Call where a play is decided from the select screen. Every such start goes through
+    /// Decide; retries and later course stages keep the mark of the first one.
+    pub(super) fn note_autoplay_start(&mut self, options: &PlayStartOptions) {
+        if starts_setting_autoplay(AutoplayStartFacts {
+            started: options.session_mode,
+            setting: self.select.session_mode,
+            once: self.select.session_mode_once.is_some(),
+            replay: options.replay_player.is_some(),
+            folder_autoplay: self.select.autoplay_folder.is_some(),
+            from_cli: self.select.autoplay_from_cli,
+            viewer: self.viewer_mode,
+        }) {
+            self.select.reset_autoplay_on_return = true;
+        }
+    }
+
+    /// Call on every return from a play to the select screen.
+    pub(super) fn reset_autoplay_session_mode_on_select(&mut self) {
+        if std::mem::take(&mut self.select.reset_autoplay_on_return)
+            && self.select.session_mode.primary_autoplay()
+        {
+            self.set_session_mode(SessionMode::Normal);
+            self.boot.profile_config.updated_at = now_unix_seconds();
+            self.queue_profile_config_save("autoplay session mode reset");
+        }
+    }
+
     pub(super) fn set_session_mode(&mut self, session_mode: SessionMode) {
         if session_mode != self.select.session_mode {
             if self.select.session_mode == SessionMode::LocalBattle {
@@ -1035,6 +1079,12 @@ impl WinitApp {
         if self.jobs.profile_change.is_some() || self.select_navigation_pending() {
             return;
         }
+        if self.arena_select_locked() {
+            if action == SelectAction::ExitFolder {
+                self.arena_take_back();
+            }
+            return;
+        }
         if self.select.ir_battle.active {
             match action {
                 SelectAction::EnterOrPlay => self.start_selected_battle(),
@@ -1146,6 +1196,10 @@ impl WinitApp {
     }
 
     pub(super) fn apply_result_action(&mut self, action: ResultAction, course_result: bool) {
+        // A single retry is not offered in an arena room.
+        if action == ResultAction::Retry && self.arena_refuses_ordinary_play() {
+            return;
+        }
         match (course_result, action) {
             (false, ResultAction::Retry) => {
                 self.begin_result_exit(ResultExitAction::Retry(ResultRetryMode::SameArrange))

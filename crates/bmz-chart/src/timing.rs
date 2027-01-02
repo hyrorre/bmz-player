@@ -36,6 +36,7 @@ pub struct TimingSegment {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TickTimePoint {
     pub tick: ChartTick,
+    pub sub_tick: u32,
     pub time: TimeUs,
 }
 
@@ -367,8 +368,11 @@ impl TimingMap {
                     signed_bpm_position = Some((event.tick, event.time));
                     // In LR2 the playback origin is also the inactive boundary.
                     if current_time.0 > 0 {
-                        bpm_reflections
-                            .push(TickTimePoint { tick: current_tick, time: current_time });
+                        bpm_reflections.push(TickTimePoint {
+                            tick: current_tick,
+                            sub_tick: current_sub_tick,
+                            time: current_time,
+                        });
                     }
                 }
             }

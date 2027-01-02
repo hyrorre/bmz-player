@@ -216,7 +216,7 @@ impl WinitApp {
         let offsets = play_skin_selection_for_session(
             &self.boot.profile_config.skin,
             key_mode,
-            self.select.session_mode,
+            self.result.last_play_session_mode,
         )
         .offsets
         .iter()

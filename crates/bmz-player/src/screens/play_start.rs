@@ -7,7 +7,7 @@ use bmz_core::course::{
 };
 use bmz_core::key_mode::SourceKeyMode;
 use bmz_core::time::TimeUs;
-use bmz_gameplay::gauge::{GaugeCarryValue, GaugeProperty};
+use bmz_gameplay::gauge::{GaugeCarryValue, GaugeProperty, LegacyCourseType};
 use bmz_gameplay::input::backend::{InputBackend, NullInputBackend};
 use bmz_gameplay::replay::ReplayPlayer;
 use bmz_gameplay::rule::RuleMode;
@@ -26,10 +26,10 @@ use crate::input::gamepad::GamepadSlotMap;
 use crate::input::shared::SharedInputBackend;
 use crate::random_option_seed::RandomOptionSeeds;
 use crate::screens::play_session::{
-    BattleOpponentOptions, Lr2PlacementMode, PlaySessionOptions, PreloadedPlaySession,
-    PreparedPlaySession, SRandomScheme, build_practice_prepared_from_preloaded,
-    build_prepared_play_session_from_preloaded, is_lr2_s_random,
-    load_prepared_play_session_for_chart_with_input_backend,
+    BattleOpponentOptions, Lr2CourseGauge, Lr2PlacementMode, PlaySessionOptions,
+    PreloadedPlaySession, PreparedPlaySession, SRandomScheme,
+    build_practice_prepared_from_preloaded, build_prepared_play_session_from_preloaded,
+    is_lr2_s_random, load_prepared_play_session_for_chart_with_input_backend,
 };
 use crate::screens::practice::PracticeProperty;
 use crate::select_options::{
@@ -476,9 +476,19 @@ pub(crate) fn normalize_battle_replay_for_key_mode(
     Ok(())
 }
 
+/// Which start procedure of an arena room a play belongs to. In a room only a play with the tag
+/// of the current procedure is loaded or installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArenaPlayTag {
+    pub link_generation: u64,
+    pub attempt_id: u64,
+    pub start_id: u64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PlayStartOptions {
     pub local_battle: Option<Box<crate::local_battle::Player2Options>>,
+    pub arena: Option<ArenaPlayTag>,
     pub read_archive_assets: bool,
     pub session_mode: SessionMode,
     pub autoplay: bool,
@@ -531,6 +541,10 @@ pub struct PlayStartOptions {
     /// LR2 branch seed from a battle target or previously played arrangement.
     pub lr2_seed: Option<u32>,
     pub mirror_lr2_arrangement: bool,
+    /// See [`PlaySessionOptions::mirrored_copy`].
+    pub mirrored_copy: bool,
+    /// See [`PlaySessionOptions::seed_fixed`].
+    pub seed_fixed: bool,
     /// Fresh plays take OpenLR2's S-RANDOM placement under the LR2 rule; everything else only
     /// reproduces what was recorded.
     pub lr2_placement: crate::screens::play_session::Lr2PlacementMode,
@@ -539,6 +553,8 @@ pub struct PlayStartOptions {
     pub arrange_pattern: Option<Vec<u8>>,
     /// Start from the previous play's resolved arrangement.
     pub reuse_applied_arrangement: bool,
+    /// The chart that supplied the arrangement for a single-song retry.
+    pub retry_chart_sha256: Option<[u8; 32]>,
     /// See `PlaySessionOptions::lr2_read_version`.
     pub lr2_read_version: bmz_chart::import::Lr2ReadVersion,
     /// Override the starting gauge value (used to carry the gauge between
@@ -567,6 +583,8 @@ pub struct PlayStartOptions {
     /// selected gauge translates into a course-only class gauge; takes priority
     /// over `gauge`.
     pub course_gauge_override: Option<GaugeType>,
+    /// LR2ルールのコースで使うゲージ。`apply_course_constraints` が設定する。
+    pub lr2_course: Option<Lr2CourseGauge>,
     /// 段位ゲージの `GaugeProperty` 上書き。`apply_course_constraints` で
     /// `CourseGaugeConstraint::Lr2/Keys5/Keys7/Keys9/Keys24` を解釈して設定。
     /// `None` なら `PlaySessionOptions` 側でチャート由来の値が使われる。
@@ -697,6 +715,8 @@ pub fn play_session_options_from_start(
     });
 
     PlaySessionOptions {
+        lr2_course: start_options.lr2_course,
+        replay_gauge: start_options.replay_gauge_override,
         read_archive_assets: start_options.read_archive_assets,
         compare_rules: start_options.course_gauge_override.is_none()
             && start_options.session_mode == SessionMode::Normal
@@ -755,12 +775,15 @@ pub fn play_session_options_from_start(
         bms_random_seed: start_options.bms_random_seed,
         lr2_seed: start_options.lr2_seed,
         mirror_lr2_arrangement: start_options.mirror_lr2_arrangement,
+        mirrored_copy: start_options.mirrored_copy,
+        seed_fixed: start_options.seed_fixed,
         lr2_placement: start_options.lr2_placement,
         bms_random_choices: start_options.bms_random_choices,
         bms_switch_choices: start_options.bms_switch_choices,
         arrange_pattern: start_options.arrange_pattern,
         require_recorded_arrangement: false,
         reuse_applied_arrangement: start_options.reuse_applied_arrangement,
+        retry_chart_sha256: start_options.retry_chart_sha256,
         lr2_read_version: start_options.lr2_read_version,
         initial_gauge_value: start_options.initial_gauge_value,
         initial_gauge_values: start_options.initial_gauge_values,
@@ -845,20 +868,7 @@ pub fn start_running_play_session_for_chart_with_audio_runtime_and_input_backend
     )?;
     let score_key = prepared.score_key;
     let mut running = open_prepared_play_audio(runtime, prepared, score_key)?;
-    // 表示値とFIRST_PLAY判定にはscore保存可否にかかわらず既存履歴が必要。
-    let best = score_db.best_scores_for_charts(&[score_key]).ok().and_then(|mut rows| rows.pop());
-    running.best_ex_score = best.as_ref().map(|best| best.ex_score);
-    let lamp = best
-        .as_ref()
-        .map(|best| bmz_core::clear::ClearType::rank_from_label(&best.clear_type))
-        .unwrap_or(0);
-    running.set_preplay_lamp_from_score(lamp);
-    running.skin_attempt.best_score_options = best.and_then(|best| best.play_options);
-    if !running.score_save_disabled {
-        running.best_ghost =
-            score_db.best_ghost(score_key, running.session.scored_total_notes).unwrap_or(None);
-    }
-    resolve_local_play_target(&mut running);
+    apply_play_entry_scores(&mut running, score_db);
     running.start(chart_zero_time)?;
     Ok(running)
 }
@@ -919,21 +929,24 @@ pub fn open_prepared_winit_play_session(
 ) -> Result<StartedInputPlaySession> {
     let score_key = prepared.prepared.score_key;
     let mut running = open_prepared_play_audio(runtime, prepared.prepared, score_key)?;
+    apply_play_entry_scores(&mut running, score_db);
+    Ok(StartedInputPlaySession { running, input: prepared.input })
+}
+
+fn apply_play_entry_scores(running: &mut RunningPlaySession, score_db: &ScoreDatabase) {
     // 表示値とFIRST_PLAY判定にはscore保存可否にかかわらず既存履歴が必要。
+    let score_key = running.score_key;
     let best = score_db.best_scores_for_charts(&[score_key]).ok().and_then(|mut rows| rows.pop());
     running.best_ex_score = best.as_ref().map(|best| best.ex_score);
-    let lamp = best
-        .as_ref()
-        .map(|best| bmz_core::clear::ClearType::rank_from_label(&best.clear_type))
-        .unwrap_or(0);
-    running.set_preplay_lamp_from_score(lamp);
+    running.skin_attempt.chart_records =
+        best.as_ref().map(|best| best.skin_chart_records()).unwrap_or_default();
+    running.set_preplay_lamp_from_score(running.skin_attempt.chart_records.clear);
     running.skin_attempt.best_score_options = best.and_then(|best| best.play_options);
     if !running.score_save_disabled {
         running.best_ghost =
             score_db.best_ghost(score_key, running.session.scored_total_notes).unwrap_or(None);
     }
-    resolve_local_play_target(&mut running);
-    Ok(StartedInputPlaySession { running, input: prepared.input })
+    resolve_local_play_target(running);
 }
 
 fn resolve_local_play_target(running: &mut RunningPlaySession) {
@@ -1007,6 +1020,13 @@ pub fn course_freq_semitones(kind: CourseKind, profile_semitones: i8) -> i8 {
 pub fn apply_course_constraints(options: &mut PlayStartOptions, constraints: &CourseConstraints) {
     let selected = options.gauge.unwrap_or(GaugeTypeConfig::Normal);
     options.course_gauge_override = Some(course_gauge_for(selected));
+    // The LR2 rule uses OpenLR2's course gauges instead. The rule is only known
+    // when the session is built, so both choices are carried until then.
+    let grade = constraints.is_dan();
+    options.lr2_course = Some(Lr2CourseGauge {
+        course: if grade { LegacyCourseType::Grade } else { LegacyCourseType::Other },
+        gauge: lr2_course_gauge_for(selected, grade),
+    });
     // beatoraja `GrooveGauge.create` の `case GAUGE_X` 分岐に対応。`Default` は
     // 選択ルールの既定値を使うため None のまま (play_session 側で導出)。
     options.course_gauge_property_override = match constraints.gauge {
@@ -1076,6 +1096,25 @@ pub(crate) fn course_gauge_for(gauge: GaugeTypeConfig) -> GaugeType {
     }
 }
 
+/// LR2ルールのコースのゲージ。OpenLR2 の段位は EASY を GROOVE にする。
+/// ASSIST EASY と EX-HARD は OpenLR2 にないので EASY と HARD として扱う。
+pub(crate) fn lr2_course_gauge_for(gauge: GaugeTypeConfig, grade: bool) -> GaugeType {
+    match gauge {
+        GaugeTypeConfig::AssistEasy | GaugeTypeConfig::Easy => {
+            if grade {
+                GaugeType::Normal
+            } else {
+                GaugeType::Easy
+            }
+        }
+        GaugeTypeConfig::Normal => GaugeType::Normal,
+        GaugeTypeConfig::Hard | GaugeTypeConfig::ExHard | GaugeTypeConfig::AutoShift => {
+            GaugeType::Hard
+        }
+        GaugeTypeConfig::Hazard => GaugeType::Hazard,
+    }
+}
+
 /// Reproduce a recorded arrange (option / seed / lane shuffle pattern) on a
 /// fresh PLAY start.  Unlike [`apply_queued_replay`] this attaches no replay
 /// player, so the chart is actually played, not played back.  Must be called
@@ -1100,6 +1139,7 @@ pub fn apply_arrange_override(
     options.bms_switch_choices = Some(arrange.bms_switch_choices.clone());
     options.lr2_seed = arrange.lr2_seed;
     options.mirror_lr2_arrangement = false;
+    options.mirrored_copy = false;
     // Mixed keyboard DP can have a fixed layout with no inverse seed on
     // one side. The per-note side is applied independently on retry.
     options.arrange_pattern = if (arrange.pattern_is_partial
@@ -1121,6 +1161,16 @@ pub fn apply_arrange_override(
         options.bmz_modifier_seed = Some(settings.seed);
     }
     options.score_save_disabled |= arrange.score_persistence_disabled();
+}
+
+impl PlayStartOptions {
+    /// `--seed`: the option seeds of both sides and the BMS branch seed all come from `seed`.
+    pub(crate) fn fix_seed(&mut self, seed: u64) {
+        self.arrange_seed = Some((seed & 0xff_ffff) as i64);
+        self.arrange_seed_2p = Some(((seed >> 24) & 0xff_ffff) as i64);
+        self.bms_random_seed = Some(seed);
+        self.seed_fixed = true;
+    }
 }
 
 /// Apply the recorded arrangement after the course constraints have been set.
@@ -1184,6 +1234,7 @@ fn apply_replay_settings(
     // A replay places the notes as it was recorded (the version's placement), never by a
     // mirrored copy of a G-BATTLE opponent.
     options.mirror_lr2_arrangement = false;
+    options.mirrored_copy = false;
     options.lr2_placement = Lr2PlacementMode::Recorded;
     options.arrange_pattern = replay.lane_shuffle_pattern.clone();
     options.lr2_read_version = replay.lr2_read_version();
@@ -1261,6 +1312,8 @@ mod tests {
 
         let mut options = PlayStartOptions::default();
         let arrange = AppliedArrange {
+            auto_scratch_applied: false,
+            lr2_placement: Default::default(),
             source_key_mode: None,
             arrange: ArrangeOption::Random,
             arrange_2p: ArrangeOption::Mirror,
@@ -1837,6 +1890,42 @@ mod tests {
         assert_eq!(options.freq_semitones, 4);
         assert_eq!(options.playback_rate_percent, 126);
         assert_eq!(options.freq_audio_mode, FreqAudioMode::Speed);
+    }
+
+    #[test]
+    fn lr2_course_gauge_mapping() {
+        use GaugeType::{Easy, Hard, Hazard, Normal};
+        for (selected, grade, other) in [
+            (GaugeTypeConfig::AssistEasy, Normal, Easy),
+            (GaugeTypeConfig::Easy, Normal, Easy),
+            (GaugeTypeConfig::Normal, Normal, Normal),
+            (GaugeTypeConfig::Hard, Hard, Hard),
+            (GaugeTypeConfig::ExHard, Hard, Hard),
+            (GaugeTypeConfig::Hazard, Hazard, Hazard),
+            (GaugeTypeConfig::AutoShift, Hard, Hard),
+        ] {
+            assert_eq!(lr2_course_gauge_for(selected, true), grade, "{selected:?}");
+            assert_eq!(lr2_course_gauge_for(selected, false), other, "{selected:?}");
+        }
+    }
+
+    #[test]
+    fn course_constraints_set_lr2_course() {
+        for (class, course, gauge) in [
+            (CourseClassConstraint::Grade, LegacyCourseType::Grade, GaugeType::Normal),
+            (CourseClassConstraint::GradeMirrorAllowed, LegacyCourseType::Grade, GaugeType::Normal),
+            (CourseClassConstraint::GradeRandomAllowed, LegacyCourseType::Grade, GaugeType::Normal),
+            (CourseClassConstraint::None, LegacyCourseType::Other, GaugeType::Easy),
+        ] {
+            let mut options =
+                PlayStartOptions { gauge: Some(GaugeTypeConfig::Easy), ..Default::default() };
+            apply_course_constraints(
+                &mut options,
+                &CourseConstraints { class, ..default_constraints() },
+            );
+            assert_eq!(options.lr2_course, Some(Lr2CourseGauge { course, gauge }));
+            assert_eq!(options.course_gauge_override, Some(GaugeType::Class));
+        }
     }
 
     #[test]

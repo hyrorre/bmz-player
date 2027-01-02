@@ -641,6 +641,7 @@ impl Session {
         if let Some(host) = self.host.as_mut() {
             host.agg.scores.retain(|s| s.seat != seat);
             host.agg.taken_over.insert(seat);
+            host.agg.forget_missing_chart(seat);
             // Whoever holds the pick now is gone: it goes to the host. The seat that picked the
             // attempt (`attempt_picker`) is not touched: a decided round hands the turn on from
             // that seat, whoever sits there by then (Review 8).

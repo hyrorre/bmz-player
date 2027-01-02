@@ -7,6 +7,7 @@ pub(super) struct LibrarySettingsState {
     add_root_error: String,
     new_table_url: String,
     add_table_error: String,
+    pub(super) table_list_picker: TableListPickerState,
     pub(super) score: ScoreImportForm,
     pub(super) replay: ReplayImportForm,
 }
@@ -201,6 +202,9 @@ pub(super) struct SettingsDragPayload {
 
 const SETTINGS_LIST_BUTTONS_WIDTH: f32 = 224.0;
 const SETTINGS_TABLE_LIST_BUTTONS_WIDTH: f32 = 224.0;
+/// Height of the registered table list and of the table list picker, so a long
+/// list scrolls in place instead of pushing the sections below it away.
+const SETTINGS_TABLES_LIST_MAX_HEIGHT: f32 = 340.0;
 const SETTINGS_TABLE_ENABLED_WIDTH: f32 = 56.0;
 const SETTINGS_LIST_DRAG_HANDLE_WIDTH: f32 = 28.0;
 const SETTINGS_LIST_MIN_LABEL_WIDTH: f32 = 96.0;
@@ -334,6 +338,8 @@ mod mixer;
 mod obs;
 #[path = "settings_panel/score_import.rs"]
 mod score_import;
+#[path = "settings_panel/table_list.rs"]
+mod table_list;
 
 use audio_video::{AudioVideoSectionContext, build_audio_video_settings_sections};
 use integration::build_integration_settings_sections;
@@ -342,6 +348,7 @@ use library::build_library_settings_sections;
 pub(super) use main::build_settings_panel;
 pub(super) use obs::build_obs_settings_section;
 use score_import::{build_replay_import_section, build_score_import_section};
+use table_list::{TableListPickerState, build_table_list_import};
 
 #[cfg(test)]
 mod library_state_tests {
@@ -426,6 +433,53 @@ mod library_state_tests {
         assert_eq!(state.replay.path, "replay");
         assert_eq!(state.replay.device_type, InputDeviceKind::Controller);
         assert!(state.replay.overwrite);
+    }
+
+    #[test]
+    fn tables_page_smoke_render_keeps_registered_sources_in_order() {
+        let ctx = egui::Context::default();
+        SettingsNavigation::select(&ctx, SettingsPage::Tables);
+        let mut config = AppConfig::default();
+        config.tables.sources = vec![
+            DifficultyTableSource { url: "https://example.com/default".into(), enabled: true },
+            DifficultyTableSource { url: "https://example.com/sp".into(), enabled: true },
+        ];
+        let library = EguiLibraryInput {
+            can_delete_imports: false,
+            downloads: &Default::default(),
+            download_preview: &Default::default(),
+            download_scope: None,
+            difficulty_tables: &[],
+            song_scan_status: None,
+            table_fetch_status: None,
+        };
+        let mut state = LibrarySettingsState::default();
+        let mut actions = EguiLibraryActions::default();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960.0, 540.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = build_library_settings_sections(
+                    ui,
+                    &mut config,
+                    &library,
+                    Localizer::new(AppLocale::En),
+                    &mut state,
+                    Path::new("."),
+                    Path::new("profiles/default"),
+                    &mut actions,
+                );
+            },
+        );
+        let urls: Vec<&str> =
+            config.tables.sources.iter().map(|source| source.url.as_str()).collect();
+        assert_eq!(urls, ["https://example.com/default", "https://example.com/sp"]);
+        assert!(actions.table_fetch_urls.is_empty());
     }
 }
 

@@ -2,12 +2,16 @@ use super::*;
 use crate::config::profile_config::SevenToNinePattern;
 
 impl WinitApp {
-    pub(super) fn apply_skin_mixer_change(&mut self) {
-        self.boot.profile_config.updated_at = now_unix_seconds();
-        self.select.detail_options.mixer_changed_at = Some(Instant::now());
+    pub(super) fn apply_skin_mixer_change(&mut self, lua_scene: Option<AppSceneKind>) {
         if let Some(runtime) = &self.audio.audio_runtime {
             runtime.set_mixer(self.boot.profile_config.audio_mix.mixer);
         }
+        // Transient viewer playback must not persist the skin's audio changes.
+        if self.viewer_mode && !self.viewer_resident {
+            return;
+        }
+        self.boot.profile_config.updated_at = now_unix_seconds();
+        self.select.detail_options.mixer_changed_at = Some((Instant::now(), lua_scene));
     }
 
     pub(super) fn owned_key_filter_active(&self) -> bool {
@@ -39,11 +43,27 @@ impl WinitApp {
         }
     }
 
+    pub(super) fn select_skin_event_blocked(&self) -> bool {
+        self.select_navigation_pending()
+            || self.ui.egui.as_ref().is_some_and(EguiLayer::import_deletion_blocks_input)
+    }
+
     pub(super) fn execute_select_skin_event(&mut self, event_id: i32, arg: i32) {
         // Lua custom events can request play without a fresh key or pointer event.
-        if self.select_navigation_pending()
-            || self.ui.egui.as_ref().is_some_and(EguiLayer::import_deletion_blocks_input)
-        {
+        if self.select_skin_event_blocked() {
+            return;
+        }
+        // Like queued Lua edits, native and LR2 mixer buttons do not affect the decision.
+        if let Some(button) = bmz_render::skin::mixer::panel_button_id(event_id) {
+            bmz_render::skin::mixer::click(
+                &mut self.boot.profile_config.audio_mix.mixer,
+                button,
+                arg,
+            );
+            self.apply_skin_mixer_change(None);
+            return;
+        }
+        if self.arena_select_locked() {
             return;
         }
         // A Lua `act` function runs in the skin's runtime VM on its next frame.
@@ -61,14 +81,6 @@ impl WinitApp {
             return;
         }
         match event_id {
-            20..=29 => {
-                bmz_render::skin::mixer::click(
-                    &mut self.boot.profile_config.audio_mix.mixer,
-                    event_id,
-                    arg,
-                );
-                self.apply_skin_mixer_change();
-            }
             1..=7 if !self.detail_options_enabled() => {
                 self.execute_lr2_select_button(event_id, arg);
             }
@@ -170,14 +182,9 @@ impl WinitApp {
             16 | 315 if self.arena_blocks_ordinary_play() => {
                 self.arena_refuses_ordinary_play();
             }
-            16 => {
-                self.set_session_mode(SessionMode::Autoplay);
-                self.enter_or_play_selected();
-            }
-            315 => {
-                self.set_session_mode(SessionMode::Practice);
-                self.enter_or_play_selected();
-            }
+            // AUTO / PRACTICE apply to this start only: the SESSION MODE setting is kept.
+            16 => self.with_session_mode_once(SessionMode::Autoplay, Self::enter_or_play_selected),
+            315 => self.with_session_mode_once(SessionMode::Practice, Self::enter_or_play_selected),
             // beatoraja event 19 starts the currently selected replay slot.
             19 => {
                 if !self.start_selected_replay_slot() {
@@ -738,7 +745,7 @@ impl WinitApp {
     }
 
     pub(super) fn toggle_select_constant(&mut self) {
-        if !self.begin_selected_play_mode_edit() {
+        if self.arena_options_fixed() || !self.begin_selected_play_mode_edit() {
             return;
         }
         self.boot.profile_config.lane.constant_enabled =

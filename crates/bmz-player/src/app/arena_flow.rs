@@ -1,18 +1,24 @@
 //! The arena in the application: entering and leaving a room, what is done with the events of
 //! the network task every frame, and keeping ordinary play from starting while in a room.
 //!
-//! This version does not start a battle: a request of the room to do so is refused.
+//! `select` and `play` hold what the application does for a battle; `battle` holds its state.
 
+use bmz_arena::ArenaSnapshot;
 use bmz_arena_client::{ArenaHandle, RoomTarget};
 use bmz_arena_proto::{PickMode, PlayExtras, RoomSettings, SeatLink};
 use bmz_core::freq::clamp_freq_semitones;
 
 use super::*;
 use crate::screens::play_session::arena_options::{configured_extras, key_conversion};
+use crate::screens::play_start::ArenaPlayTag;
 use crate::ui::{ArenaJoinedView, ArenaRoomView, ArenaSeatView, ArenaUiAction, ArenaUiView};
 
+pub(super) mod battle;
+mod convert;
 mod health;
 pub(super) mod lines;
+mod play;
+pub(super) mod select;
 pub(super) mod session;
 pub(super) mod state;
 #[cfg(test)]
@@ -24,6 +30,26 @@ use state::{
     ArenaPhase, ArenaRuntime, arena_freq_after, arena_options, leave_block, player_status,
     room_id_from_input,
 };
+
+/// What can be done with the battle now, or why a proposal cannot be made.
+fn action_hints(snapshot: &ArenaSnapshot) -> Vec<&'static str> {
+    let allowed = &snapshot.allowed;
+    let mut hints = Vec::new();
+    match allowed.propose {
+        Ok(()) => hints.push("arena-can-propose"),
+        Err(code) if battle::open_attempt(snapshot).is_none() => {
+            hints.push(battle::refusal_key(Some(code)));
+        }
+        Err(_) => {}
+    }
+    if allowed.ready.is_ok() {
+        hints.push("arena-can-ready");
+    }
+    if allowed.cancel.is_ok() || allowed.unready.is_ok() {
+        hints.push("arena-can-cancel");
+    }
+    hints
+}
 
 impl WinitApp {
     /// Whether no play may start other than by the start procedure of the room: while entering,
@@ -41,13 +67,16 @@ impl WinitApp {
         blocked
     }
 
-    pub(super) fn show_arena_battle_unavailable(&mut self) {
-        self.show_arena_toast("toast-arena-battle-unavailable");
-    }
-
     fn show_arena_toast(&mut self, key: &str) {
         let text = Localizer::new(self.boot.profile_config.ui.locale());
         self.show_left_overlay_toast(text.text(key));
+    }
+
+    fn show_arena_freq_toast(&mut self, freq: i8) {
+        let text = Localizer::new(self.boot.profile_config.ui.locale());
+        let mut args = crate::i18n::FluentArgs::new();
+        args.set("freq", clamp_freq_semitones(freq).to_string());
+        self.show_left_overlay_toast(text.format("arena-error-freq-negative", &args));
     }
 
     /// In a room FREQ cannot be moved below 0. Called after a UI wrote it, with the value
@@ -59,20 +88,16 @@ impl WinitApp {
             return false;
         }
         self.boot.profile_config.play.freq_semitones = limited;
-        let text = Localizer::new(self.boot.profile_config.ui.locale());
-        let message = if limited == 0 {
-            text.text("arena-error-freq-below-zero")
+        if limited == 0 {
+            let text = Localizer::new(self.boot.profile_config.ui.locale());
+            self.show_left_overlay_toast(text.text("arena-error-freq-below-zero"));
         } else {
-            let mut args = crate::i18n::FluentArgs::new();
-            args.set("freq", clamp_freq_semitones(limited).to_string());
-            text.format("arena-error-freq-negative", &args)
-        };
-        self.show_left_overlay_toast(message);
+            self.show_arena_freq_toast(limited);
+        }
         true
     }
 
-    /// The settings the room is told, as `play_start_options` and the start would apply them
-    /// before a chart is known.
+    /// The settings the room is told before a chart is decided.
     fn arena_status_extras(&self) -> PlayExtras {
         let play = &self.boot.profile_config.play;
         let mut assist = play.assist;
@@ -89,12 +114,17 @@ impl WinitApp {
     }
 
     /// The last check, where a play is loaded or installed: an entry that has no gate of its own
-    /// ends up here. The next `poll_arena` returns to the song select.
-    pub(super) fn arena_refuses_at_lowest_level(&mut self, chart_id: i64) -> bool {
-        if !self.arena_blocks_ordinary_play() {
+    /// ends up here, as does a play of a start procedure that is gone. The next `poll_arena`
+    /// returns to the song select.
+    pub(super) fn arena_refuses_at_lowest_level(
+        &mut self,
+        chart_id: i64,
+        tag: Option<ArenaPlayTag>,
+    ) -> bool {
+        if self.arena_admits_play(tag) {
             return false;
         }
-        tracing::error!(chart_id, "a play was about to start in an arena room; refusing it");
+        tracing::error!(chart_id, ?tag, "a play was about to start in an arena room; refusing it");
         self.arena.refused_start = true;
         true
     }
@@ -144,6 +174,7 @@ impl WinitApp {
 
     /// What could still start a play later without any input.
     pub(super) fn arena_drop_pending_starts(&mut self) {
+        self.revoke_pending_selection();
         self.close_select_ir_battle();
         self.cancel_select_ir_battle_hold();
         if let Some(job) = &mut self.jobs.dropped_replay {
@@ -172,6 +203,9 @@ impl WinitApp {
         };
         let effects = self.arena.poll(input, exit);
         self.apply_arena_effects(effects);
+        self.arena_check_start();
+        self.arena_check_play_end();
+        self.arena_follow_selection();
     }
 
     fn apply_arena_effects(&mut self, effects: Vec<ArenaEffect>) {
@@ -185,6 +219,8 @@ impl WinitApp {
                     }
                     self.show_arena_toast("toast-arena-joined");
                 }
+                ArenaEffect::Event(event) => self.apply_arena_event(*event),
+                ArenaEffect::StartLost => self.arena_drop_start(),
             }
         }
     }
@@ -244,6 +280,8 @@ impl WinitApp {
             text,
             &ArenaLineInput {
                 snapshot: session.snapshot.as_deref().filter(|_| joined),
+                battle: Some(&session.battle),
+                scene: player_status(self.current_scene_kind(), false, PlayExtras::default()).scene,
                 own_freq: clamp_freq_semitones(self.boot.profile_config.play.freq_semitones),
                 reconnecting: session.is_reconnecting(),
                 leaving: session.leaving.is_some(),
@@ -258,14 +296,22 @@ impl WinitApp {
             return None;
         }
         let health = self.arena.health.state();
+        let options_fixed = self.arena_options_fixed();
+        let text = Localizer::new(self.boot.profile_config.ui.locale());
         let can_enter = self.arena_can_enter();
+        let in_select = self.view_state() == AppViewState::Select;
         let relay = self.arena.relay.as_ref()?;
         let room = match &self.arena.session {
             None => ArenaRoomView::Idle,
             Some(session) => match (session.phase, session.snapshot.as_deref()) {
                 (ArenaPhase::Joined, Some(snapshot)) => {
                     let room = &snapshot.room;
-                    let leave = leave_block(Some(snapshot), session.leaving.is_some());
+                    // While reconnecting it is never refused: the room may not come back.
+                    let leave = if in_select || session.is_reconnecting() {
+                        leave_block(Some(snapshot), session.leaving.is_some())
+                    } else {
+                        Some("arena-leave-select-only")
+                    };
                     ArenaRoomView::Joined(Box::new(ArenaJoinedView {
                         room_id: snapshot.room_id.0.clone(),
                         is_host: snapshot.is_host,
@@ -287,6 +333,18 @@ impl WinitApp {
                         rounds: room.settings.rounds,
                         pick: room.settings.pick,
                         leave_blocked: leave,
+                        last_result: session
+                            .battle
+                            .last_round
+                            .as_ref()
+                            .map(|last| lines::result_lines(text, snapshot, last))
+                            .unwrap_or_default(),
+                        proposal: battle::open_attempt(snapshot).map(|attempt| {
+                            format!("{} {}", attempt.chart.title, attempt.chart.subtitle)
+                                .trim_end()
+                                .to_string()
+                        }),
+                        actions: action_hints(snapshot),
                     }))
                 }
                 _ => ArenaRoomView::Connecting,
@@ -297,6 +355,7 @@ impl WinitApp {
             health,
             can_enter,
             notice: self.arena.notice,
+            options_fixed,
             room,
         })
     }
@@ -325,7 +384,13 @@ impl WinitApp {
                     self.arena_request_leave();
                 }
             }
-            ArenaUiAction::Leave => self.arena_request_leave(),
+            ArenaUiAction::Leave => {
+                let reconnecting =
+                    self.arena.session.as_ref().is_some_and(|session| session.is_reconnecting());
+                if reconnecting || self.view_state() == AppViewState::Select {
+                    self.arena_request_leave();
+                }
+            }
             ArenaUiAction::DismissNotice => self.arena.notice = None,
             ArenaUiAction::CheckHealth => {
                 if let Some(relay) = &self.arena.relay

@@ -570,6 +570,7 @@ fn load_header_with_context(
     apply_derived_play_options(&mut header);
     let dependencies = SkinLoadDependencies {
         screen_size: None,
+        mixer: None,
         number_values: BTreeMap::new(),
         text_values: BTreeMap::new(),
         option_values: processor.option_dependencies,

@@ -114,6 +114,7 @@ impl WinitApp {
                 self.invalidate_play_preload();
                 self.clear_active_course_state();
                 self.select.autoplay_folder = None;
+                self.reset_autoplay_session_mode_on_select();
                 self.reload_skin_for_scene_entry(SkinKind::Select);
                 self.restart_select_scene_timers();
             }
@@ -158,6 +159,7 @@ impl WinitApp {
             // out before the first chart actually began.
             self.clear_active_course_state();
             self.select.autoplay_folder = None;
+            self.reset_autoplay_session_mode_on_select();
             self.reload_skin_for_scene_entry(SkinKind::Select);
             self.restart_select_scene_timers();
         } else {

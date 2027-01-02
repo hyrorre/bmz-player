@@ -28,6 +28,7 @@ fn retry_audio_reload_preserves_bgm_and_keysound_asset_mapping() {
                 crate::screens::play_snapshot::PlayRenderSnapshotCache::from_chart(&chart),
             applied_arrange: normal_applied_arrange(0, false, SRandomScheme::Lm120HzV1, None),
             score_key,
+            assist_options: Default::default(),
             assist_runtime: Default::default(),
             opponent_chart: None,
             player2_assist: None,

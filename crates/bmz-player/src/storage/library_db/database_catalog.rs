@@ -268,17 +268,56 @@ impl LibraryDatabase {
     }
 
     pub fn course_chart_titles(&self) -> Result<ChartTitles> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, title, subtitle FROM charts
-             WHERE id IN (SELECT chart_id FROM course_entries)",
-        )?;
-        Ok(stmt
-            .query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?
-            .collect::<rusqlite::Result<_>>()?)
+        self.courses_with_chart_titles().map(|(_, titles)| titles)
+    }
+
+    pub(crate) fn courses_with_chart_titles(&self) -> Result<(Vec<StoredCourse>, ChartTitles)> {
+        self.with_course_snapshot(|| {
+            // Match the IDs resolved for the editor, even before a rescan
+            // has repaired an obsolete link on disk.
+            let courses = self.list_courses()?;
+            let ids: HashSet<_> = courses
+                .iter()
+                .flat_map(|course| &course.definition.entries)
+                .filter_map(|entry| entry.chart_id)
+                .collect();
+            let mut stmt = self.conn.prepare(
+                "SELECT id, title, subtitle FROM charts
+                 WHERE id IN (SELECT value FROM json_each(?1))",
+            )?;
+            let titles = stmt
+                .query_map([serde_json::to_string(&ids)?], |row| {
+                    Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok((courses, titles))
+        })
     }
 
     pub fn course_by_id(&self, course_id: i64) -> Result<Option<StoredCourse>> {
-        super::super::course_db::course_by_id(&self.conn, course_id)
+        self.with_course_by_id(course_id, std::convert::identity)
+    }
+
+    /// Keep the header, entries and any chart lookups on the same version,
+    /// including when a caller already has a transaction in progress.
+    pub(crate) fn with_course_by_id<T>(
+        &self,
+        course_id: i64,
+        select: impl FnOnce(StoredCourse) -> T,
+    ) -> Result<Option<T>> {
+        self.with_course_snapshot(|| {
+            Ok(super::super::course_db::course_by_id(&self.conn, course_id)?.map(select))
+        })
+    }
+
+    fn with_course_snapshot<T>(&self, select: impl FnOnce() -> Result<T>) -> Result<T> {
+        let read =
+            self.conn.is_autocommit().then(|| self.conn.unchecked_transaction()).transpose()?;
+        let result = select()?;
+        if let Some(read) = read {
+            read.commit()?;
+        }
+        Ok(result)
     }
 
     pub fn repair_course_entry_chart_links_for_course(&self, course_id: i64) -> Result<usize> {

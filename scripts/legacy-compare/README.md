@@ -104,6 +104,7 @@ cargo build -p bmz-gameplay --example legacy_compare --locked --offline
 python scripts/legacy-compare/oracle_vs_bmz.py --results .local/legacy-compare --oracle .local/openlr2-oracle/openlr2_oracle.exe --runner target/debug/examples/legacy_compare.exe --output .local/oracle-vs-bmz --tolerance 0
 ```
 
+- コースのステージは、オラクルへ `course <0|2>`（コース / 段位）と、任意で持ち越しの6ゲージのHP `hp h0 h1 h2 h3 h4 h5` を与えます。BMZのランナーには要求の `course`（`"other"` / `"grade"`）と `start_hp`（6個の10進文字列）を渡します。ステージには`IRScoreV1`の比較がなく、代わりにステージのクリア種別（`R,clear`）を比べます。
 - オラクルは、`ProcGame`と同じく、ポーリングの時刻より前の不可視ノートを通過させ、レーンの最後のキー音（`noteVal`）を記録します。ほかのオブジェクトは処理しません。`cases/`に、譜面・入力・期待する判定の例があり、`test_oracle_cases.py`がオラクルで、`cargo test --package bmz-gameplay --example legacy_compare`がBMZのランナーで、同じ出力になることを確かめます。
 - `cases/<名前>/`は、オラクルとBMZのランナーで同じ出力になるべき1件の例です。次の3ファイルで構成します。
   - 譜面のファイル名は既定で `chart.bms` です。PMSの場合は `case.json` に `"chart": "chart.pms"` を指定します。
@@ -176,6 +177,8 @@ python scripts/legacy-compare/fuzz.py --oracle .local/openlr2-oracle/openlr2_ora
 python scripts/legacy-compare/fuzz.py --oracle .local/openlr2-oracle/openlr2_oracle.exe --runner target\debug\examples\legacy_compare.exe --output .local/dp-matrix --dp-matrix 1 7 391 32766 --seed 1 --jobs 4
 ```
 
+`--course`は、すべてのプレイを段位かその他のコースのステージにします。半分は持ち越しを模した開始HPで始め、その後に2件ずつ組にして、1件目の後のOpenLR2のHPから2件目を始める段も比べます。コースではS-RANDOMを選びません。OpenLR2はコースの読み込みでキー音のIDを登録せず、S-RANDOMの配置が単曲と変わるためです。OpenLR2のコースの読み込みでは、レーン内の近いオブジェクトの順序や総ノーツ数が単曲の読み込みと変わることがあります。結果に差があり、単曲とコースの読み込みも違う譜面は、オラクルの `single_load 1` で比べ直します。単曲の読み込みにコースのダメージ表を使い、総ノーツ数がコースの読み込みと違えば、BMZのランナーにも `gauge_notes` で同じ数を渡します。比べ直して一致すれば `course_load_differs`（差は読み込みによるもの）、一致しなければ `play_differs` です。`--completed`は、ほとんどのノートを正確に叩く入力にして、ステージが完走する場合を比べます。`completed_stages`と`completed_second_stages`は、完走して一致した段の数です。
+
 `summary.json`の集計と`results.jsonl`の各件の`status`を確認します。終了コード0でも差や対象外を含む場合があります。差がある譜面は`cases/`に残ります。配置差では両方の配置後の読み込み出力（`*.bmz-s-load.csv`、`*.oracle-s-load.csv`）、プレイ差ではリプレイと両方のプレイ出力が残ります。
 
 | status | 意味 |
@@ -194,7 +197,7 @@ python scripts/legacy-compare/fuzz.py --oracle .local/openlr2-oracle/openlr2_ora
 上の比較の送信値は、比較ツールの`Lr2ScoreRecorder`が組み立てた値です。この比較は、BMZがアプリでIRの送信値を作る経路（`GameSession`と`play_score_submission`）を通した値を、OpenLR2の同じプレイの値と比べます。
 
 - `fuzz.py --parity <セット>`が、1シャード分の譜面、`cases.jsonl`（BMZへの指定）、`manifest.csv`（各ケースの条件）を書きます。
-- bmz-playerの`#[ignore]`テスト`export_lr2_ir_parity_submissions`（`crates/bmz-player/src/app/play_flow/launch/preload/lr2_ir_parity_export.rs`）が、環境変数`BMZ_PARITY_CASES`のケースを1msごとに進め、送信値を`BMZ_PARITY_OUTPUT`へ書きます。BMZが送る形への変換（`ir/bms_ir.rs`の`score_as_sent`）も通します。LR2の送信そのものは、引き続き無効です。
+- bmz-playerの`#[ignore]`テスト`export_lr2_ir_parity_submissions`（`crates/bmz-player/src/app/play_flow/launch/preload/lr2_ir_parity_export.rs`）が、環境変数`BMZ_PARITY_CASES`のケースを1msごとに進め、送信値を`BMZ_PARITY_OUTPUT`へ書きます。BMZが送る形への変換（`ir/bms_ir.rs`の`score_as_sent`）も通します。書き出しは、保存するか（`recorded`）、BMS-IRに送らない理由（`refusal`）、配置の出所（`lr2_placement`）も出します。
 - `submission_vs_oracle.py run`が同じ譜面と入力をオラクルに与えて比べ、`results.jsonl`を書きます。`report`は複数のシャードをまとめて表にします。
 
 ```powershell
@@ -214,15 +217,18 @@ python scripts/legacy-compare/submission_vs_oracle.py run --cases .local/parity/
 | `B2` | `#TOTAL`の書き方の種類（`--total-kind 0`〜`8`）ごとのプレイ |
 | `C1`〜`C6` | GAS。`C1`はゲージ設定AutoShift（オラクルはDEATHとHARDの2通り）、`C2` BestClear、`C3` SelectToUnder、`C4` HardToGroove、`C5` Continue、`C6` 下限Easy / NormalのBestClear |
 | `D` | G-BATTLE。相手の配置4種 × CHART REPLICATION 4種 |
+| `E` | 5 / 7鍵で2P側にオプションがあるSP。1P・2Pそれぞれ正規 / MIRROR / RANDOM / S-RANDOM。`--count 640`で5鍵と7鍵が320件ずつ。2Pの送信値が`normal`であることと、送らないのが1P S-RANDOM・2P RANDOMだけであることも確かめる |
 | `hand` | 乱数ではまず作れない形（フルコンボ、閉店と重なる地雷、空POORだけの閉店など） |
 
 `--count`には1シャードの件数（1以上）、`--shard`にはシャード番号（0始まり）を指定します。件数が固定の`B1`と`hand`にも効きます。`B1`は324件なので、既定の`--count`（200）では`--shard 0`と`1`に分かれます。範囲にケースがない`--shard`は、フォルダを作らずに失敗します。`B2`のidには`--total-kind`の番号が入ります（`B2-<seed>-<種類>-<番号>`）。
+
+`D`は、相手なしのプレイと送信値を比べます。違ってよいのは`g_battle`だけで、G-BATTLEで`true`、相手なしで`false`でなければ`diff`（`g_battle`）です。
 
 `D`のRIVALCHART MIRRORで相手がRANDOMの場合、左右の反転はBMZ独自の指定なので、オラクルには反転前の配置と、左右を反転し戻した入力を与えます。
 
 `fuzz.py`の`--output`は、新しいフォルダか空のフォルダだけを受け付けます（`--parity`の有無によりません）。ファイルがあるフォルダやファイルを指定すると、何もせずに終了します。元からあるファイルは削除しないので、流し直すときは別のフォルダを指定するか、手で削除します。
 
-判定は`equal`、`known`、`diff`、`error`、`excluded`です。`error`は比較できなかったケース、`excluded`は比較する相手がないケースです。`run`と`report`は、`diff`か`error`が1件でもあれば、結果とレポートを書いたあと終了コード1で終わります。`bmz.jsonl`や`manifest.csv`のidの重複、`manifest.csv`にないid、壊れたJSONの行があると、その場で失敗します。
+判定は`equal`、`known`、`unrecorded`、`diff`、`error`、`excluded`です。`error`は比較できなかったケース、`excluded`は比較する相手がないケースです。`run`と`report`は、`diff`か`error`が1件でもあれば、結果とレポートを書いたあと終了コード1で終わります。`bmz.jsonl`や`manifest.csv`のidの重複、`manifest.csv`にないid、壊れたJSONの行があると、その場で失敗します。
 
 `report`は、集計の前に各フォルダの`results.jsonl`を`manifest.csv`と照合します。結果の欠け、重複、`manifest.csv`にないid、不明な判定、指定したフォルダの間で重なるid（同じフォルダの2回指定を含みます）があると、レポートを出さずに失敗します。
 
@@ -234,16 +240,17 @@ python scripts/legacy-compare/submission_vs_oracle.py run --cases .local/parity/
 - オラクルには`columns 1`を指定し、`X`行の差分からレーンとmsごとの判定と早い・遅いを求めます。BMZ側は、ずれ0msの判定を遅い側に数えて比べます。合わなければ`diff`（`events`、最初に違うmsとレーン）です。合計が一致していても同じです。
 - ずれ0msの判定は、OpenLR2のノートでも確かめます。レーンごとに判定（空POORを除く）とノートを順番に対応させ、`int(realTiming)`のmsに押下があったことを確かめます。通常ノートはそのmsちょうどの判定だけを認めます。LNは始点から終点の次のポーリングまでを認めます。1ms未満のLNも区別できるよう、OpenLR2の`ProcNoteOnTiming`と同じく、時刻を整数にする前に`realTiming < realTiming_ln`を判定します。違えば`diff`（`zero_offset_without_note`）です。
 
+BMZが保存しないプレイ（`recorded`が`false`）は、オラクルでも処理ノーツが0かGOOD以上が0であることだけを確かめ、値は比べません（`unrecorded`。`equal`には数えません）。逆にオラクルがそうなら、BMZが保存しないことを求めます。1つのケースを複数の条件（ゲージ、`D`のゴーストバトルの有無）で比べる場合は、オラクルが保存しない条件を飛ばして残りの条件も比べます。`unrecorded`は、どの条件でも双方が保存しないケースだけです。一部の条件だけでオラクルが保存しない場合は、BMZの保存の有無がどちらかの条件と食い違うので`diff`（`recorded`）です。BMS-IRに送らないプレイ（`refusal`があるもの）は`excluded`にし、件数を出します。
+
 `known`は、両方のソースから説明できる次の形だけで、値もケースごとに確かめます。
 
 | 形 | 内容 |
 |---|---|
 | `zero_offset_is_fast_in_bmz` | ずれ0msの押下を、BMZはFAST（`score.rs`の`ScoreState::apply`）、OpenLR2は遅い側（`Scene04_Play.cpp`の`isFast = offset < 0`）に数えます。LNの終点は始点のずれを引き継ぎます。上の突き合わせがすべて合った場合だけです |
-| `d2_full_combo_closed` | 最大コンボがノーツ数と同じで閉店したプレイ。OpenLR2の`CheckClear`はFULL COMBO、BMZはFAILEDを送った場合 |
 | `d4_more_processed_than_total` | 処理数がノーツ数を超える譜面。OpenLR2の`minbp`は負の残りノーツ数を足します。BMZの`min_bp`が、その項を除いた値と同じ場合 |
 | `gas_mode_limits_the_gauge` | `C3`〜`C6`でBMZのランプが低い場合。BMZのモードが終われるゲージ（`SelectToUnder`は開始ゲージから下限まで、`HardToGroove`は開始ゲージとGROOVE（開始がGROOVEより上のとき）、`Continue`は開始ゲージ、`BestClear`は下限以上）のうち、OpenLR2の最終HPで取れる最良のランプがBMZのランプで、OpenLR2の結果ゲージがその外にあるとき。OpenLR2がフルコンボなら説明しない（どちらもゲージよりフルコンボを優先する） |
 
-BMZのランプが高ければ常に`diff`です。低い場合は、`C1`〜`C6`のすべてで閉店フルコンボ（`d2_full_combo_closed`）を既知の差として扱います。それ以外の低いランプは、`C1`・`C2`では`diff`、`C3`〜`C6`では`gas_lamp`として調べ、ゲージの制限で説明できなければ`diff`です。
+BMZのランプが高ければ常に`diff`です。低い場合は、`C1`・`C2`では`diff`、`C3`〜`C6`では`gas_lamp`として調べ、ゲージの制限で説明できなければ`diff`です。
 
 `C1`〜`C6`では、BMZが送ったゲージ（`rule.gauge`）が、BMZのモードとプレイ終了時のゲージから決まる結果ゲージ（`gauge.rs`の`result_gauge`）と同じことも確かめます。違えば`diff`（`gauge`）です。`SelectToUnder`で最初の判定や地雷の被弾より前に中断した場合は、開始ゲージのままです。ASSIST EASYゲージのクリア（`LightAssistEasy`）を`Failed`に変換して送ったかは、OpenLR2のランプとは別に確かめます。
 

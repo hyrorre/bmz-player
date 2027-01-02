@@ -655,6 +655,7 @@ macro_rules! skin_document_render_select_render_methods {
                 duration_green_ms,
                 select_scroll_progress: select_scroll_progress(snapshot),
                 mixer: snapshot.mixer,
+                mixer_supported: snapshot.skin_input.mixer_supported,
                 select_master_volume: snapshot.master_volume,
                 select_key_volume: snapshot.key_volume,
                 select_bgm_volume: snapshot.bgm_volume,

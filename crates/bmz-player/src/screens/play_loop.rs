@@ -437,7 +437,7 @@ pub(crate) fn apply_running_play_mode_to_snapshot(
         running.score_key,
         running.practice_mode,
         running.score_save_disabled,
-        running.session.assist.score_update_enabled(),
+        running.session.result_assist.score_update_enabled(),
     );
 }
 

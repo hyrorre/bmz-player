@@ -100,7 +100,6 @@ fn skin_conversion_video_and_panel_events_update_live_select_state() {
         let attempt = app.skin_attempt_from_options(&app.skin_attempt_chart(1).unwrap(), &options);
         let load = lua_runtime_state_for_play(
             &options,
-            false,
             None,
             "Player",
             app.boot.profile_config.active_source_mode,

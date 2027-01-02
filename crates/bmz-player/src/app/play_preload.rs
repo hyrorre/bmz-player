@@ -199,7 +199,7 @@ impl WinitApp {
         options: PlayStartOptions,
         source: PlayPreloadSource,
     ) -> u64 {
-        if self.arena_refuses_at_lowest_level(chart_id) {
+        if self.arena_refuses_at_lowest_level(chart_id, options.arena) {
             self.invalidate_play_preload();
             return self.play.play_preload_generation;
         }

@@ -553,6 +553,7 @@ fn case_abort_keeps_settled_arrange_for_e2_and_e1(event_loop: &EventLoop<AppUser
         },
     );
     let settled = wait_for_preload(app);
+    let sha = app.boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap().unwrap();
     assert!(settled.seed.is_some(), "the settled arrangement must carry a seed");
     assert!(app.play.active_play.is_none());
 
@@ -562,7 +563,7 @@ fn case_abort_keeps_settled_arrange_for_e2_and_e1(event_loop: &EventLoop<AppUser
     assert!(app.play.preloaded_play_session.is_none(), "the abort drops the preload");
     assert_eq!(
         app.play.play_ending.as_ref().unwrap().pre_start_abort_arrange.as_ref(),
-        Some(&settled),
+        Some(&(settled.clone(), sha)),
         "the abort must keep the settled arrangement with the ending"
     );
 
@@ -570,6 +571,7 @@ fn case_abort_keeps_settled_arrange_for_e2_and_e1(event_loop: &EventLoop<AppUser
     assert_retry_started(app);
     let options = &app.play.pending_play_start.as_ref().unwrap().options;
     assert_eq!(options.arrange_seed, settled.seed);
+    assert_eq!(options.retry_chart_sha256, Some(sha));
     assert_eq!(options.bms_random_choices, Some(settled.bms_random_choices.clone()));
     assert_eq!(options.arrange, settled.arrange);
 
@@ -580,12 +582,13 @@ fn case_abort_keeps_settled_arrange_for_e2_and_e1(event_loop: &EventLoop<AppUser
     release_e1_e2(app);
     assert_eq!(
         app.play.play_ending.as_ref().unwrap().pre_start_abort_arrange.as_ref(),
-        Some(&settled_again)
+        Some(&(settled_again.clone(), sha))
     );
     assert!(!route_key(app, KeyCode::KeyQ, true, false));
     assert_retry_started(app);
     let options = &app.play.pending_play_start.as_ref().unwrap().options;
     assert_eq!(options.arrange, settled_again.arrange);
+    assert_eq!(options.retry_chart_sha256, None);
     assert!(options.arrange_pattern.is_none(), "E1 re-rolls the pattern");
     fixture.cleanup();
 }
@@ -635,4 +638,39 @@ fn pre_start_rearrange_app_cases() {
     case_abort_during_ready_then_retry(&event_loop);
     case_abort_keeps_settled_arrange_for_e2_and_e1(&event_loop);
     case_pre_ready_e3_rearrange_sends_no_obs_notice(&event_loop);
+}
+
+/// The quick retries are closed in an arena room: before READY with E3, and from the ending
+/// of a stopped play.
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn quick_retries_are_closed_in_an_arena_room() {
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+
+    let mut fixture = new_loading_app(&event_loop);
+    let app = &mut fixture.app;
+    enable_e3_shortcut(app);
+    super::arena::join(app);
+    assert!(!route_key(app, KeyCode::KeyE, true, false));
+    assert!(!app.play.pre_start_rearrange_requested);
+    fixture.cleanup();
+
+    let mut fixture = new_loading_app(&event_loop);
+    let app = &mut fixture.app;
+    super::arena::join(app);
+    assert!(app.stop_play_like_escape("test escape during loading"));
+    assert_pre_start_abort_ending(app);
+    let event = ControlInputEvent::keyboard_parts(
+        PhysicalKey::Code(KeyCode::KeyQ),
+        ElementState::Pressed,
+        false,
+    );
+    app.input.track_control(&event);
+    let input = app.resolve_control_event(event);
+    app.sync_play_control_holds_from_pressed_controls();
+    assert!(!app.handle_quick_retry_control(&input), "the press is not taken");
+    assert_pre_start_abort_ending(app);
+    assert!(!app.arena.refused_start, "closed before a start was asked for");
+    fixture.cleanup();
 }

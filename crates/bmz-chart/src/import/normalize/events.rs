@@ -101,7 +101,12 @@ pub(super) fn build_scroll_events(
     for object in &intermediate.objects {
         if let IntermediateObjectKind::SetScroll { factor } = object.kind {
             let tick = object_to_tick(object, &intermediate.measures)?;
-            out.push(ScrollEvent { tick, time: timing_map.tick_to_time(tick), factor });
+            out.push(ScrollEvent {
+                tick,
+                sub_tick: 0,
+                time: timing_map.tick_to_time(tick),
+                factor,
+            });
         }
     }
     Ok(out)

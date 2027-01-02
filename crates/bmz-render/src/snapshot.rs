@@ -127,6 +127,8 @@ pub struct SkinAttemptState {
     /// Select: selected saved best; Decide/Play: entry best; Result: pre-save best.
     /// None means no linked history, independently of score provenance.
     pub best_score_options: Option<SkinBestScoreOptions>,
+    /// Play-only baseline. Like best_score_options, never overwritten by merge_known.
+    pub chart_records: bmz_skin_document::SkinChartRecords,
     pub keys: SkinKeyState,
     /// [`SKIN_SOURCE_LN_UNDEFINED_BIT`] などのbit mask。Noneは譜面未確定。
     pub source_ln_profile_bits: Option<u8>,
@@ -367,6 +369,8 @@ pub struct SkinLogicalInputSnapshot {
     /// Current system / key / BGM volumes (0.0..=1.0), read by number 57..59 and
     /// Lua `main_state.volume_*` in every scene.
     pub audio_volumes: [f32; 3],
+    pub mixer: bmz_core::audio_mixer::MixerSettings,
+    pub mixer_supported: bool,
     /// Profile FREQ in semitones (-12..=12), read by LR2 number 66 / slider 26 in every scene.
     pub freq_semitones: i8,
     pub display: SkinDisplayOptions,
@@ -380,6 +384,8 @@ impl Default for SkinLogicalInputSnapshot {
             lua_input: Default::default(),
             // The renderer's previous fixed value outside Select.
             audio_volumes: [1.0; 3],
+            mixer: Default::default(),
+            mixer_supported: false,
             freq_semitones: 0,
             display: SkinDisplayOptions::default(),
         }

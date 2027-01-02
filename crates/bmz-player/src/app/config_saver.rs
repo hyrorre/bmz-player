@@ -198,8 +198,16 @@ impl WinitApp {
     }
 
     pub(super) fn save_app_config_now(&mut self) -> Result<()> {
+        let policy_changed = self.ir_folder_policy_changed();
+        // A different copy may now be private, even if saving the edit fails.
+        if policy_changed {
+            self.revoke_pending_selection();
+            if let Some(events) = &mut self.integrations.playback {
+                events.cancel();
+            }
+        }
         self.jobs.config_saver.save_app(&self.boot.app_paths.config_toml, &self.boot.app_config)?;
-        if self.ir_folder_policy_changed() {
+        if policy_changed {
             self.select.applied_ir_roots = self
                 .boot
                 .app_config
@@ -217,7 +225,7 @@ impl WinitApp {
         Ok(())
     }
 
-    fn ir_folder_policy_changed(&self) -> bool {
+    pub(super) fn ir_folder_policy_changed(&self) -> bool {
         self.boot
             .app_config
             .songs

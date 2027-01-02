@@ -33,6 +33,36 @@ pub(in crate::app) fn select_explorer_file_path(
 }
 
 impl WinitApp {
+    /// The folder comes from the verified library row. A jump is accepted here
+    /// but only succeeds once the loader installs a matching row.
+    pub(super) fn select_registered_chart(
+        &mut self,
+        folder: &str,
+        target: ChartJumpTarget,
+    ) -> bool {
+        if !self.select_scene_ready() || self.search_text_active() {
+            return false;
+        }
+        if self.selected_chart_row().is_some_and(|row| target.matches(row)) {
+            return true;
+        }
+        let items = &self.select.select_items;
+        if let Some(index) = target.index(items) {
+            let rows = select_row_scroll_rows(self.select.selected_index, index, items.len());
+            self.move_selection_with_scroll(
+                SelectMove::Next,
+                rows,
+                self.select_scroll_duration_low(),
+            );
+            return true;
+        }
+        !folder.is_empty()
+            && self.change_select_list(SelectListAction::ShowChart {
+                path: same_folder_path(folder),
+                target,
+            })
+    }
+
     pub(super) fn move_selection(&mut self, select_move: SelectMove) {
         self.move_selection_with_duration(select_move, self.select_scroll_duration_low());
     }
@@ -689,6 +719,7 @@ impl WinitApp {
 
     pub(super) fn enter_or_play_selected(&mut self) {
         match self.select.select_items.get(self.select.selected_index).cloned() {
+            _ if self.arena_select_locked() => {}
             Some(SelectItem::Folder { path, .. }) => {
                 self.enter_select_folder(path);
             }
@@ -696,7 +727,9 @@ impl WinitApp {
                 if self.select.course_builder.is_some() {
                     self.add_chart_to_select_course(&row);
                 } else if row.in_library() && self.arena_blocks_ordinary_play() {
-                    self.show_arena_battle_unavailable();
+                    if let Some(chart) = row.chart.as_ref() {
+                        self.arena_decide_chart(chart);
+                    }
                 } else if row.in_library() {
                     let policy = self.chart_play_source_policy_for_select(Some(&row));
                     self.start_chart_with_policy(
@@ -1212,24 +1245,13 @@ impl WinitApp {
         let current_bucket_label =
             format!("{} / {} / {}", ln_policy.as_str(), double_option.as_str(), rule_mode.as_str());
 
-        let current_scope =
-            crate::storage::score_db::ChartScoreDeleteScope::CurrentBucket(current_bucket_key);
-        let all_scope =
-            crate::storage::score_db::ChartScoreDeleteScope::AllBuckets { chart_sha256 };
-
-        let current_db_preview =
-            match self.boot.score_db.preview_chart_score_deletion(current_scope) {
-                Ok(preview) => preview,
-                Err(error) => {
-                    tracing::error!(%error, "failed to preview local chart score deletion");
-                    self.show_left_overlay_toast(text.text("toast-delete-score-failed"));
-                    return;
-                }
-            };
-        let all_db_preview = match self.boot.score_db.preview_chart_score_deletion(all_scope) {
-            Ok(preview) => preview,
+        let plan = match crate::storage::score_db::ChartScoreDeletion::preview(
+            &self.boot.profile_paths,
+            current_bucket_key,
+        ) {
+            Ok(plan) => plan,
             Err(error) => {
-                tracing::error!(%error, "failed to preview all-bucket chart score deletion");
+                tracing::error!(%error, "failed to preview local chart score deletion");
                 self.show_left_overlay_toast(text.text("toast-delete-score-failed"));
                 return;
             }
@@ -1237,12 +1259,12 @@ impl WinitApp {
         let current_unsent_ir = self
             .boot
             .network_db
-            .count_unsent_ir_jobs_for_local_scores(&current_db_preview.normal_history_ids)
+            .count_unsent_ir_jobs_for_local_scores(&plan.current.normal_history_ids)
             .unwrap_or(0);
         let all_unsent_ir = self
             .boot
             .network_db
-            .count_unsent_ir_jobs_for_local_scores(&all_db_preview.normal_history_ids)
+            .count_unsent_ir_jobs_for_local_scores(&plan.all.normal_history_ids)
             .unwrap_or(0);
 
         self.select.delete_score_dialog = Some(crate::ui::DeleteScoreDialogState {
@@ -1252,15 +1274,26 @@ impl WinitApp {
             current_bucket_label,
             scope: crate::ui::DeleteScoreScopeChoice::CurrentBucket,
             current_preview: crate::ui::DeleteScoreBucketSummary::from_preview(
-                &current_db_preview,
+                &plan.current,
                 current_unsent_ir,
             ),
             all_preview: crate::ui::DeleteScoreBucketSummary::from_preview(
-                &all_db_preview,
+                &plan.all,
                 all_unsent_ir,
             ),
+            plan,
             error_message: None,
         });
+    }
+
+    pub(in crate::app) fn refresh_select_after_score_change(&mut self) {
+        // Imported history contributes to the player's totals until the row is deleted.
+        self.refresh_player_stats_snapshot();
+        self.invalidate_select_folder_summaries();
+        self.select.details.get_mut().invalidate();
+        self.select.replay_slot_cache.replace(None);
+        *self.select.lr2_select_cache.get_mut() = Default::default();
+        self.reload_select_items();
     }
 
     pub(in crate::app) fn handle_delete_score_dialog_action(
@@ -1274,20 +1307,13 @@ impl WinitApp {
             crate::ui::DeleteScoreDialogAction::Confirm(scope) => {
                 let locale = self.boot.profile_config.ui.locale();
                 let text = Localizer::new(locale);
-                match crate::storage::score_db::execute_local_chart_score_deletion(
-                    &mut self.boot.score_db,
-                    &mut self.boot.network_db,
-                    scope,
-                ) {
+                let Some(dialog) = self.select.delete_score_dialog.as_mut() else { return };
+                match dialog.plan.execute(&mut self.boot.network_db, scope) {
                     Ok(outcome) => {
                         let result = outcome.result;
                         self.remove_unreferenced_replay_files(&result.unreferenced_replay_paths);
                         self.select.delete_score_dialog = None;
-                        self.invalidate_select_folder_summaries();
-                        self.select.details.get_mut().invalidate();
-                        self.select.replay_slot_cache.replace(None);
-                        *self.select.lr2_select_cache.get_mut() = Default::default();
-                        self.reload_select_items();
+                        self.refresh_select_after_score_change();
                         tracing::info!(
                             deleted_best_buckets = result.deleted_best_buckets,
                             deleted_history = result.deleted_history_ids.len(),
@@ -1307,6 +1333,13 @@ impl WinitApp {
                         } else {
                             self.show_left_overlay_toast(text.text("toast-delete-score-succeeded"));
                         }
+                    }
+                    Err(error)
+                        if error.is::<crate::storage::score_db::ChartScoreDeletionChanged>() =>
+                    {
+                        self.select.delete_score_dialog = None;
+                        self.refresh_select_after_score_change();
+                        self.show_left_overlay_toast(text.text("toast-delete-score-changed"));
                     }
                     Err(error) => {
                         tracing::error!(%error, "failed to delete local chart scores");

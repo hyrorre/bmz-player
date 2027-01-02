@@ -2265,6 +2265,68 @@ functionの`act`と`customEvents`を永続VMで実行します。`auto` / `compa
   0〜1で変えます。Selectの音量スライダー（17〜19）と同じ扱いで、他のSelectの設定と同様に
   プロファイルへ保存します。同じフレーム内の`volume_*`は設定した値を返します。
 
+### Luaで譜面別の自己ベストと回数を読む
+
+`local s = require("main_state")`で取得するbeatoraja 0.9.0互換の関数です。
+Playの実行時は今回のプレイを始める前の記録を参照します。譜面、LN設定、ダブルオプション、
+判定ルールはスコアの保存区分に従います。Practiceでも保存済みの値を読みます。
+スキンのロード中とPlay以外の画面では、5関数とも`nil`を返します。
+
+| 関数 | 戻り値 | 未プレイ |
+| --- | --- | --- |
+| `s.clear_best()` | ベストランプのID（0〜10） | 0 |
+| `s.minbp_best()` | 最小BP | `nil` |
+| `s.maxcombo_best()` | 最大コンボ | `nil` |
+| `s.playcount()` | プレイ回数 | 0 |
+| `s.clearcount()` | クリア回数 | 0 |
+
+ランプだけを保存した場合、最小BPは`nil`、最大コンボは0です。記録されたBPの0はそのまま返します。
+たとえば、テキストの`value`で次のように表示できます。
+
+```lua
+local s = require("main_state")
+local function best_bp()
+    return "BP " .. tostring(s.minbp_best() or "--")
+end
+```
+
+### Luaでミキサーを操作する
+
+`main_state`から[音声設定のミキサー](settings.md#オーディオミキサー)を読み書きできます。
+引数の番号はすべて0始まりです。次の表では`main_state.`を省略します。
+
+| 読み取り | 変更 | 内容 |
+| --- | --- | --- |
+| `equalizer_supported()` / `effect_supported()` | — | 実行中の音声出力でEQ / FXを使えるか |
+| `equalizer_enabled()` | `set_equalizer_enabled(on)` | EQの有効化 |
+| `equalizer_bands()` / `equalizer_frequency(band)` | — | 7帯域と各帯域の中心周波数（Hz）。bandは0〜6 |
+| `equalizer_gain(band)` | `set_equalizer_gain(band, db)` / `reset_equalizer()` | −12〜+12dB、1dB刻み。リセットはゲインだけを0に戻す |
+| `effect_slots()` | — | 3スロット。slotは0〜2 |
+| `effect_enabled(slot)` | `set_effect_enabled(slot, on)` | スロットの有効化 |
+| `effect_type(slot)` | `set_effect_type(slot, id)` | 0から順にNONE / REVERB / DELAY / LOWPASS / HIGHPASS / FLANGER / CHORUS / DISTORTION |
+| `effect_target(slot)` | `set_effect_target(slot, id)` | 0から順にMASTER / KEY / BGM |
+| `effect_param(slot, p)` | `set_effect_param(slot, p, value)` | pは0または1、値は0〜100 |
+
+変更は成功時に`true`を返し、同じフレーム内で読み返せます。ゲインとパラメーター値は範囲内に収めます。
+範囲外の番号や種類・適用先のIDを指定すると変更せず`false`を返します。範囲外の読み取りは
+`equalizer_gain`が0、`effect_enabled`が`false`、ほかは`nil`です。
+スキンのロード中は読み取り専用です。起動時の音声デバイス初期化前は対応ありとして扱い、
+初期化後は音声出力を開けたかどうかを`*_supported()`で確認できます。
+譜面パスだけで起動した非常駐Viewerでは、LuaでEQ・FXを変更しただけではプロフィールを自動保存しません。
+同じ起動中にF1メニューなどでほかのプロフィール設定を保存すると、EQ・FXの変更も一緒に保存されます。
+動画出力では書き出し用の設定だけを更新し、音声にはEQ・FXを掛けません。
+
+例えば、次の関数を画像の`act`に指定すると、クリックでEQの有効・無効を切り替えられます。
+
+```lua
+local s = require("main_state")
+local function toggle_eq()
+    if s.equalizer_supported() then
+        s.set_equalizer_enabled(not s.equalizer_enabled())
+    end
+end
+```
+
 ### カタログとシステム音セットの走査
 
 スキンの自動探索はアプリのresource/dataの`skins`を許可rootとします。
@@ -2447,9 +2509,11 @@ beatoraja（`.local/beatoraja`の最新版）とLR2oraja Endless Dream（beatora
 | `exscore()` | number 71と同じ整数です |
 | `rate()` / `rate_best()` / `rate_rival()` | float_number 111 / 112 / 115と同じ値です |
 | `exscore_best()` / `exscore_rival()` | number 150 / 121と同じ整数です。ロード時の依存値と推論も同じです |
+| `clear_best()` / `minbp_best()` / `maxcombo_best()` / `playcount()` / `clearcount()` | [プレイ開始前の譜面別記録](#luaで譜面別の自己ベストと回数を読む)です。Play以外は`nil`です |
 | `gauge()` | Play中の現在ゲージです。他のsceneでは0です。ロード時は0で、推論せずruntime callbackで評価します |
 | `gauge_type()` | 現在のゲージ種別です |
 | `volume_sys` / `volume_key` / `volume_bg`、`set_volume_*` | 音量の読み書きです（0.0〜1.0）。runtime callbackでは現在の設定を読み、`set_volume_*`で設定を変えます。ロード時の`set_volume_*`は設定を変えずtrueを返します |
+| `equalizer_*` / `set_equalizer_*` / `reset_equalizer()` / `effect_*` / `set_effect_*` | [7帯域EQと3スロットのFX](#luaでミキサーを操作する)を読み書きします |
 | `audio_play` / `audio_loop` / `audio_stop` | ロード時の推論では宣言的な音声命令へ変換し、`act` / `customEvents`内では実行時に鳴らします。音量の省略は1.0です |
 | `event_exec(id, arg1, arg2)` | custom event `1000..1999`を実行してtrueを返します。ロード時は実行しません。[Lua actとcustomEventsの実行](#lua-actとcustomeventsの実行)を参照します |
 | `audio_preload` / `audio_dispose` | trueを返します。音声は宣言から読み込むため処理はありません |
@@ -3258,7 +3322,17 @@ BMZ対応skinで5種類を区別する場合は、BMZ拡張ref `1970`を使い�
 このイベントはモードだけを変更し、曲の決定や再生開始は行いません。
 キーボードと同じ処理で選曲状態とプロファイルの`session_mode` / `auto_play`を更新します。
 モードの変更は次の描画に反映します。
-設定の保存タイミングと、モード設定後に再生を開始する既存の`act=15/16/315`は変わりません。
+設定の保存タイミングは変わりません。
+再生を開始する`act=15/16/315`の動作は次のとおりです。
+
+| act | 動作 |
+| ---: | --- |
+| 15 | SESSION MODEの設定をNORMALにして開始。`keysfilter="owned"`の選曲スキンでG-BATTLE / AUTOPLAY BATTLEを選択中は、そのモードのまま開始 |
+| 16 | 設定を変えず、その1回だけAUTOPLAYで開始 |
+| 315 | 設定を変えず、その1回だけPRACTICEで開始。コースはNORMALで開始 |
+
+16と315で始めたプレイでは、決定 / プレイ / リザルト画面の`ref=1970`が開始したモードを返します。
+選曲画面へ戻ると、設定の値を返します。
 
 `image` / `imageset`の`click`は既存のbeatoraja互換ルールに従います。
 

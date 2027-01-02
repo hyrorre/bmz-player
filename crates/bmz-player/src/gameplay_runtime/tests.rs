@@ -486,6 +486,7 @@ fn runtime_publishes_play_options_and_mode_from_the_first_frame() {
     let expected_skin_attempt = SkinAttemptState {
         ghost_display: 0,
         display_rule_index: None,
+        chart_records: Default::default(),
         best_score_options: Some(SkinBestScoreOptions {
             arrange_1p: 2,
             arrange_2p: 1,

@@ -102,6 +102,9 @@ Commands:
   table add <URL>                                Add a difficulty table and fetch it
   table list                                     List stored difficulty tables
   table fetch [URL]                              Fetch all tables, or a single URL
+  table import <URI> [--tag1 TAG] [--tag2 TAG] [--search TEXT] [--all] [--dry-run|--apply]
+                                                 List tables in a BeMusicSeeker table list;
+                                                 --apply adds matches and fetches them
 
   songs add <PATH> [--no-recursive] [--disabled] Add a song root directory
   songs list                                     List song roots
@@ -140,6 +143,7 @@ Commands:
   ir login --email <EMAIL> [--password PASS] [--base-url URL]
   ir login --provider bms-ir --id <BMS_IR_ID> [--password GAME_TOKEN]
   ir logout [--provider KEY]
+                               Use the key shown by ir status (default: bmz-official)
   ir status
   ir ranking <SHA256> [--ln-policy P] [--scope S] [--limit N]
   ir sync
@@ -189,6 +193,7 @@ Examples:
   bmz-player songs add /path/to/bms
   bmz-player songs load --everything
   bmz-player table add https://example.com/table.html
+  bmz-player table import https://example.com/tables.json --tag1 SP --tag2 General --apply
   bmz-player course import /path/to/course.json
   bmz-player replay import /path/to/player
   bmz-player profile create alt --name Alt --activate

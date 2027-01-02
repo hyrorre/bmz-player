@@ -183,6 +183,24 @@ pub(in crate::app) fn cycle_result_gauge_graph_type(current: i32) -> i32 {
     }
 }
 
+/// [`cycle_result_gauge_graph_type`], skipping the gauges the result did not
+/// record (LR2 course gauges have only three or four of them).
+pub(in crate::app) fn cycle_recorded_result_gauge_graph_type(
+    current: i32,
+    points: &[bmz_render::snapshot::ResultGaugeGraphPoint],
+) -> i32 {
+    let recorded = |kind| points.iter().any(|point| point.gauge_type == kind);
+    // Six is the longest cycle, so this comes back to `current` if it has to.
+    std::iter::successors(Some(cycle_result_gauge_graph_type(current)), |&next| {
+        Some(cycle_result_gauge_graph_type(next))
+    })
+    .take(6)
+    .find(|&kind| recorded(kind))
+    // The current gauge is from the other family, or nothing was recorded.
+    .or_else(|| points.iter().map(|point| point.gauge_type).min())
+    .unwrap_or_else(|| cycle_result_gauge_graph_type(current))
+}
+
 pub(in crate::app) fn toggled_select_sudden(current: LaneEffectConfig) -> LaneEffectConfig {
     match current {
         LaneEffectConfig::Off => LaneEffectConfig::Sudden,

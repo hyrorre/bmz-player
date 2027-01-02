@@ -3,7 +3,10 @@ use bmz_core::course::{
     CourseClassConstraint, CourseConstraints, CourseDefinition, CourseEntry, CourseKind,
     CourseTrophy,
 };
+#[cfg(target_os = "windows")]
 use winit::platform::windows::EventLoopBuilderExtWindows;
+#[cfg(target_os = "linux")]
+use winit::platform::x11::EventLoopBuilderExtX11;
 
 pub(super) fn active_course(
     course_id: i64,
@@ -13,6 +16,9 @@ pub(super) fn active_course(
     let entry_results = (0..completed)
         .map(|index| {
             let mut finished = debug_boot_finished_play_session();
+            if let Some(hash) = &definition.entries[index].sha256 {
+                finished.result.chart_sha256 = crate::storage::common::hex_to_hash(hash).unwrap();
+            }
             finished.result.clear_type = ClearType::Max;
             finished.result.total_notes = 1;
             finished.result.score = Default::default();
@@ -30,6 +36,7 @@ pub(super) fn active_course(
     ActiveCourseSession {
         folder_ir_disabled: false,
         ir_charts: Vec::new(),
+        course_source: "test".into(),
         course_id,
         definition: definition.clone(),
         ln_policy_setting: crate::ln_policy::LnPolicySetting::ForceLn,
@@ -462,6 +469,8 @@ fn course_retirement_and_retry_preserve_results_and_cancel_pending_launches() {
         }
     }
 
+    lr2_dead_gauge_ends_the_course_after_the_stage_result(&mut app, course_id, &definition);
+
     let retained = app.result.finished_course.clone().unwrap();
     std::fs::remove_file(&path).unwrap();
     std::fs::remove_file(&copy).unwrap();
@@ -552,4 +561,41 @@ fn course_retirement_and_retry_preserve_results_and_cancel_pending_launches() {
             }
         }
     }
+}
+
+/// Called from the retirement test: a process has only one event loop.
+fn lr2_dead_gauge_ends_the_course_after_the_stage_result(
+    app: &mut WinitApp,
+    course_id: i64,
+    definition: &CourseDefinition,
+) {
+    let retained = app.result.finished_course.clone();
+    let retained_play = app.result.finished_play.clone();
+    let chart_id = definition.entries[0].chart_id.unwrap();
+    let mut finished = debug_boot_finished_play_session();
+    finished.result.clear_type = ClearType::FullCombo;
+    finished.lr2_course_hp_dead = true;
+    app.clear_finished_course();
+    app.result.finished_play = None;
+    app.play.pending_course_stage_launch = None;
+    app.play.active_course = Some(active_course(course_id, definition, 0));
+    app.play.last_started_chart_id = Some(chart_id);
+
+    // The course is settled at the last judgement, as for a Failed stage.
+    app.prepare_terminal_course_finish(chart_id, &finished);
+    assert!(app.result.prepared_course_finish.is_some());
+    app.advance_course_after_finish(finished);
+
+    assert!(app.is_course_intermediate_result());
+    assert!(app.play.pending_course_stage_launch.is_none());
+    assert_eq!(app.course_intermediate_exit_action(), ResultExitAction::FinishCourse);
+    app.start_next_course_chart();
+    assert!(app.play.pending_course_stage_launch.is_none());
+    app.finish_course_after_intermediate_result();
+    let result = app.result.finished_course.as_ref().unwrap();
+    assert_eq!((result.played_entries, result.final_clear_type), (1, ClearType::Failed));
+
+    app.clear_finished_course();
+    app.result.finished_play = retained_play;
+    app.result.finished_course = retained;
 }

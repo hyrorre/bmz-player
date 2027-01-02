@@ -368,6 +368,16 @@ fn peaceful_gauge_lead_glow_uses_group_part_border_and_profile() {
     let class =
         SkinDrawState { gauge: 50.0, gauge_max: 100.0, gauge_type: 6, ..Default::default() };
     assert!(eval_skin_draw_condition("gauge_lead_glow(hard,12,above)", &class));
+
+    // An LR2 course GROOVE clears at 2, not at 80.
+    let course = SkinDrawState {
+        gauge: 50.0,
+        gauge_max: 100.0,
+        gauge_type: 2,
+        gauge_border: 2.0,
+        ..Default::default()
+    };
+    assert!(eval_skin_draw_condition("gauge_lead_glow(groove,12,above)", &course));
 }
 
 #[test]

@@ -100,6 +100,9 @@ pub(in crate::app) fn preloaded_matches_start(
     options: &PlayStartOptions,
 ) -> bool {
     preloaded.chart_id == chart_id
+        && options
+            .retry_chart_sha256
+            .is_none_or(|sha| sha == preloaded.preloaded.chart.identity.file_sha256)
         && preloaded.session_options.session_mode == options.session_mode
         && preloaded.session_options.local_battle == options.local_battle
         && (options.session_mode != SessionMode::LocalBattle
@@ -132,6 +135,8 @@ pub(in crate::app) fn preloaded_matches_start(
         && preloaded.session_options.bms_random_seed == options.bms_random_seed
         && preloaded.session_options.lr2_seed == options.lr2_seed
         && preloaded.session_options.mirror_lr2_arrangement == options.mirror_lr2_arrangement
+        && preloaded.session_options.mirrored_copy == options.mirrored_copy
+        && preloaded.session_options.seed_fixed == options.seed_fixed
         && preloaded.session_options.lr2_placement == options.lr2_placement
         && preloaded.session_options.bms_random_choices == options.bms_random_choices
         && preloaded.session_options.bms_switch_choices == options.bms_switch_choices

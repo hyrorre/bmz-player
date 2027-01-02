@@ -28,7 +28,8 @@ use crate::config::profile_config::{
     ProfileConfig,
 };
 use crate::screens::play_finish::{
-    FinishResultMode, FinishSessionSnapshot, PlayScoreSubmissionRequest, play_score_submission,
+    FinishResultMode, FinishSessionSnapshot, PlayScoreSubmissionRequest, lr2_play_is_unrecorded,
+    lr2_refusal, play_score_submission,
 };
 use crate::screens::play_session::{
     Lr2PlacementMode, PreparedPlaySession, load_prepared_play_session_for_chart,
@@ -245,13 +246,15 @@ fn finish(case: &Case, mut loaded: PreparedPlaySession, edges: &[Edge]) -> Value
     let played = play(case, &mut loaded.session, edges);
     let session = &loaded.session;
     let applied = &loaded.applied_arrange;
-    let snapshot = FinishSessionSnapshot::from_session_with_graphs(
+    let mut snapshot = FinishSessionSnapshot::from_session_with_graphs(
         session,
         loaded.source_ln_profile,
         applied,
         &[],
         None,
     );
+    // 入力はリプレイの仕組みで与えているが、リプレイ再生ではなく新しいプレイとして扱う。
+    snapshot.replay_playback = false;
     let submission = play_score_submission(PlayScoreSubmissionRequest {
         snapshot: &snapshot,
         played_at: 0,
@@ -266,6 +269,15 @@ fn finish(case: &Case, mut loaded: PreparedPlaySession, edges: &[Edge]) -> Value
         replay_hash: None,
     });
     let sent = crate::ir::bms_ir::score_as_sent(&submission);
+    let recorded = !lr2_play_is_unrecorded(&snapshot, FinishResultMode::Normal);
+    let refusal = lr2_refusal(
+        &snapshot,
+        applied,
+        loaded.source_ln_profile,
+        loaded.score_key.ln_policy,
+        FinishResultMode::Normal,
+        false,
+    );
     let gauges: Vec<Value> = session
         .gauge
         .gauges
@@ -294,6 +306,10 @@ fn finish(case: &Case, mut loaded: PreparedPlaySession, edges: &[Edge]) -> Value
         "arrange_2p": applied.arrange_2p.to_persistent_str(),
         "s_random_scheme": applied.s_random_scheme.as_str(),
         "pattern": applied.pattern,
+        // 保存しないプレイ、BMS-IR に送らない理由、配置が OpenLR2 のものか。
+        "recorded": recorded,
+        "refusal": refusal,
+        "lr2_placement": format!("{:?}", applied.lr2_placement),
         // OpenLR2 がレーンの配列の外を読むプレイ (結果が実行ごとに変わる)。
         "lr2_undefined": session.judge.legacy_read_past_lane_buffer(),
     })
@@ -461,12 +477,27 @@ mod submission_tests {
     fn completed_closed_stopped_and_exited_lr2_plays() {
         let completed = run(TEN, "Normal", &ten_presses(1), json!({}));
         assert_eq!(values(&completed), expected("Max", "Normal", [20, 10, 10, 10, 0, 0]));
+        assert_eq!(completed["recorded"], true);
+        assert_eq!(completed["refusal"], Value::Null);
+        assert_eq!(completed["lr2_placement"], "OpenLr2");
 
         // Empty POORs alone close HARD: they count in BP, and the notes left are added.
         let presses: Vec<_> = (0..30).map(|i| (1, 3000 + 25 * i)).collect();
         let closed = run("#00211:01\n#00311:01", "Hard", &presses, json!({}));
         assert_eq!(closed["state"], "Failed");
         assert_eq!(values(&closed), expected("Failed", "Hard", [0, 0, 2, 0, 8, 2]));
+        assert_eq!(closed["recorded"], false);
+
+        // A mine after the last note takes HARD to 0. The full combo stays, as in OpenLR2.
+        let closed_full_combo = run(
+            "#00111:01010000\n#00112:01000000\n#002D2:ZZ000000",
+            "Hard",
+            &[(1, 2000), (1, 2500), (2, 2000), (2, 4000)],
+            json!({}),
+        );
+        assert_eq!(closed_full_combo["state"], "Failed");
+        assert_eq!(values(&closed_full_combo), expected("FullCombo", "Hard", [6, 3, 3, 3, 1, 0]));
+        assert_eq!(closed_full_combo["refusal"], Value::Null);
 
         let stopped = run(TEN, "Normal", &[(1, 2001), (1, 2201)], json!({ "stop_ms": 2400 }));
         assert_eq!(stopped["stop_accepted"], true);
@@ -498,17 +529,25 @@ mod submission_tests {
     /// Known differences from OpenLR2, fixed as BMZ sends them today.
     #[test]
     fn lr2_submission_values_that_differ_from_openlr2() {
-        // A mine after the last note takes HARD to 0. OpenLR2 sends FULL COMBO.
-        let closed = run(
-            "#00111:01010000\n#00112:01000000\n#002D2:ZZ000000",
-            "Hard",
-            &[(1, 2000), (1, 2500), (2, 2000), (2, 4000)],
-            json!({}),
-        );
-        assert_eq!(values(&closed), expected("Failed", "Hard", [6, 3, 3, 3, 1, 0]));
         // A press at 0 ms is FAST in BMZ. OpenLR2 counts it late.
         let on_time = run(TEN, "Normal", &ten_presses(0), json!({}));
         assert_eq!(judges(&on_time, "pgreat"), (2, 8));
+    }
+
+    #[test]
+    fn the_export_marks_unrecorded_and_refused_plays() {
+        let nothing = run(TEN, "Normal", &[], json!({}));
+        assert_eq!(nothing["recorded"], false);
+        assert!(nothing["refusal"].is_string());
+
+        // S-RANDOM moves the notes off lane 1, so every key is pressed.
+        let presses: Vec<_> = (1..=7)
+            .flat_map(|lane| ten_presses(1).into_iter().map(move |(_, ms)| (lane, ms)))
+            .collect();
+        let refused =
+            run(TEN, "Normal", &presses, json!({ "arrange": "SRandom", "arrange_2p": "Random" }));
+        assert_eq!(refused["recorded"], true);
+        assert!(refused["refusal"].is_string());
     }
 
     /// The exported judgements add up to the submitted ones, and the end of an LN held to its
@@ -554,6 +593,10 @@ mod submission_tests {
             let solo = &output["solo"]["submission"]["result"];
             assert_eq!(own, solo, "{replication}");
             assert_eq!(output["submission"]["rule"], output["solo"]["submission"]["rule"]);
+            // A copy that lands where OpenLR2 puts the copied seed is OpenLR2's; a mirrored
+            // one is not.
+            let marked = if replication == "RIVALCHART MIRROR" { "Unproven" } else { "OpenLr2" };
+            assert_eq!(output["lr2_placement"], marked, "{replication}");
         }
     }
 }

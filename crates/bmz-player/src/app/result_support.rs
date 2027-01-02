@@ -799,7 +799,6 @@ pub(super) fn apply_chart_hashes_lua_load_state(
 
 pub(super) fn lua_runtime_state_for_play(
     options: &PlayStartOptions,
-    profile_autoplay: bool,
     previous_best_ex_score: Option<u32>,
     player_name: &str,
     registered: bmz_core::key_mode::SourceKeyMode,
@@ -809,7 +808,7 @@ pub(super) fn lua_runtime_state_for_play(
     let practice_mode = options.session_mode.is_practice();
     let autoplay = !replay_playback
         && !practice_mode
-        && (options.session_mode.primary_autoplay() || profile_autoplay || options.autoplay);
+        && (options.session_mode.primary_autoplay() || options.autoplay);
     let score_save_enabled = options.session_mode.score_save_enabled()
         && !autoplay
         && !replay_playback

@@ -23,6 +23,7 @@ pub(crate) use encoder::ExportPublication;
 pub(crate) mod job;
 mod media;
 mod prepare;
+pub(crate) use prepare::{activate_autoplay_input, registered_slot_selection};
 pub(crate) mod queued;
 mod scenes;
 mod simulation;
@@ -188,6 +189,12 @@ fn run_attempt(
         if allow_direct { encoder::DirectFailure(format!("{error:#}")).into() } else { error }
     };
     let mut renderer = Renderer::default();
+    // The direct NVENC worker can only consume a DX12 target. The parent
+    // retries with normal backend selection and readback on DirectFailure.
+    #[cfg(windows)]
+    if allow_direct {
+        renderer.set_backend(bmz_render::renderer::WgpuBackend::Dx12);
+    }
     timing::ExportTiming::measure(&mut phases.device, || {
         renderer.attach_offscreen_for_video(
             SurfaceSize { width: options.width, height: options.height },
@@ -224,6 +231,7 @@ fn run_attempt(
         prepared.mode,
     );
     runtime_state.screen_size = renderer.render_target_size();
+    runtime_state.mixer = prepared.profile.audio_mix.mixer;
     let context = paths.skin_path_context(&prepared.profile.skin, &skin_path)?;
     let library_roots = context.policy().root_paths();
     let mut decoded = crate::skin_loader::decode_beatoraja_skin_request(
@@ -282,26 +290,29 @@ fn run_attempt(
     let fc_ms = renderer
         .play_skin_timer_animation_duration_ms(48)
         .max(renderer.play_skin_timer_animation_duration_ms(49));
-    let mut metadata = options.metadata.then(|| serde_json::json!({
-        "format_version": 1, "bmz_version": env!("CARGO_PKG_VERSION"), "ffmpeg": ffmpeg_version,
-        "video_encoder": encoding.name, "video_transport": encoder.transport(),
-        "readback_pixel_format": encoder.readback_pixel_format(),
-        "options": options, "profile_id": prepared.profile.id, "skin": skin_path,
-        "play_settings": prepared.profile.play, "judge_settings": prepared.profile.judge,
-        "lane_settings": prepared.profile.lane, "audio_settings": prepared.profile.audio_mix,
-        "skin_settings": prepared.profile.skin,
-        "chart_sha256": crate::storage::common::hash_to_hex(&prepared.play.session.chart.identity.file_sha256),
-        "random_seed": prepared.seed, "replay": prepared.replay,
-        "applied_arrange": {
-            "p1": prepared.play.applied_arrange.arrange.as_str(), "p2": prepared.play.applied_arrange.arrange_2p.as_str(),
-            "seed_p1": prepared.play.applied_arrange.seed, "seed_p2": prepared.play.applied_arrange.seed_2p,
-            "bms_random_choices": prepared.play.applied_arrange.bms_random_choices,
-            "bms_switch_choices": prepared.play.applied_arrange.bms_switch_choices,
-            "lane_pattern": prepared.play.applied_arrange.pattern,
-        },
-        "interval": if options.skip_decide && options.skip_result {"play_skin_entry_through_exit"} else {"scenes"}, "sample_rate": 48000,
-        "physical_input_offset_us": 0,
-    }));
+    let mut metadata = options.metadata.then(|| {
+        let profile = prepared.metadata_profile();
+        serde_json::json!({
+            "format_version": 1, "bmz_version": env!("CARGO_PKG_VERSION"), "ffmpeg": ffmpeg_version,
+            "video_encoder": encoding.name, "video_transport": encoder.transport(),
+            "readback_pixel_format": encoder.readback_pixel_format(),
+            "options": options, "profile_id": profile.id, "skin": skin_path,
+            "play_settings": profile.play, "judge_settings": profile.judge,
+            "lane_settings": profile.lane, "audio_settings": profile.audio_mix,
+            "skin_settings": profile.skin,
+            "chart_sha256": crate::storage::common::hash_to_hex(&prepared.play.session.chart.identity.file_sha256),
+            "random_seed": prepared.seed, "replay": prepared.replay,
+            "applied_arrange": {
+                "p1": prepared.play.applied_arrange.arrange.as_str(), "p2": prepared.play.applied_arrange.arrange_2p.as_str(),
+                "seed_p1": prepared.play.applied_arrange.seed, "seed_p2": prepared.play.applied_arrange.seed_2p,
+                "bms_random_choices": prepared.play.applied_arrange.bms_random_choices,
+                "bms_switch_choices": prepared.play.applied_arrange.bms_switch_choices,
+                "lane_pattern": prepared.play.applied_arrange.pattern,
+            },
+            "interval": if options.skip_decide && options.skip_result {"play_skin_entry_through_exit"} else {"scenes"}, "sample_rate": 48000,
+            "physical_input_offset_us": 0,
+        })
+    });
     let timing = simulation::SceneTiming {
         completion_us: i64::from(renderer.play_skin_clear_completion_ms()) * 1000,
         ..timing

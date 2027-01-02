@@ -28,10 +28,6 @@ pub(crate) struct ImportDeletion {
     pub stats: bool,
 }
 
-fn data_version(conn: &Connection) -> Result<i64> {
-    Ok(conn.pragma_query_value(None, "data_version", |r| r.get(0))?)
-}
-
 impl ImportDeletion {
     pub fn preview(mut db: ScoreDatabase, rule: Option<RuleMode>) -> Result<Self> {
         let tx = db.conn.transaction()?;

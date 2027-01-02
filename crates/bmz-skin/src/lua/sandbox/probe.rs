@@ -3,8 +3,16 @@ use super::*;
 #[derive(Debug, Clone)]
 pub(super) struct MainStateProbe {
     pub(super) screen_size: [u32; 2],
+    pub(super) mixer: bmz_skin_document::mixer::MixerSettings,
+    pub(super) mixer_supported: bool,
     pub(super) mode: MainStateProbeMode,
     pub(super) inferring: bool,
+    /// Runtime-only API calls across all samples, including nested observers.
+    pub(super) runtime_calls: u64,
+    pub(super) select_mixer_panel: bool,
+    pub(super) panel_reads: u64,
+    /// Observers are built during main(), before the scene type is known.
+    pub(super) panel_observers: BTreeSet<i32>,
     pub(super) clean_runtime: bool,
     pub(super) number_calls: Vec<i32>,
     pub(super) number_values: BTreeMap<i32, i32>,
@@ -63,8 +71,14 @@ impl Default for MainStateProbe {
     fn default() -> Self {
         Self {
             screen_size: [0, 0],
+            mixer: Default::default(),
+            mixer_supported: false,
             mode: MainStateProbeMode::default(),
             inferring: false,
+            runtime_calls: 0,
+            select_mixer_panel: false,
+            panel_reads: 0,
+            panel_observers: BTreeSet::new(),
             clean_runtime: false,
             number_calls: Vec::new(),
             number_values: BTreeMap::new(),
@@ -150,6 +164,15 @@ pub(super) struct MainStateProbeValues {
 }
 
 impl MainStateProbe {
+    /// Lua can catch a failed sample with pcall and return a plausible fallback.
+    /// Check the whole callback before accepting a replacement. Do not reset this
+    /// counter between samples or when restoring a nested observer's inputs.
+    pub(super) fn track_runtime_calls(probe: &Mutex<Self>) -> impl Fn() -> bool + '_ {
+        let counts = |p: &Self| (p.runtime_calls, p.select_mixer_panel.then_some(p.panel_reads));
+        let start = probe.lock().ok().map(|p| counts(&p));
+        move || probe.lock().is_ok_and(|p| Some(counts(&p)) == start)
+    }
+
     /// `timer_util.timer_observe_boolean` infers its predicate while the
     /// skin's `main` still runs. Inference clears the load-time values, so
     /// the caller restores them; otherwise the rest of `main` reads probe
@@ -595,6 +618,9 @@ impl MainStateProbe {
     }
 
     pub(super) fn number(&mut self, ref_id: i32) -> i32 {
+        if self.inferring && bmz_skin_document::mixer::panel_number_id(ref_id).is_some() {
+            self.panel_reads += 1;
+        }
         match self.mode {
             MainStateProbeMode::RuntimeStub => {
                 let value = self
@@ -695,6 +721,9 @@ impl MainStateProbe {
     }
 
     pub(super) fn float_number(&mut self, ref_id: i32) -> f64 {
+        if self.inferring && matches!(ref_id, 10..=16 | 20..=25) {
+            self.panel_reads += 1;
+        }
         if matches!(self.mode, MainStateProbeMode::RuntimeStub) {
             return 0.0;
         }
@@ -735,6 +764,9 @@ impl MainStateProbe {
     }
 
     pub(super) fn event_index(&mut self, event_id: i32) -> i32 {
+        if self.inferring && bmz_skin_document::mixer::panel_button_id(event_id).is_some() {
+            self.panel_reads += 1;
+        }
         match self.mode {
             MainStateProbeMode::RuntimeStub => {
                 let value = self.event_index_values.get(&event_id).copied().unwrap_or_default();

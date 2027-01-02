@@ -162,6 +162,7 @@ fn scroll_only_changes_include_zero_and_negative_values() {
         .into_iter()
         .map(|(second, factor)| ScrollEvent {
             tick: ChartTick(second * 1920),
+            sub_tick: 0,
             time: TimeUs(second as i64 * 1_000_000),
             factor,
         })
@@ -182,9 +183,9 @@ fn simultaneous_bpm_and_scroll_changes_compare_the_final_product() {
     let mut chart = chart();
     chart.timing_events = vec![timing_event(1920, 1000, TimingEventKind::BpmChange { bpm: 240.0 })];
     chart.scroll_events = vec![
-        ScrollEvent { tick: ChartTick(1920), time: TimeUs(1_000_000), factor: 0.5 },
-        ScrollEvent { tick: ChartTick(5760), time: TimeUs(2_000_000), factor: 2.0 },
-        ScrollEvent { tick: ChartTick(5760), time: TimeUs(2_000_000), factor: 1.0 },
+        ScrollEvent { tick: ChartTick(1920), sub_tick: 0, time: TimeUs(1_000_000), factor: 0.5 },
+        ScrollEvent { tick: ChartTick(5760), sub_tick: 0, time: TimeUs(2_000_000), factor: 2.0 },
+        ScrollEvent { tick: ChartTick(5760), sub_tick: 0, time: TimeUs(2_000_000), factor: 1.0 },
     ];
     assert_eq!(
         preview_points(&chart),
@@ -216,8 +217,8 @@ fn stop_with_simultaneous_bpm_and_scroll_changes_resumes_at_the_new_product() {
         timing_event(1920, 1000, TimingEventKind::Stop { duration_us: 500_000 }),
     ];
     chart.scroll_events = vec![
-        ScrollEvent { tick: ChartTick(1920), time: TimeUs(1_000_000), factor: 0.5 },
-        ScrollEvent { tick: ChartTick(3840), time: TimeUs(2_000_000), factor: -1.0 },
+        ScrollEvent { tick: ChartTick(1920), sub_tick: 0, time: TimeUs(1_000_000), factor: 0.5 },
+        ScrollEvent { tick: ChartTick(3840), sub_tick: 0, time: TimeUs(2_000_000), factor: -1.0 },
     ];
     assert_eq!(
         preview_points(&chart),
@@ -254,9 +255,33 @@ fn speed_interpolation_does_not_create_preview_changes() {
 }
 
 #[test]
+fn fractional_scroll_changes_in_one_tick_keep_distinct_preview_times() {
+    let mut chart = chart();
+    chart.scroll_events = [(125_000, 1_000_065, 0.0), (500_000, 1_000_260, -1.0)]
+        .map(|(sub_tick, us, factor)| ScrollEvent {
+            tick: ChartTick(1920),
+            sub_tick,
+            time: TimeUs(us),
+            factor,
+        })
+        .to_vec();
+    let cache = PlayRenderSnapshotCache::from_chart(&chart);
+    assert_eq!(cache.scroll_integral.delta(1920.0, 1920.5), 0.125);
+    assert_eq!(cache.scroll_integral.delta(1920.5, 1921.0), -0.5);
+    assert_eq!(
+        preview_points(&chart),
+        [
+            BpmChangePoint { time: TimeUs(1_000_065), from_bpm: 120.0, to_bpm: 0.0 },
+            BpmChangePoint { time: TimeUs(1_000_260), from_bpm: 0.0, to_bpm: -120.0 },
+        ]
+    );
+}
+
+#[test]
 fn scroll_preview_matches_renderer_tick_boundaries_even_with_legacy_event_times() {
     let mut chart = chart();
-    chart.scroll_events = vec![ScrollEvent { tick: ChartTick(1920), time: TimeUs(0), factor: 2.0 }];
+    chart.scroll_events =
+        vec![ScrollEvent { tick: ChartTick(1920), sub_tick: 0, time: TimeUs(0), factor: 2.0 }];
     let points = preview_points(&chart);
     assert_eq!(
         points,
@@ -457,8 +482,12 @@ fn changes_that_cancel_on_the_same_instant_do_not_split_gradual_runs() {
         timing_event(3_840, 2_000, TimingEventKind::BpmChange { bpm: 241.0 }),
         timing_event(5_760, 3_000, TimingEventKind::BpmChange { bpm: 242.0 }),
     ];
-    chart.scroll_events =
-        vec![ScrollEvent { tick: ChartTick(3_840), time: TimeUs(2_000_000), factor: 0.5 }];
+    chart.scroll_events = vec![ScrollEvent {
+        tick: ChartTick(3_840),
+        sub_tick: 0,
+        time: TimeUs(2_000_000),
+        factor: 0.5,
+    }];
     assert_eq!(preview_points(&chart), vec![point(1000, 120.0, 120.5)]);
 }
 
@@ -472,6 +501,7 @@ fn scroll_steps_chart(numerators: &[f64]) -> PlayableChart {
         .enumerate()
         .map(|(index, &numerator)| ScrollEvent {
             tick: ChartTick(2_048 + 128 * index as u64),
+            sub_tick: 0,
             time: TimeUs(1_000_000 + 62_500 * index as i64),
             factor: numerator / 512.0,
         })

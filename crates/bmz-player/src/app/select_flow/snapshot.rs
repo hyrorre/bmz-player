@@ -173,6 +173,7 @@ impl WinitApp {
         let skin_attempt = bmz_render::snapshot::SkinAttemptState {
             ghost_display: self.boot.profile_config.play.ghost_display.min(3),
             display_rule_index: None,
+            chart_records: Default::default(),
             best_score_options: match selected {
                 Some(SelectItem::Chart(row)) if !self.select.ir_battle.active => {
                     row.best_score.as_ref().and_then(|best| best.play_options)

@@ -993,6 +993,11 @@ impl WinitApp {
         ));
         snapshot.score_save_enabled = false;
         snapshot.skin_attempt.merge_known(preloaded.preloaded.skin_attempt);
+        // The preview rebuilds the chart view, but keeps this Practice entry's
+        // saved records even when scrubbing the start time or repeating a round.
+        if let Some(previous) = &self.play.last_play_snapshot {
+            snapshot.skin_attempt.chart_records = previous.skin_attempt.chart_records;
+        }
         apply_play_arrange_to_snapshot(&mut snapshot, &preloaded.preloaded.applied_arrange);
         snapshot.stagefile_background = self.play.play_stagefile_loaded;
         snapshot.stagefile_image_size = self.play.play_stagefile_size;

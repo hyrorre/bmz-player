@@ -358,6 +358,9 @@ impl CallbackShape {
 
     pub(in crate::lua) fn needs_draw_runtime(&self) -> bool {
         self.writes_state()
+            // main_state.float exists only in the clean runtime VM. A
+            // protected call in the probe would always use the fallback.
+            || self.uses("float")
             || self.uses("is_gauge_iidx")
             || (self.uses("CUSTOMS") && !self.simple_observer())
             || self.shared

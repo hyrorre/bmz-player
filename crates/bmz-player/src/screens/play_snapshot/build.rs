@@ -530,7 +530,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         score_save_enabled: session.local_player().is_none()
             && !(session.autoplay.as_ref().is_some_and(|autoplay| autoplay.is_full())
                 || session.replay_player.is_some() && session.replay_lane_mask.is_none())
-            && session.assist.score_update_enabled(),
+            && session.result_assist().score_update_enabled(),
         course_stage: None,
         course_titles: Default::default(),
         table_text_primary: String::new(),

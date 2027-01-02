@@ -245,6 +245,7 @@ impl WinitApp {
         mut snapshot: RenderSnapshot,
         presentation: PlayEntryPresentation,
     ) {
+        self.refresh_preloaded_play_mixer();
         if !self.scene_skin_entry_waiting(SkinKind::Play) {
             self.skin.skin_pipeline.lr2_assets.previous_scene = Some(SkinKind::Play);
         }
@@ -266,12 +267,15 @@ impl WinitApp {
         }
         let previous_best = self.play_entry_best(score_key);
         let previous_best_ex_score = previous_best.as_ref().map(|best| best.ex_score);
+        snapshot.skin_attempt.chart_records =
+            previous_best.as_ref().map(|best| best.skin_chart_records()).unwrap_or_default();
         snapshot.skin_attempt.best_score_options = previous_best.and_then(|best| best.play_options);
         snapshot.best_ex_score = previous_best_ex_score;
         snapshot.projected_best_ex_score = previous_best_ex_score.map(|_| 0);
         // Decide / retry / direct boot のどの経路でも、Play 入場後の常時表示が
         // pending state の破棄に左右されないよう、ここで今回の mode を記録する。
         self.result.last_play_session_mode = options.session_mode;
+        self.play.started_with_local_setting = self.select.session_mode == SessionMode::LocalBattle;
         self.result.last_play_freq_semitones = options.freq_semitones;
         self.play.last_battle_target = options.battle_target.clone();
         self.play.last_player2_profile_id =
@@ -290,6 +294,10 @@ impl WinitApp {
         self.play.pre_start_rearrange_requested = false;
         self.play.decide_sound_stopped_for_chart_start = false;
         self.play.active_play = None;
+        // Discard the previous result before it can be published during retry loading.
+        if let Some(events) = &mut self.integrations.playback {
+            events.cancel();
+        }
         self.clear_play_control_holds();
         // begin_decide_for_chart_with_snapshot で先行ロードした stagefile / backbmp は保持する。
         // boot / retry など Decide を通らない経路でも、この呼び出しで補完する。
@@ -507,7 +515,13 @@ impl WinitApp {
         chart_id: i64,
         mut active_play: StartedInputPlaySession,
     ) {
-        if self.arena_refuses_at_lowest_level(chart_id) {
+        let arena_tag = self
+            .play
+            .pending_play_start
+            .as_ref()
+            .filter(|pending| pending.chart_id == chart_id)
+            .and_then(|pending| pending.options.arena);
+        if self.arena_refuses_at_lowest_level(chart_id, arena_tag) {
             return;
         }
         let chart_sha256 = active_play.running.session.chart.identity.file_sha256;
@@ -677,6 +691,9 @@ impl WinitApp {
         self.play.last_play_snapshot = Some(snapshot);
         self.play.play_lane_target = lane_target;
         self.play.active_play = Some(active_play);
+        if let Some(events) = &mut self.integrations.playback {
+            events.cancel();
+        }
         self.publish_helper_play();
         if self.integrations.applied_obs_config.rules.is_some() {
             // Course stages/practice attempts may replace Play without another screen.
@@ -686,5 +703,6 @@ impl WinitApp {
         // 曲情報なしで送った Presence を実際の譜面情報で置き換える。
         self.publish_discord_presence_for_scene(AppSceneKind::Play);
         self.update_play_exit_hold_timer();
+        self.arena_announce_play();
     }
 }

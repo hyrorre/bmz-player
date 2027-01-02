@@ -345,6 +345,8 @@ pub(super) fn finish_player(
         update_recent_inputs(session, &[], times.audio_now);
         update_recent_judgements(session, &[], times.audio_now);
     }
+    super::conditional::settle_auto_scratch(session);
+
     let mine_hits = std::mem::take(&mut session.pending_mine_hits);
     let keysound_volumes = std::mem::take(&mut session.pending_keysound_volumes);
     let skin_events = std::mem::take(&mut session.pending_skin_events);

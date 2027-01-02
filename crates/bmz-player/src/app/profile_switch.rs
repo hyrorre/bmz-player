@@ -91,6 +91,7 @@ fn queue_profile_select_skin(
     runtime_mode: bmz_skin::LuaSkinRuntimeMode,
     app_config: &AppConfig,
     player_stats: &PlayerStatsSnapshot,
+    mixer_supported: bool,
 ) -> Result<u64> {
     let skin = &profile.skin;
     let trimmed = skin.select.trim();
@@ -118,8 +119,13 @@ fn queue_profile_select_skin(
             if trimmed.is_empty() { BTreeMap::new() } else { skin.select_files.clone() },
             lua_runtime_state_with_mode(
                 lua_runtime_state_with_skin_settings(
-                    FrontendLuaLoadInputs::from_profile(profile, player_stats, app_config)
-                        .select_lua_runtime_state(None),
+                    FrontendLuaLoadInputs::from_profile(
+                        profile,
+                        player_stats,
+                        app_config,
+                        mixer_supported,
+                    )
+                    .select_lua_runtime_state(None),
                     &skin.select_offsets,
                     skin.numeric(SkinSlot::Select),
                 ),
@@ -427,6 +433,7 @@ impl WinitApp {
             self.skin.lua_runtime_mode,
             &self.boot.app_config,
             player_stats,
+            self.audio.audio_runtime.is_some(),
         )
     }
 
@@ -531,6 +538,8 @@ impl WinitApp {
         self.result.result_ir = None;
         self.result.result_skin_audio = None;
         self.result.last_play_session_mode = SessionMode::Normal;
+        self.select.reset_autoplay_on_return = false;
+        self.select.autoplay_from_cli = false;
         self.result.last_play_freq_semitones = 0;
         self.select.autoplay_folder = None;
         self.select.delete_score_dialog = None;
@@ -702,6 +711,76 @@ mod tests {
             .await
             .unwrap();
         });
+    }
+
+    /// The capability lookup for LR2 runs beside the jobs: a BMS-IR that does not answer holds up
+    /// neither them nor the stop of the worker.
+    #[test]
+    fn a_hanging_capability_lookup_does_not_hold_up_queued_jobs() {
+        use crate::config::profile_config::IrProviderConfig;
+        use crate::ir::credentials::{IrStoredCredentials, credential_origin, save_credentials};
+        use crate::storage::network_db::{IrJobKind, NetworkDatabase, NewIrScoreJob};
+
+        // Accepts connections and never answers.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", server.local_addr().unwrap());
+        let data = ProfileTestDir::new();
+        let mut boot = data.boot();
+        boot.profile_config.play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+        let mut provider = IrProviderConfig::bms_ir();
+        provider.provider_key = crate::ir::bms_ir::BMS_IR_PROVIDER.to_string();
+        provider.base_url = base_url.clone();
+        provider.account_id = "7700301".into();
+        provider.enabled = true;
+        save_credentials(
+            &boot.profile_paths.root_dir,
+            &IrStoredCredentials {
+                provider: provider.provider_key.clone(),
+                origin: credential_origin(&base_url).unwrap(),
+                account_id: provider.account_id.clone(),
+                display_name: String::new(),
+                access_token: "game-token".into(),
+                refresh_token: String::new(),
+                expires_at: None,
+            },
+        )
+        .unwrap();
+        boot.profile_config.ir.providers = vec![provider];
+        crate::storage::migration::migrate_network_db(&boot.profile_paths.network_db).unwrap();
+        crate::storage::migration::migrate_score_db(&boot.profile_paths.score_db).unwrap();
+        let network_db_path = boot.profile_paths.network_db.clone();
+        NetworkDatabase::open(&network_db_path)
+            .unwrap()
+            .enqueue_ir_score_job(&NewIrScoreJob {
+                provider: "unconfigured".into(),
+                account_id: "account".into(),
+                kind: IrJobKind::Score,
+                local_score_id: 1,
+                chart_sha256: [1; 32],
+                ln_policy: crate::ln_policy::LnScorePolicy::ForceLn,
+                payload_json: "{}".into(),
+                now: 1,
+            })
+            .unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let (_select_tx, select_rx) = tokio::sync::watch::channel(true);
+            let (_pause_tx, pause_rx) = tokio::sync::watch::channel(false);
+            let worker = spawn_ir_sync_worker(&boot, select_rx, pause_rx).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let db = NetworkDatabase::open(&network_db_path).unwrap();
+                    if db.ir_score_job_status_counts(None, None).unwrap().failed == 1 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the queued job waited for the capability lookup");
+            worker.stop();
+        });
+        drop(server);
     }
 
     #[test]

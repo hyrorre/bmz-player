@@ -370,7 +370,23 @@ pub(super) fn lua_table_to_json(
             } else if let Some(number) = lua.coerce_number(value.clone())? {
                 Value::Integer(i64::from(number as i32))
             } else {
-                match lua_script_field_function(lua, value, &key) {
+                // A string timer may itself call a runtime API while choosing
+                // the timer function. Discard that choice along with any fallback.
+                let can_compile = MainStateProbe::track_runtime_calls(main_state_probe);
+                let script = lua_script_field_function(lua, value, &key);
+                if key == "timer"
+                    && !can_compile()
+                    && function_field::register_runtime_timer(
+                        path,
+                        &function_metadata,
+                        &mut object,
+                        warnings,
+                        main_state_probe,
+                    )?
+                {
+                    continue;
+                }
+                match script {
                     Ok(Some(function)) => Value::Function(function),
                     Ok(None) => continue,
                     Err(error) => {
@@ -430,9 +446,11 @@ pub(super) fn lua_table_to_json(
     // Only capture audio after verifying the original guard. Table traversal
     // order is unspecified, and explicit audio metadata must remain intact.
     if let Some(condition) = event_condition {
+        let can_compile = MainStateProbe::track_runtime_calls(main_state_probe);
         instruction_budget.begin_callback();
         if CallbackShape::inspect(lua, &condition).is_some_and(|s| !s.needs_runtime())
             && let Some(timer) = infer_timer_on_condition(&condition, main_state_probe)
+            && can_compile()
         {
             object.insert("timer".to_string(), JsonValue::from(timer));
             if let Some(action) = event_action
@@ -479,8 +497,10 @@ pub(super) fn lua_script_field_function(
                 &format!("return {}", script.to_str()?),
                 "Lua timer script",
             )?;
-            match function.call::<Value>(())? {
-                Value::Function(timer) => Ok(Some(timer)),
+            // A valid expression may need live state (e.g. a numeric record
+            // that is nil during load). Defer it when the trial call fails.
+            match function.call::<Value>(()) {
+                Ok(Value::Function(timer)) => Ok(Some(timer)),
                 _ => Ok(Some(function)),
             }
         }

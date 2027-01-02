@@ -50,7 +50,8 @@ pub(in crate::screens::play_snapshot) fn populate_visible_playfield(
         visible_lane_fraction: crate::config::play::visible_lane_fraction(0.0, session.lift),
         lookahead_ticks: TICKS_PER_MEASURE as f64,
         scroll_integral: &cache.scroll_integral,
-        reflection_tick: reflection.map(|point| point.tick.0 as f64),
+        reflection_tick: reflection
+            .map(|point| bmz_chart::timing::fractional_tick(point.tick, point.sub_tick)),
         speed: position.speed,
     };
     let cursor_tick = position.tick;
@@ -712,7 +713,9 @@ fn replay_press_candidates_match_a_full_scan_before_and_after_bpm_reflections() 
             visible_lane_fraction: 1.0,
             lookahead_ticks: f64::from(TICKS_PER_MEASURE),
             scroll_integral: integral,
-            reflection_tick: map.bpm_reflection_at(render_time).map(|point| point.tick.0 as f64),
+            reflection_tick: map
+                .bpm_reflection_at(render_time)
+                .map(|point| bmz_chart::timing::fractional_tick(point.tick, point.sub_tick)),
             speed: 1.0,
         };
         let cursor = map.time_to_tick_f64(render_time);

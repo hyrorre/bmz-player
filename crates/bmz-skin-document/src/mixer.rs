@@ -1,6 +1,71 @@
 //! ID mapping shared by the LR2 and beatoraja Select panels. Button and
 //! number IDs overlap, so keep their lookups independent.
-use bmz_core::audio_mixer::{Bus, Effect, MixerSettings};
+pub use bmz_core::audio_mixer::{Bus, Effect, FREQUENCIES, MixerSettings};
+
+/// Apply only the edited field so intervening panel edits and bypass are preserved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MixerEdit {
+    Equalizer(bool),
+    Gain(usize, i8),
+    ResetGains,
+    Enabled(usize, bool),
+    Type(usize, Effect),
+    Target(usize, Bus),
+    Param(usize, usize, u8),
+}
+
+impl MixerEdit {
+    pub fn apply(self, mix: &mut MixerSettings) {
+        match self {
+            Self::Equalizer(enabled) => mix.eq_enabled = enabled,
+            Self::Gain(band, gain) => {
+                if let Some(db) = mix.gains.get_mut(band) {
+                    *db = gain.clamp(-12, 12);
+                }
+            }
+            Self::ResetGains => mix.gains.fill(0),
+            Self::Enabled(i, enabled) => {
+                if let Some(slot) = mix.slots.get_mut(i) {
+                    slot.enabled = enabled;
+                }
+            }
+            Self::Type(i, effect) => {
+                if let Some(slot) = mix.slots.get_mut(i) {
+                    slot.effect = effect;
+                }
+            }
+            Self::Target(i, target) => {
+                if let Some(slot) = mix.slots.get_mut(i) {
+                    slot.target = target;
+                }
+            }
+            Self::Param(i, param, value) => {
+                if let Some(p) = mix.slots.get_mut(i).and_then(|s| s.params.get_mut(param)) {
+                    *p = value.min(100);
+                }
+            }
+        }
+    }
+}
+
+/// Resolve a Select event in the native or LR2 button namespace.
+pub fn panel_button_id(event: i32) -> Option<i32> {
+    let id = match event {
+        crate::LR2_BUTTON_BASE..=crate::LR2_BUTTON_LAST => event - crate::LR2_BUTTON_BASE,
+        _ => event,
+    };
+    (20..=29).contains(&id).then_some(id)
+}
+
+/// Native 54 and 55 are DP option and HS-FIX. Only LR2 uses them for EQ.
+pub fn panel_number_id(id: i32) -> Option<i32> {
+    let id = match id {
+        crate::LR2_NUMBER_BASE..=crate::LR2_NUMBER_LAST => id - crate::LR2_NUMBER_BASE,
+        54 | 55 => return None,
+        _ => id,
+    };
+    matches!(id, 50..=56 | 60..=65).then_some(id)
+}
 
 pub fn button(mix: &MixerSettings, id: i32) -> Option<i32> {
     match id {

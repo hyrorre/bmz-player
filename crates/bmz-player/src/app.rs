@@ -258,6 +258,7 @@ mod play_preload;
 mod play_preload_state;
 mod play_support;
 mod play_transition_state;
+mod playback;
 mod presentation;
 mod profile_switch;
 mod renderer_recovery;
@@ -342,6 +343,7 @@ mod skin_flow_upload;
 mod skin_flow_video;
 mod skin_loading;
 mod skin_lua_effects;
+mod start_control;
 pub(crate) use skin_lua_effects::set_audio_mix_volume;
 mod skin_options;
 mod skin_pipeline;
@@ -457,6 +459,7 @@ type ShellOpenCompletion = Box<dyn FnOnce(&mut WinitApp) + Send>;
 
 enum AppUserEvent {
     ChartQuery(chart_query::Request),
+    PlayControl(start_control::Request),
     LatencyProbe(event_loop_probe::Ticket),
     ProfileChangeReady,
     Player2SaveFailed,
@@ -649,7 +652,7 @@ pub async fn run_with_options_log_buffer_paths_and_profile(
         raw_input_bridge,
     )?;
     let phase = StartupPhase::begin(startup_started_at, "event_loop_handoff");
-    let companion = companion::connect(&app);
+    let companion = companion::connect(&mut app);
     app.restart_profile_ir_sync();
     phase.complete();
     tracing::info!(
@@ -734,6 +737,8 @@ fn prepare_boot_chart_options(
 /// IR が未設定なら何もしない。
 struct IrSyncWorker {
     stop: tokio::sync::watch::Sender<bool>,
+    /// Whether the active rule is LR2, for the BMS-IR capability lookup.
+    lr2_rule: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -772,6 +777,14 @@ fn spawn_ir_sync_worker(
     let score_db_path = boot.profile_paths.score_db.clone();
     let network_db_path = boot.profile_paths.network_db.clone();
     let (stop, mut stop_rx) = tokio::sync::watch::channel(false);
+    let lr2 = boot.profile_config.play.rule_mode == bmz_gameplay::rule::RuleMode::Lr2;
+    let (lr2_rule, lr2_rx) = tokio::sync::watch::channel(lr2);
+    tokio::spawn(crate::ir::sync::run_bms_ir_capability_warmup(
+        profile_root.clone(),
+        ir_config.clone(),
+        lr2_rx,
+        stop_rx.clone(),
+    ));
     let task = tokio::spawn(async move {
         let interval = std::time::Duration::from_secs(crate::ir::sync::IR_SYNC_LOOP_INTERVAL_SECS);
         let mut next_run_at = tokio::time::Instant::now();
@@ -897,7 +910,7 @@ fn spawn_ir_sync_worker(
                 tokio::time::Instant::now() + interval.max(resume_after.unwrap_or_default());
         }
     });
-    Some(IrSyncWorker { stop, task })
+    Some(IrSyncWorker { stop, lr2_rule, task })
 }
 
 struct WinitApp {
@@ -923,6 +936,7 @@ struct WinitApp {
     /// worker 完了時に main thread の redraw を起こすための winit user event proxy。
     event_proxy: EventLoopProxy<AppUserEvent>,
     chart_queries: chart_query::Worker,
+    control: start_control::Control,
     event_loop_probe: Option<event_loop_probe::Probe>,
     /// frame pacing、確定FPS、scene別profile集計をまとめた描画runtime。
     frame: FrameRuntime,
@@ -1096,7 +1110,6 @@ pub(crate) fn offline_skin_load_state(
     };
     let mut runtime = lua_runtime_state_for_play(
         &options,
-        false,
         best,
         &profile.display_name,
         play.session.chart.profile_key_mode(),

@@ -410,6 +410,7 @@ pub(super) fn update_failed_state_from_gauge(session: &mut GameSession) {
     if session.conditional.legacy_polling {
         return;
     }
+    session.gauge.latch_dead_course_gauges();
     // A local player's dead gauge stays at zero. Both judges keep scoring
     // until the owner has advanced both sides to the same audio time.
     if session.state == PlayState::Playing

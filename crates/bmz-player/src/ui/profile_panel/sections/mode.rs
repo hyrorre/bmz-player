@@ -367,8 +367,18 @@ fn lane_settings(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer
     ui.horizontal_wrapped(|ui| {
         lane_unit_slider(ui, &mut profile.lane.hidden, "HIDDEN");
     });
+    let arena_fixed = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(crate::ui::arena_panel::options_fixed_id()))
+        .unwrap_or(false);
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut profile.lane.constant_enabled, tr!(text, "profile-display-constant"));
+        ui.add_enabled(
+            !arena_fixed,
+            egui::Checkbox::new(
+                &mut profile.lane.constant_enabled,
+                tr!(text, "profile-display-constant"),
+            ),
+        );
     });
     ui.horizontal_wrapped(|ui| {
         ui.add_enabled(

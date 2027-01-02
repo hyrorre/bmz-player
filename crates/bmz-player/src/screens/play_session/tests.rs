@@ -86,6 +86,7 @@ fn preloaded_play_session(chart: PlayableChart) -> PreloadedPlaySession {
         chart_normalization_gain: 1.0,
         applied_arrange: AppliedArrange::default(),
         score_key,
+        assist_options: Default::default(),
         assist_runtime: AssistRuntime::default(),
         score_save_disabled: false,
         opponent_chart: None,
