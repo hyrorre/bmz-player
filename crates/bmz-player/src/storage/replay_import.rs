@@ -645,22 +645,27 @@ fn import_one(
         replay.playback_layout(conversion)?.0.score_bucket(),
         rule_mode,
     );
-    let previous = match batch.slots.get(&(key, slot)) {
+    let pending = batch.slots.get(&(key, slot));
+    let previous = match pending {
         Some(pending) => Some(pending.record.clone()),
         None => score_db.replay_slot(key, slot)?,
     };
-    let existing = previous.as_ref().filter(|row| {
+    let same_recording = |row: &&ReplaySlotRecord| {
         row.source_kind == ScoreSourceKind::Beatoraja
             && row.source_fingerprint.rsplit(':').next() == Some(digest.as_str())
-    });
+    };
+    let existing = previous.as_ref().filter(same_recording);
+    // A pending replacement controls whether we can skip this input. The
+    // original slot can still supply its device when the same recording returns.
+    let prior = existing.or_else(|| pending?.previous.as_ref().filter(same_recording));
     let source_path_text = source_path.to_string_lossy().into_owned();
     let relocated =
-        if existing.is_none() && replay.has_key_mode_settings() && !request.replace_device_kind {
+        if prior.is_none() && replay.has_key_mode_settings() && !request.replace_device_kind {
             obsolete_slots(score_db, key, slot, &source_path_text, &digest)?.into_iter().next()
         } else {
             None
         };
-    let prior = existing.or(relocated.as_ref());
+    let prior = prior.or(relocated.as_ref());
     conversion.device_kind = import_device(
         request,
         profile_paths,
@@ -1580,6 +1585,13 @@ mod tests {
 
         let mut value = replay_value();
         value["date"] = json!(1_700_000_222);
+        // A different recording sorts first, then the original wins the same slot.
+        let other = tmp.path().join("00.brd");
+        fs::write(&other, gzip(value.to_string().as_bytes())).unwrap();
+        let batch = ImportBeatorajaReplaysRequest::new(tmp.path());
+        import(&mut scores, &batch);
+        assert_eq!(device(&scores), InputDeviceKind::Controller);
+
         fs::write(&source, gzip(value.to_string().as_bytes())).unwrap();
         assert_eq!(import(&mut scores, &request).replaced, 1);
         assert_eq!(device(&scores), InputDeviceKind::Keyboard);
