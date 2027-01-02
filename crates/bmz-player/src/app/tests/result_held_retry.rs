@@ -1045,9 +1045,16 @@ fn md5_course_cannot_save_under_the_replacement_charts_hash() {
             let rule = course.rule_mode;
             course.entry_results[0].finished = first;
             app.play.active_course = Some(course);
+            app.smoke.left_overlay_toast = None;
             app.prepare_terminal_course_finish(chart_id, &last);
             app.advance_course_after_finish(last);
+            assert!(app.smoke.left_overlay_toast.is_none());
             app.finish_course_after_intermediate_result();
+            let text = Localizer::new(app.boot.profile_config.ui.locale());
+            assert_eq!(
+                app.smoke.left_overlay_toast.take().map(|toast| toast.message),
+                stale.then(|| text.text("toast-result-course-score-save-failed"))
+            );
             let result = app.result.finished_course.as_ref().unwrap();
             if stale {
                 assert!(result.course_score_id.is_none());

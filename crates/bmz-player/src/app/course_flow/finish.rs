@@ -452,6 +452,7 @@ impl WinitApp {
                         None
                     });
             } else {
+                score_save_failed = true;
                 tracing::warn!(
                     course_id,
                     "course identity unavailable; skipping course score save"
