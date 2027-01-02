@@ -340,13 +340,20 @@ pub(in crate::skin) fn skin_number_with_window(
                 index as i64
             })
         }
+        20710 if state.play_screen && state.local_player().is_none() => {
+            Some(i64::from(state.lr2_opponent.as_ref()?.gauge_type))
+        }
         SKIN_REF_BMZ_PLAYER2_BASE..=SKIN_REF_BMZ_PLAYER2_LAST | 3310..=3314 | 3316 => {
             state.local_player()?.skin_number(ref_id).map(i64::from)
         }
         4312..=4327 => player2_duration_number(ref_id, state),
-        3423..=3425 if state.play_screen => {
-            let counts = state.local_player()?.fast_slow_counts;
-            let judges = &state.lr2_opponent.as_ref()?.judge_counts;
+        3423..=3425
+            if state.play_screen
+                && (state.local_player().is_some() || state.auto_battle_play()) =>
+        {
+            let other = state.lr2_opponent.as_ref()?;
+            let counts = other.fast_slow_counts;
+            let judges = &other.judge_counts;
             Some(i64::from(match ref_id {
                 3423 => counts.fast_total(),
                 3424 => counts.slow_total(),

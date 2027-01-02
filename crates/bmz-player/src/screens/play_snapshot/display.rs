@@ -30,6 +30,7 @@ pub(super) fn opponent_render_snapshot(
         total_notes: opponent.total_notes,
         past_notes: opponent.score.past_notes,
         judge_counts: display_judge_counts_for_score(opponent.score),
+        fast_slow_counts: display_fast_slow_counts(opponent.score),
         gauge: gauge.value,
         gauge_type: gauge.definition.gauge_type as i32,
         gauge_max: gauge.definition.max,
@@ -49,7 +50,6 @@ pub(super) fn local_battle_snapshot(
     let now_bpm = other.timing_map.bpm_at_time(lane_now);
     let mut local = previous.unwrap_or_default();
     *local = bmz_render::snapshot::LocalBattleSnapshot {
-        fast_slow_counts: display_fast_slow_counts(other),
         name: player.name.clone(),
         guest: player.guest,
         gauge_type: other.gauge.current().definition.gauge_type as i32,
@@ -108,9 +108,9 @@ pub(super) fn ghost_ex_value(judge: u8) -> u32 {
 }
 
 pub(super) fn display_fast_slow_counts(
-    session: &GameSession,
+    score: &bmz_gameplay::score::ScoreState,
 ) -> bmz_render::snapshot::FastSlowJudgeCounts {
-    let judges = &session.score.judges;
+    let judges = &score.judges;
     bmz_render::snapshot::FastSlowJudgeCounts {
         fast_pgreat: judges.fast_pgreat,
         slow_pgreat: judges.slow_pgreat,

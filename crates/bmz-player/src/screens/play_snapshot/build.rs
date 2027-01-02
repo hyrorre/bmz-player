@@ -401,7 +401,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         ) as f32,
         past_notes: session.score.past_notes,
         judge_counts: display_judge_counts(session),
-        fast_slow_counts: display_fast_slow_counts(session),
+        fast_slow_counts: display_fast_slow_counts(&session.score),
         gauge: session.gauge.current().value,
         gauge_type: session.gauge.current().definition.gauge_type as i32,
         gauge_graph_points,

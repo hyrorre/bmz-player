@@ -253,7 +253,7 @@ fn local_battle_snapshot_keeps_timing_totals_separate() {
     };
     let totals = |game: &GameSession| {
         let snapshot = build_render_snapshot(game, TimeUs(0), &[], None);
-        let second = snapshot.opponent.unwrap().local.unwrap().fast_slow_counts;
+        let second = snapshot.opponent.unwrap().fast_slow_counts;
         [snapshot.fast_slow_counts, second].map(|c| (c.fast_total(), c.slow_total()))
     };
     let mut game = start();

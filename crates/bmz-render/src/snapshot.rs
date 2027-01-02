@@ -396,7 +396,6 @@ impl Default for SkinLogicalInputSnapshot {
 /// Includes no profile path, user ID, credentials or input bindings.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LocalBattleSnapshot {
-    pub fast_slow_counts: FastSlowJudgeCounts,
     pub name: String,
     pub guest: bool,
     pub fast_slow_threshold_enabled: bool,
@@ -535,6 +534,7 @@ impl OpponentRenderSnapshot {
 /// 主プレイヤーの保存スコアとは分離し、beatoraja の rival ref と2P timerへ公開する。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OpponentRenderSnapshot {
+    pub fast_slow_counts: FastSlowJudgeCounts,
     pub local: Option<Box<LocalBattleSnapshot>>,
     pub combo: u32,
     pub max_combo: u32,

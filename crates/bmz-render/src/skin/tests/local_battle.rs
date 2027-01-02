@@ -31,7 +31,7 @@ fn local_battle_judge_totals_follow_the_play_destination_only() {
     state.judge_counts.bad = 2;
     state.judge_counts.poor = 1;
     let other = state.lr2_opponent.as_mut().unwrap();
-    let counts = &mut other.local.as_mut().unwrap().fast_slow_counts;
+    let counts = &mut other.fast_slow_counts;
     counts.fast_good = 3;
     counts.slow_great = 15;
     counts.slow_empty_poor = 2;
@@ -57,8 +57,41 @@ fn local_battle_judge_totals_follow_the_play_destination_only() {
         state.play_screen = true;
     }
     state.lr2_opponent.as_mut().unwrap().local = None;
+    state.skin_attempt.session_mode_index = Some(3);
+    let frame = ResolvedSkinFrame::default();
+    for (id, expected) in [(423, 3), (424, 17), (425, 8)] {
+        dest.bmz_battle_side = 2;
+        assert_eq!(battle_number_ref(id, &dest, &frame, &state), id + 3000);
+        assert_eq!(skin_state_number(id + 3000, &state), Some(expected));
+        dest.bmz_battle_side = 1;
+        assert_eq!(battle_number_ref(id, &dest, &frame, &state), id);
+    }
+    dest.bmz_battle_side = 2;
+    state.skin_attempt.session_mode_index = Some(4);
     assert_eq!(skin_state_number(3423, &state), None);
     assert_eq!(battle_number_ref(423, &dest, &ResolvedSkinFrame::default(), &state), 423);
+}
+
+#[test]
+fn battle_play_gauge_tracks_the_second_players_current_type() {
+    let mut state = battle_state();
+    state.play_screen = true;
+    state.gauge_type = 2;
+    for mode in [5, 3, 4] {
+        state.skin_attempt.session_mode_index = Some(mode);
+        for gauge in [4, 3, 1, 0] {
+            let other = state.lr2_opponent.as_mut().unwrap();
+            other.gauge_type = gauge;
+            if mode == 5 {
+                other.local.as_mut().unwrap().gauge_type = gauge;
+            } else {
+                other.local = None;
+            }
+            assert_eq!(skin_state_event_index(20710, &state), gauge);
+            assert_eq!(lua_main_state_number(20710, &state), i64::from(gauge));
+            assert_eq!(state.gauge_type, 2);
+        }
+    }
 }
 
 #[test]
@@ -141,6 +174,52 @@ fn local_battle_lr2_select_uses_the_same_gauge_cells_on_both_sides() {
         state.opponent_gauge_type = Some(index as i32);
         assert_eq!(lr2_scene::button_index(40, &state), lr2_scene::button_index(41, &state));
     }
+}
+
+#[test]
+fn local_battle_result_reuses_the_same_score_destination_for_both_players() {
+    use bmz_core::clear::ClearType;
+    let mut state = battle_state();
+    state.result_failed = Some(false);
+    state.ex_score = 8;
+    state.total_notes = 4;
+    state.result_arrange_2p_index = 2;
+    state.random_lane_refs[10] = 5;
+    let other = state.lr2_opponent.as_mut().unwrap();
+    other.total_notes = 10;
+    other.past_notes = 7;
+    other.ex_score = 3;
+    other.judge_counts.bad = 2;
+    other.judge_counts.poor = 1;
+    other.judge_counts.empty_poor = 1;
+    let local = other.local.as_mut().unwrap();
+    local.clear = Some(ClearType::Failed);
+    other.fast_slow_counts.slow_good = 2;
+    let second = state.second_result_state().unwrap();
+    for (id, value) in [(101, 3), (74, 10), (370, 1), (177, 7), (425, 6), (424, 2), (450, 5)] {
+        assert_eq!(skin_state_number(id, &second), Some(value), "{id}");
+    }
+    assert_eq!(second.result_arrange_index, 2);
+    let doc: SkinDocument = serde_json::from_str(
+        r#"{
+        "type":7,"w":100,"h":100,
+        "source":[{"id":12,"path":"digits.png"}],
+        "value":[{"id":"score","src":12,"w":100,"h":10,"divx":10,"digit":1,"ref":101}],
+        "destination":[
+            {"id":"score","op":[90],"dst":[{"x":70,"y":0,"w":10,"h":10}]},
+            {"id":"score","bmzBattleSide":2,"op":[91],"dst":[{"x":20,"y":0,"w":10,"h":10}]}
+        ]
+    }"#,
+    )
+    .unwrap();
+    let items = doc.static_render_items(&mock_source("12", 100., 10.), &state, &Default::default());
+    assert_eq!(items.len(), 2, "{items:?}");
+    for (item, x) in items.iter().zip([0.8, 0.3]) {
+        let SkinRenderItem::Image { uv, .. } = item else { panic!("{item:?}") };
+        assert!(approx_eq(uv.x, x), "{item:?}");
+    }
+    state.result_failed = None;
+    assert!(state.second_result_state().is_none());
 }
 
 #[test]

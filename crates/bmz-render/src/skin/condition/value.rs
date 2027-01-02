@@ -245,6 +245,9 @@ pub(in crate::skin) fn battle_number_ref(
     frame: &ResolvedSkinFrame,
     state: &SkinDrawState,
 ) -> i32 {
+    if matches!(id, 423..=425) && destination.bmz_battle_side == 2 && state.auto_battle_play() {
+        return id + 3000;
+    }
     if (matches!(id, 14 | 310..=314 | 316 | 1312..=1327)
         || (state.play_screen && matches!(id, 423..=425)))
         && destination_is_player2(destination, frame, state)

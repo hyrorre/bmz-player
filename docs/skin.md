@@ -3193,8 +3193,10 @@ BMZのJSON / Luaでは`op=20700`で2P用の操作を表示します。
 左右を入れ替えるパネルではdestinationの`bmzBattleSide`に1または2を指定できます。
 Luaの`main_state.number()`では423 / 424 / 425が1P、3423 / 3424 / 3425が2Pです。
 FAST / SLOWはPGREATを除き空POORを含みます。CBはBADと通常POORの合計です。
-beatorajaと共用する場合は`main_state.option(20700)`がtrueのときだけ2Pの統計を表示します。
+AUTO BATTLEでも演奏中は2Pの統計を参照できます。423 / 424 / 425を2Pに割り当てるには`bmzBattleSide=2`を明示します。
+beatorajaと共用する場合は`main_state.option(20700) or main_state.number(20702) == 3`で表示を切り替えます。
 選曲画面のTARGET SCOREは対戦中は無効です。`event_index(41)`と画像のref `41`はTARGET SCORE用で、2Pのゲージには`20710`を使います。
+演奏中はAUTO BATTLEとG-BATTLEでも`main_state.number(20710)`で対戦相手の現在のゲージ種類を取得できます。
 アプリ側のプロファイル選択画面を開けます。スキンには表示名とプレイ設定だけを渡します。
 IDやファイル名を指定して別のプロファイルへ書き込む機能はありません。
 
@@ -3295,6 +3297,12 @@ LR2の`#DST_JUDGELINE`はプレイヤー番号、判定文字は判定領域の�
 Selectの2P設定表示とResultの比較表示は`"bmzLocalBattle": { "builtin": false }`で消せます。
 標準Resultのように比較表示を全面に出すには`"bmzLocalBattle": { "fullResult": true }`を指定します。
 全面表示中は元のスキンのボタンやスライダーは反応しません。未指定のResultは下部に簡易表示を追加します。
+
+LOCAL BATTLEのResultでは、通常のリザルト部品を左右に配置して、2P側のdestinationに
+`"bmzBattleSide": 2`を指定できます。EX SCORE、判定数、FAST/SLOW、BP・CB、ランク、
+クリアランプ、ゲージとその履歴、タイミング統計、配置を2Pの確定結果から描画します。
+画面全体の勝敗やプレイヤー名は指定のないdestinationで参照します。
+個人ベスト、ターゲット、IR、リプレイ保存欄は対戦用の値に切り替わりません。
 
 ### BMZ Attempt Session Mode Ref
 

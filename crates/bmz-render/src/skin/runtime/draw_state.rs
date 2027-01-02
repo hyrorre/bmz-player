@@ -559,6 +559,55 @@ impl SkinDrawState {
         self.lr2_opponent.as_ref()?.local.as_deref()
     }
 
+    pub(in crate::skin) fn auto_battle_play(&self) -> bool {
+        self.play_screen
+            && self.skin_attempt.session_mode_index == Some(3)
+            && self.lr2_opponent.is_some()
+    }
+
+    /// Project the opponent's final score for a Result destination marked bmzBattleSide=2.
+    pub(in crate::skin) fn second_result_state(&self) -> Option<Box<Self>> {
+        use bmz_core::clear::ClearType;
+        self.result_failed?;
+        let other = self.lr2_opponent.as_ref()?;
+        let player = other.local.as_deref()?;
+        let clear = player.clear?;
+        let failed = matches!(clear, ClearType::Failed | ClearType::NoPlay);
+        let counts = other.judge_counts;
+        let missed = if failed { other.total_notes.saturating_sub(other.past_notes) } else { 0 };
+        let cb = counts.bad.saturating_add(counts.poor).saturating_add(missed);
+        let mut result = Box::new(self.clone());
+        result.ex_score = other.ex_score;
+        result.total_notes = other.total_notes;
+        result.past_notes = other.total_notes;
+        result.max_combo = other.max_combo;
+        result.result_arrange_index = self.result_arrange_2p_index;
+        result.result_extended_arrange_index = self.result_extended_arrange_2p_index;
+        result.random_lane_refs.copy_within(10..20, 0);
+        result.auto_scratch_setting = player.auto_scratch;
+        result.judge_counts = counts;
+        result.fast_slow_counts = Some(other.fast_slow_counts);
+        result.result_failed = Some(failed);
+        result.select_clear_index = clear as i64;
+        result.result_bp = Some(cb.saturating_add(counts.empty_poor));
+        result.result_cb = Some(cb);
+        result.gauge = other.gauge;
+        result.gauge_type = other.gauge_type;
+        result.gauge_max = other.gauge_max;
+        result.gauge_border = other.gauge_border;
+        result.result_gauge_graph_type = Some(other.gauge_type);
+        let graph = player.graph.as_deref();
+        result.result_gauge_deaths = graph.map(|g| g.gauge_deaths).unwrap_or_default();
+        let timing =
+            graph.and_then(|g| g.timing_metrics.stats.or_else(|| g.timing_distribution.stats()));
+        result.average_timing_ms = timing.map(|s| s.0);
+        result.stddev_timing_ms = timing.map(|s| s.1);
+        result.average_duration_us = graph
+            .filter(|g| g.timing_metrics.initialized)
+            .and_then(|g| g.timing_metrics.average_duration_us(other.total_notes));
+        Some(result)
+    }
+
     pub(in crate::skin) fn rival_note_count(&self) -> u32 {
         // Select also has an opponent for the option panel, unrelated to its
         // recorded rival score. In Play the two AUTO SCRATCH masks can differ.
