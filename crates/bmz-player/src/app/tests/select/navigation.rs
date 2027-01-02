@@ -13,6 +13,120 @@ fn folder(path: &str) -> SelectItem {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+fn score_deletion_app() -> (ProfileTestDir, EventLoop<AppUserEvent>, Box<WinitApp>) {
+    #[cfg(target_os = "windows")]
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    #[cfg(target_os = "linux")]
+    use winit::platform::x11::EventLoopBuilderExtX11;
+
+    let mut builder = EventLoop::<AppUserEvent>::with_user_event();
+    #[cfg(target_os = "linux")]
+    builder.with_x11();
+    let event_loop = builder.with_any_thread(true).build().unwrap();
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    boot.app_config.input.gamepad_enabled = false;
+    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions { viewer_play: true, ..Default::default() },
+        Instant::now(),
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        maintenance_tx,
+        None,
+    )
+    .unwrap();
+    app.select.select_items = vec![SelectItem::Chart(select_chart_row(7))];
+    app.select.selected_index = 0;
+    (data, event_loop, app)
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+#[ignore = "creates an isolated Winit event loop; run alone (Linux requires X11)"]
+fn delete_score_dialog_requires_reconfirmation_after_a_new_play() {
+    use crate::storage::score_db::{ChartScoreDeleteScope, ScoreSourceKind};
+    use crate::ui::{DeleteScoreDialogAction, DeleteScoreScopeChoice};
+    let (_data, _event_loop, mut app) = score_deletion_app();
+    let play =
+        crate::storage::score_db::fixture_score_record(120, bmz_core::clear::ClearType::Normal);
+    let first = app.boot.score_db.insert_score(&play).unwrap();
+    app.refresh_player_stats_snapshot();
+    assert_eq!(app.select.player_stats.play_count, 1);
+    app.open_delete_score_dialog_for_selected();
+    let dialog = app.select.delete_score_dialog.as_mut().unwrap();
+    dialog.scope = DeleteScoreScopeChoice::AllBuckets;
+    assert_eq!(dialog.selected_preview().normal_history_count, 1);
+    let confirm = DeleteScoreDialogAction::Confirm(dialog.selected_scope());
+
+    let mut imported = play.clone();
+    imported.source_kind = ScoreSourceKind::Beatoraja;
+    imported.played_at += 1;
+    let second = app.boot.score_db.insert_score(&imported).unwrap();
+    app.handle_delete_score_dialog_action(confirm);
+    assert!(app.select.delete_score_dialog.is_none());
+    assert_eq!(app.select.player_stats.play_count, 2);
+    app.handle_delete_score_dialog_action(confirm);
+    assert_eq!(app.boot.score_db.existing_score_history_ids(&[first, second]).unwrap().len(), 2);
+    // The list reload can clear the synthetic chart, which has no library row.
+    app.select.select_items = vec![SelectItem::Chart(select_chart_row(7))];
+    app.select.selected_index = 0;
+    app.open_delete_score_dialog_for_selected();
+    assert_eq!(
+        app.select.delete_score_dialog.as_ref().unwrap().all_preview.normal_history_count,
+        2
+    );
+
+    // Another connection can also remove the last records while the new
+    // preview is open. No subsequent successful deletion will refresh totals.
+    let scope = ChartScoreDeleteScope::AllBuckets { chart_sha256: play.chart_sha256 };
+    app.boot.score_db.delete_chart_scores(scope).unwrap();
+    app.handle_delete_score_dialog_action(DeleteScoreDialogAction::Confirm(scope));
+    assert!(app.select.delete_score_dialog.is_none());
+    assert_eq!(app.select.player_stats.play_count, 1);
+    assert_eq!(
+        app.boot.score_db.preview_chart_score_deletion(scope).unwrap().normal_history_count,
+        0
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+#[ignore = "creates an isolated Winit event loop; run alone (Linux requires X11)"]
+fn deleting_imported_chart_scores_refreshes_select_stats_and_keeps_local_totals() {
+    use crate::storage::score_db::{ScoreSourceKind, fixture_score_record};
+    use crate::ui::{DeleteScoreDialogAction, DeleteScoreScopeChoice};
+
+    let (_data, _event_loop, mut app) = score_deletion_app();
+    let mut play = fixture_score_record(120, bmz_core::clear::ClearType::Normal);
+    app.boot.score_db.insert_score(&play).unwrap();
+    let local = app.boot.score_db.player_stats().unwrap();
+    assert_eq!(local.play_count, 1);
+    play.source_kind = ScoreSourceKind::Beatoraja;
+    play.played_at += 1;
+    app.boot.score_db.insert_score(&play).unwrap();
+    app.refresh_player_stats_snapshot();
+    assert_eq!(app.select.player_stats.play_count, 2);
+    app.select.player_stats.session_play_count = 1;
+
+    app.open_delete_score_dialog_for_selected();
+    let dialog = app.select.delete_score_dialog.as_mut().unwrap();
+    dialog.scope = DeleteScoreScopeChoice::AllBuckets;
+    assert_eq!(dialog.selected_preview().normal_history_count, 2);
+    let action = DeleteScoreDialogAction::Confirm(dialog.selected_scope());
+    app.handle_delete_score_dialog_action(action);
+
+    assert!(app.select.delete_score_dialog.is_none());
+    assert_eq!(app.boot.score_db.player_stats().unwrap().play_count, local.play_count);
+    assert_eq!(app.select.player_stats.play_count, local.play_count);
+    assert_eq!(app.select.player_stats.session_play_count, 1);
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[test]
 #[ignore = "creates an isolated Winit event loop; run alone (Linux requires X11)"]
 fn folder_navigation_locks_input_and_reissues_refresh_after_cancel() {

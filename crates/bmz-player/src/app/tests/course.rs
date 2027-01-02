@@ -328,6 +328,8 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
     let mut prepared = PreparedCourseFinish {
         course_id: course.course_id,
         course_result: course.clone(),
+        score_save_failed: false,
+        replay_save_failed: false,
         course_hash: None,
         rian_course_hash_v1: None,
         bms_ir_course_key: None,
@@ -668,6 +670,7 @@ fn exact_course_metrics_reuse_first_prepared_chart_without_library_access() {
         release: true,
     };
     let first_metrics = crate::screens::play_session::ScoredChartMetrics {
+        identity: bmz_core::chart::ChartIdentity { file_md5: [0; 16], file_sha256: [0; 32] },
         total_notes: 321,
         ln_mode: Some(bmz_chart::model::LongNoteMode::Hcn),
         source_ln_profile: crate::ln_policy::ChartLnProfile {

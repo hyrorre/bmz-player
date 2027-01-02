@@ -122,6 +122,7 @@ pub struct AudioRuntime {
 
 pub struct RunningPlaySession {
     pub(crate) ir_privacy: crate::ir::folder_privacy::PlayIrPrivacy,
+    pub(crate) assist_options: crate::config::profile_config::AssistOptionConfig,
     pub gameplay: GameplayClient,
     replay_seek_cache: ReplaySeekCache,
     pub(crate) seek_chart_index: Option<Arc<bmz_gameplay::judge::engine::ChartIndex>>,
@@ -584,6 +585,7 @@ pub fn open_prepared_play_audio(
 
     Ok(RunningPlaySession {
         replay_seek_cache: ReplaySeekCache::default(),
+        assist_options: prepared.assist_options,
         render_snapshot_cache: prepared.render_snapshot_cache,
         archive_resources: prepared.archive_resources,
         ir_privacy: crate::ir::folder_privacy::PlayIrPrivacy {

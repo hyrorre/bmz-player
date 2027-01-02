@@ -228,17 +228,26 @@ pub fn print_effective(
     paths: &crate::paths::AppPaths,
     profile_id: Option<&str>,
 ) -> Result<()> {
-    print_effective_with_profile(command, paths, profile_id, None, None, None)
+    print_effective_with_profile(command, paths, profile_id, None)
 }
 
 pub(crate) fn print_effective_with_profile(
     command: &super::Command,
     paths: &crate::paths::AppPaths,
     profile_id: Option<&str>,
-    profile: Option<ProfileConfig>,
-    result_replay: Option<&crate::storage::replay::ReplayFile>,
-    result_modes: Option<bmz_core::key_mode::PlayKeyModes>,
+    queued: Option<&crate::video_export::queued::QueuedExportProfile>,
 ) -> Result<()> {
+    let value = effective_options(command, paths, profile_id, queued)?;
+    crate::stdio::stdout_line(format_args!("{}", serde_json::to_string_pretty(&value)?));
+    Ok(())
+}
+
+pub(crate) fn effective_options(
+    command: &super::Command,
+    paths: &crate::paths::AppPaths,
+    profile_id: Option<&str>,
+    queued: Option<&crate::video_export::queued::QueuedExportProfile>,
+) -> Result<serde_json::Value> {
     let (play, window, chart, export) = match command {
         super::Command::Run(o) => (
             &o.play_overrides,
@@ -260,43 +269,78 @@ pub(crate) fn print_effective_with_profile(
         AppConfig::default()
     };
     let id = profile_id.unwrap_or(&app.active_profile).to_string();
-    let mut profile = match profile {
-        Some(profile) => profile,
+    let mut profile = match queued {
+        Some(snapshot) => toml::from_str(&snapshot.profile_toml)?,
         None => {
             let profile_paths = crate::paths::resolve_profile_paths(paths, &id)?;
             crate::config::load::load_profile_config(&profile_paths.profile_toml)?
         }
     };
     profile.skin.migrate_lr2_play_offsets(paths);
-    if let Some(path) = &chart {
+    let seed = match command {
+        super::Command::Export(o) => o.seed,
+        _ => play.seed,
+    };
+    let imported_chart = if let Some(path) = &chart {
         use crate::storage::{
             library_db::LibraryDatabase,
             migration::{LIBRARY_MIGRATIONS, run_migrations},
         };
         let mut db = LibraryDatabase::open(std::path::Path::new(":memory:"))?;
         run_migrations(db.conn_mut(), LIBRARY_MIGRATIONS)?;
+        let chart_path = if export {
+            crate::chart_asset::export_chart_path(path)?
+        } else {
+            crate::chart_asset::canonical_chart_path(path)?
+        };
         let imported = crate::storage::import::import_chart_file_with_encoding_source(
             &mut db,
-            &crate::chart_asset::canonical_chart_path(path)?,
+            &chart_path,
             None,
-            play.seed,
+            seed,
             0,
             Some(&paths.library_db),
         )?;
-        let modes = result_modes.unwrap_or(imported.chart.metadata.key_modes);
+        if let Some(snapshot) = queued {
+            snapshot.verify_chart(imported.chart.identity.file_sha256)?;
+        }
+        let modes = if let Some(modes) = queued.and_then(|snapshot| snapshot.frozen_modes()) {
+            modes
+        } else if matches!(command, super::Command::Export(o) if o.replay_slot.is_some()) {
+            crate::video_export::registered_slot_selection(
+                paths,
+                &chart_path,
+                imported.chart.identity.file_sha256,
+                &profile,
+            )?
+            .map(|slot| bmz_core::key_mode::PlayKeyModes::from_import(slot.source_mode))
+            .unwrap_or(imported.chart.metadata.key_modes)
+        } else {
+            imported.chart.metadata.key_modes
+        };
         profile.activate_chart_modes(modes.source(), modes.input());
-    }
+        Some((db, imported))
+    } else {
+        None
+    };
     profile.set_cli_play(play.clone());
+    // Only autoplay can resolve the played branch before loading a replay.
+    if let (super::Command::Export(options), Some((db, imported))) = (command, imported_chart)
+        && options.replay_slot.is_none()
+        && !queued.is_some_and(|q| q.result_replay.is_some() || q.frozen_modes().is_some())
+    {
+        crate::video_export::activate_autoplay_input(options, &mut profile, &db, &imported)?;
+    }
     window.apply(&mut app)?;
     let mut value = json!({"profile": id, "chart": chart, "export": export,
         "window": app.video, "play": profile.play, "lane": profile.lane,
-        "cli_play": play, "cli_window": window, "seed": play.seed,
+        "cli_play": play, "cli_window": window, "seed": seed,
         "source": "profile settings with listed CLI overrides; replay metadata is applied when loading the replay"});
     if let super::Command::Export(options) = command {
         value["skip_decide"] = options.skip_decide.into();
         value["skip_result"] = options.skip_result.into();
     }
-    if let Some(file) = result_replay {
+    if let Some(file) = queued.and_then(|snapshot| snapshot.result_replay.as_deref()) {
         value["result_replay"] = json!({
             "chart_sha256": file.chart_sha256, "played_at": file.played_at,
             "arrange": file.arrange, "arrange_2p": file.arrange_2p,
@@ -305,8 +349,7 @@ pub(crate) fn print_effective_with_profile(
             "freq_audio_mode": file.freq_audio_mode, "judge_algorithm": file.judge_algorithm,
         });
     }
-    crate::stdio::stdout_line(format_args!("{}", serde_json::to_string_pretty(&value)?));
-    Ok(())
+    Ok(value)
 }
 
 pub(super) fn extract(

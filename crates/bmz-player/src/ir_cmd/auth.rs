@@ -158,27 +158,39 @@ fn resolve_login_base_url(
         .context("IR base URL is not configured. Pass --base-url <URL> on first login.")
 }
 
+// Login can use the BMZ protocol for a custom server. Logout must address
+// a stored key, never the first server using the same protocol.
+fn logout_provider_index(ir: &IrConfig, provider: &str) -> Result<usize> {
+    fn builtin(key: &str) -> Option<&'static str> {
+        match key.to_ascii_lowercase().as_str() {
+            "bmz" | "bmz-official" => Some(crate::ir::bmz_official::BMZ_IR_PROVIDER),
+            "bms-ir" | "bmsir" | "bms_ir" => Some(crate::ir::bms_ir::BMS_IR_PROVIDER),
+            "rian-ir" | "rianir" => Some(crate::ir::rian_ir::RIAN_IR_PROVIDER),
+            _ => None,
+        }
+    }
+
+    let keys = ir.providers.iter().enumerate().filter_map(|(index, row)| {
+        Some((index, crate::ir::provider_key::configured_provider_key(row)?))
+    });
+    let alias = if keys.clone().any(|(_, key)| key == provider) { None } else { builtin(provider) };
+    let mut matches = keys.filter_map(|(index, key)| {
+        let is_alias = alias.is_some_and(|name| builtin(key) == Some(name));
+        (key == provider || is_alias).then_some(index)
+    });
+    let index = matches.next().with_context(|| {
+        format!("unknown IR provider key '{provider}'; check the keys with ir status")
+    })?;
+    anyhow::ensure!(matches.next().is_none(), "ambiguous IR provider key '{provider}'");
+    Ok(index)
+}
+
 pub(super) async fn logout(
     profile_paths: &ProfilePaths,
     profile: &mut ProfileConfig,
     provider: &str,
 ) -> Result<()> {
-    let entry_index = profile
-        .ir
-        .providers
-        .iter()
-        .position(|entry| crate::ir::provider_key::configured_provider_key(entry) == Some(provider))
-        .or_else(|| {
-            profile
-                .ir
-                .providers
-                .iter()
-                .position(|entry| same_provider_protocol(&entry.provider, provider))
-        });
-    let Some(index) = entry_index else {
-        println!("No stored credentials for {provider}.");
-        return Ok(());
-    };
+    let index = logout_provider_index(&profile.ir, provider)?;
     let mut next = profile.clone();
     next.ir.providers[index].enabled = false;
     next.updated_at = now_unix_seconds();
@@ -301,6 +313,56 @@ mod tests {
 
     fn profile() -> ProfileConfig {
         ProfileConfig::new_default("test", "Test", 0)
+    }
+
+    #[tokio::test]
+    async fn logout_with_a_mistyped_provider_key_leaves_bmz_enabled() {
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let mut bmz = IrProviderConfig::bmz_ir();
+        bmz.provider_key = "bmz".into();
+        bmz.enabled = true;
+        boot.profile_config.ir.providers = vec![bmz];
+        let path = &boot.profile_paths.profile_toml;
+        save_profile_config(path, &boot.profile_config).unwrap();
+        let before = std::fs::read(path).unwrap();
+        let crate::cli::Command::Ir(command) =
+            crate::cli::parse_command(["ir", "logout", "--provider", "bms-ir-typo"]).unwrap()
+        else {
+            panic!("expected an IR command");
+        };
+        let result = run_ir_command_with_paths(command, &data.paths).await;
+        assert!(load_profile_config(path).unwrap().ir.providers[0].enabled);
+        assert_eq!(std::fs::read(path).unwrap(), before);
+        assert!(result.unwrap_err().to_string().contains("bms-ir-typo"));
+    }
+
+    #[test]
+    fn logout_prefers_exact_keys_and_only_accepts_unambiguous_builtin_aliases() {
+        let mut ir = profile().ir;
+        let mut custom = IrProviderConfig::custom();
+        custom.provider_key = "other".into();
+        let mut bmz = IrProviderConfig::bmz_ir();
+        bmz.provider_key = "bmz".into();
+        let mut rian = IrProviderConfig::rian_ir();
+        rian.provider_key = "rian-ir".into();
+        let mut bms = IrProviderConfig::bms_ir();
+        bms.provider_key = "bms-ir".into();
+        ir.providers = vec![custom, IrProviderConfig::bmz_ir(), bmz.clone(), rian, bms];
+        assert_eq!(logout_provider_index(&ir, "other").unwrap(), 0);
+        assert_eq!(logout_provider_index(&ir, "bmz-official").unwrap(), 2);
+        assert_eq!(logout_provider_index(&ir, "rianIR").unwrap(), 3);
+        assert_eq!(logout_provider_index(&ir, "bms_ir").unwrap(), 4);
+        assert!(logout_provider_index(&ir, "rian-ir-00000000000000000000000000000000").is_err());
+        assert!(logout_provider_index(&ir, "OTHER").is_err());
+        ir.providers.push(bmz);
+        assert!(logout_provider_index(&ir, "bmz").is_err());
+        assert!(logout_provider_index(&ir, "bmz-official").is_err());
+        ir.providers.last_mut().unwrap().provider_key = "bmz-official".into();
+        assert_eq!(logout_provider_index(&ir, "bmz-official").unwrap(), 5);
+        assert_eq!(logout_provider_index(&ir, "bmz").unwrap(), 2);
+        ir.providers.truncate(2);
+        assert!(logout_provider_index(&ir, "bmz").is_err());
     }
 
     #[test]

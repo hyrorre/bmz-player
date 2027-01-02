@@ -16,7 +16,7 @@ pub(crate) struct BestBattleGhost {
     pub lr2_layout: Option<Lr2HistoryLayout>,
 }
 
-fn count_table(conn: &Connection) -> Result<&'static str> {
+pub(super) fn count_table(conn: &Connection) -> Result<&'static str> {
     // Older read-only profiles can be browsed before the next writable migration.
     Ok(if crate::storage::migration::table_exists(conn, "chart_select_counts")? {
         "chart_select_counts"

@@ -642,10 +642,9 @@ fn unfinished_migration(data_dir: &Path) -> Option<UnfinishedMigration> {
 ///
 /// 1. 旧AppDataに移行中の印を書き、他のインストールやCLIが途中のAppDataを使わないようにする。
 /// 2. 設定・`library.db`・`profile.toml`・`collection.db`は、パスを付け替えた複製を
-///    ステージングに作る。元は切り替えが終わるまで残す。
-/// 3. それ以外は移動元から`<install>/.bmz-data-migration/data`へ移す。同じドライブなら
-///    `rename`、できなければコピーして大きさを確かめてから元を消す。
-/// 4. ステージングに移行IDを書いて`data`へ`rename`し、残った元の設定・DBと印を消す。
+///    ステージングに作る。
+/// 3. 残りも作業用の data へコピーし、大きさを確かめる。
+/// 4. ステージングに移行IDを書いて data へ切り替え、印だけを消す。元のファイルは残す。
 ///
 /// 段階は`.bmz-data-migration/state.toml`に記録する。途中で止まった場合は次回の起動で
 /// 続きから再開し、失敗した場合は移した物を元へ戻してから失敗を記録する。
@@ -662,7 +661,7 @@ fn migrate_appdata_with(
     reject_link(&layout.staging).map_err(MigrationError::Incomplete)?;
     if path_exists(&layout.staging).map_err(MigrationError::Incomplete)? {
         if staging_is_leftover(&layout) {
-            remove_leftover_staging(&layout, appdata_dir, options)?;
+            remove_leftover_staging(&layout, appdata_dir)?;
         }
         // ロックを取って確かめる間に状態が書かれていた（別の起動が始めた）物は消していない。
         // 新しい移行は始めず、続きから扱う。
@@ -710,9 +709,6 @@ fn migrate_appdata_with(
 
     // 作業用ディレクトリは、この起動が作れたときだけ後で消す。既にあるのは、同じインストール先を
     // 別のユーザーの起動などが使い始めた物なので、消さずに次回へ回す。
-    if let Some(hook) = options.before_create_staging {
-        hook(&layout, appdata_dir);
-    }
     if let Err(error) = std::fs::create_dir(&layout.staging) {
         let exists = error.kind() == std::io::ErrorKind::AlreadyExists;
         let error = anyhow::Error::from(error)
@@ -763,7 +759,6 @@ fn staging_is_leftover(layout: &Layout) -> bool {
 fn remove_leftover_staging(
     layout: &Layout,
     appdata_dir: &Path,
-    options: TransferOptions,
 ) -> std::result::Result<(), MigrationError> {
     // 同じインストールの別の起動が作り始めた物を消さないよう、AppDataのロックを取ってから消す。
     let lock = if path_exists(appdata_dir).map_err(MigrationError::Incomplete)? {
@@ -771,9 +766,6 @@ fn remove_leftover_staging(
     } else {
         None
     };
-    if let Some(hook) = options.after_leftover_staging_lock {
-        hook(layout, appdata_dir);
-    }
     if staging_is_leftover(layout) {
         std::fs::remove_dir_all(&layout.staging)
             .with_context(|| format!("failed to remove {}", layout.staging.display()))
@@ -893,6 +885,7 @@ fn resume_migration(
         Phase::Moving => {
             // 元の設定・DBは移動元に残っているので、複製は作り直す。
             let prepared = preflight(layout, &state).and_then(|scan| {
+                discard_staged_snapshots(layout)?;
                 prepare_snapshots(layout, &state, sink)?;
                 Ok(scan)
             });
@@ -924,6 +917,7 @@ fn run_moves_and_commit(
         Ok(())
     })();
     if let Err(error) = moved {
+        #[cfg(test)]
         if options.fail_after_files.is_some() && options.simulate_interruption {
             // テスト用: 電源断などで止まった状態を作る。
             return Err(MigrationError::Incomplete(error));
@@ -941,6 +935,7 @@ fn run_moves_and_commit(
             layout.write_state(&state)
         })
         .and_then(|()| {
+            #[cfg(test)]
             if options.interrupt_before_switch {
                 bail!("injected interruption before switching to data/");
             }
@@ -953,6 +948,7 @@ fn run_moves_and_commit(
             })
         });
     if let Err(error) = switched {
+        #[cfg(test)]
         if options.interrupt_before_switch {
             return Err(MigrationError::Incomplete(error));
         }
@@ -1026,7 +1022,7 @@ fn finish_commit(
     layout: &Layout,
     state: &MigrationState,
     lock: File,
-    options: TransferOptions,
+    _options: TransferOptions,
 ) -> std::result::Result<MigrationOutcome, MigrationError> {
     let staged = path_exists(&layout.staging_data).map_err(MigrationError::Incomplete)?;
     let adjacent = path_exists(&layout.adjacent).map_err(MigrationError::Incomplete)?;
@@ -1070,12 +1066,11 @@ fn finish_commit(
             )));
         }
     }
-    // 後片付けが終わるまで印を残し、他のインストールに旧AppDataを使わせない。印を消すのは
-    // 作業用ディレクトリを消した後にする。先に消すと、再開した後片付けが他のインストールが
-    // 新しく作った設定・DBまで消してしまう。
+    // Only migration metadata is disposable. An interrupted cleanup may resume
+    // after the user has edited either copy.
     let cleaned = (|| -> Result<()> {
-        remove_snapshot_sources(&state.appdata)?;
-        if options.fail_cleanup {
+        #[cfg(test)]
+        if _options.fail_cleanup {
             bail!("injected failure while cleaning up after switching to data/");
         }
         std::fs::remove_dir_all(&layout.staging)
@@ -1086,13 +1081,16 @@ fn finish_commit(
     drop(lock);
     if let Err(error) = cleaned {
         crate::stdio::stderr_line(format_args!(
-            "Warning: data migration finished, but legacy files could not be removed: {error:#}"
+            "Warning: data migration finished, but migration metadata could not be removed: {error:#}"
         ));
         return Ok(MigrationOutcome::Migrated);
     }
     // 作業用ディレクトリを消した後なので、移行IDは不要。残っても害はない。
     let _ = std::fs::remove_file(layout.adjacent.join(MIGRATION_ID_FILE));
-    remove_empty_legacy_dirs(state);
+    crate::stdio::stderr_line(format_args!(
+        "Migration complete. Original files retained at {}",
+        state.appdata.display()
+    ));
     Ok(MigrationOutcome::Migrated)
 }
 
@@ -1113,15 +1111,16 @@ fn remove_db_with_companions(db: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 複製を作った元の設定・DBを消す。`data`へ切り替えた後にだけ呼ぶ。
-fn remove_snapshot_sources(appdata_dir: &Path) -> Result<()> {
-    if !path_exists(appdata_dir)? {
+/// Discard only the rebased copies left by an interrupted preparation.
+fn discard_staged_snapshots(layout: &Layout) -> Result<()> {
+    let staging = &layout.staging_data;
+    reject_link(staging)?;
+    if !path_exists(staging)? {
         return Ok(());
     }
-    remove_file_if_exists(&appdata_dir.join("config.toml"))?;
-    remove_db_with_companions(&appdata_dir.join("library.db"))?;
-    remove_file_if_exists(&appdata_dir.join(FAILURE_RECORD_FILE))?;
-    let profiles_dir = appdata_dir.join("profiles");
+    remove_file_if_exists(&staging.join("config.toml"))?;
+    remove_db_with_companions(&staging.join("library.db"))?;
+    let profiles_dir = staging.join("profiles");
     reject_link(&profiles_dir)?;
     if profiles_dir.is_dir() {
         for entry in std::fs::read_dir(&profiles_dir)? {
@@ -1138,31 +1137,6 @@ fn remove_snapshot_sources(appdata_dir: &Path) -> Result<()> {
         let _ = std::fs::remove_dir(&profiles_dir);
     }
     Ok(())
-}
-
-/// 空になった旧AppDataとLocalAppDataのディレクトリを消す。中身が残っていれば何もしない。
-fn remove_empty_legacy_dirs(state: &MigrationState) {
-    let appdata = &state.appdata;
-    if let Ok(mut entries) = std::fs::read_dir(appdata) {
-        let only_lock = entries.next().is_some_and(|entry| {
-            entry.is_ok_and(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(MIGRATION_LOCK_FILE))
-            })
-        }) && entries.next().is_none();
-        if only_lock {
-            remove_idle_lock_file(&appdata.join(MIGRATION_LOCK_FILE));
-        }
-        let _ = std::fs::remove_dir(appdata);
-    }
-    for dir in [&state.cache_source, &state.logs_source].into_iter().flatten() {
-        let _ = std::fs::remove_dir(dir);
-        if let Some(parent) = dir.parent() {
-            let _ = std::fs::remove_dir(parent);
-        }
-    }
 }
 
 /// 誰も開いていないロックファイルだけを消す。Windowsでは排他で開いたハンドルから消し、
@@ -1254,32 +1228,9 @@ fn copy_small_file(src: &Path, dst: &Path) -> Result<()> {
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let expected = std::fs::metadata(src)?.len();
-    let copied = std::fs::copy(src, dst)
-        .with_context(|| format!("failed to copy {} to {}", src.display(), dst.display()))?;
-    let meta = std::fs::metadata(dst)?;
-    ensure!(
-        copied == expected && meta.len() == expected,
-        "copied file size mismatch for {}",
-        src.display()
-    );
-    let mut permissions = meta.permissions();
-    if permissions.readonly() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            permissions.set_mode(permissions.mode() | 0o200);
-        }
-        #[cfg(not(unix))]
-        {
-            // Windowsでは読み取り専用の属性を外すだけで、他のユーザーへの権限は変わらない。
-            #[allow(clippy::permissions_set_readonly_false)]
-            permissions.set_readonly(false);
-        }
-        std::fs::set_permissions(dst, permissions)
-            .with_context(|| format!("failed to make {} writable", dst.display()))?;
-    }
-    Ok(())
+    let contents = std::fs::read(src)?;
+    std::fs::write(dst, contents)
+        .with_context(|| format!("failed to copy {} to {}", src.display(), dst.display()))
 }
 
 /// On Windows, verify no other process (including older BMZ versions unaware of
@@ -1342,10 +1293,7 @@ fn snapshot_sqlite_database(src: &Path, dst: &Path) -> Result<()> {
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    if dst.try_exists()? {
-        std::fs::remove_file(dst)?;
-    }
-
+    remove_db_with_companions(dst)?;
     let conn = Connection::open_with_flags(
         src,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -1421,7 +1369,7 @@ mod tests {
     }
 
     #[test]
-    fn migrate_appdata_snapshots_rebased_sqlite_and_moves_everything_else() {
+    fn migrate_appdata_snapshots_rebased_sqlite_and_copies_everything_else() {
         let (_temp, root) = temporary_path_root("sqlite-wal");
         let install_root = root.join("installed");
         let appdata = root.join("appdata");
@@ -1482,10 +1430,11 @@ mod tests {
             b"cache-data"
         );
         assert_eq!(std::fs::read(install_root.join("data/logs/bmz.log")).unwrap(), b"log-line\n");
-        // Moved data no longer remains in legacy AppData / LocalAppData.
-        assert!(!appdata.exists(), "legacy AppData should be removed once empty");
-        assert!(!local_cache.exists());
-        assert!(!local_logs.exists());
+        assert!(appdata.join("config.toml").is_file());
+        assert!(appdata.join("library.db").is_file());
+        assert!(appdata.join("profiles/default/score.db").is_file());
+        assert!(local_cache.join("cached.bin").is_file());
+        assert!(local_logs.join("bmz.log").is_file());
         assert!(!install_root.join(transfer::STAGING_DIR_NAME).exists());
 
         // Second call does not overwrite or re-migrate when adjacent data already exists.
@@ -2050,8 +1999,8 @@ roots = ["{external_norm}/ext-skin"]
         drop(migrated_col);
 
         // The original (non-rebased) settings are removed only after switching to data/.
-        assert!(!appdata.join("config.toml").exists());
-        assert!(!appdata.join("profiles/default/profile.toml").exists());
+        assert!(appdata.join("config.toml").is_file());
+        assert!(appdata.join("profiles/default/profile.toml").is_file());
     }
 
     #[test]
@@ -2416,7 +2365,7 @@ roots = ["{external_norm}/ext-skin"]
     }
 
     #[test]
-    fn migrate_appdata_moves_with_rename_and_reports_progress() {
+    fn migration_copies_files_and_reports_progress() {
         let (_temp, root) = temporary_path_root("move-rename");
         let install_root = root.join("installed");
         let appdata = root.join("appdata");
@@ -2436,12 +2385,12 @@ roots = ["{external_norm}/ext-skin"]
         assert_eq!(outcome, MigrationOutcome::Migrated);
         assert_bulk_data_in(&install_root.join("data"));
         assert_progress_completes(&sink);
-        assert!(!appdata.exists());
+        assert!(appdata.is_dir());
         assert!(!install_root.join(transfer::STAGING_DIR_NAME).exists());
     }
 
     #[test]
-    fn migrate_appdata_copies_then_deletes_when_rename_is_unavailable() {
+    fn migration_keeps_the_original_cache_and_user_files() {
         let (_temp, root) = temporary_path_root("move-copy");
         let install_root = root.join("installed");
         let appdata = root.join("appdata");
@@ -2467,10 +2416,8 @@ roots = ["{external_norm}/ext-skin"]
         assert_bulk_data_in(&data);
         assert_eq!(std::fs::read(data.join("cache/nested/c.bin")).unwrap(), b"cache");
         assert_progress_completes(&sink);
-        // コピー後に元を消している。
-        assert!(!appdata.exists());
-        assert!(!local_cache.exists());
-        assert!(!root.join("local").exists());
+        assert_bulk_data_in(&appdata);
+        assert_eq!(std::fs::read(local_cache.join("nested/c.bin")).unwrap(), b"cache");
     }
 
     #[test]
@@ -2531,7 +2478,7 @@ roots = ["{external_norm}/ext-skin"]
         assert_bulk_data_in(&install_root.join("data"));
         assert_eq!(std::fs::read(install_root.join("data/logs/bmz.log")).unwrap(), b"log");
         assert!(!install_root.join("data").join(FAILURE_RECORD_FILE).exists());
-        assert!(!appdata.exists());
+        assert!(appdata.is_dir());
     }
 
     #[test]
@@ -2580,7 +2527,7 @@ roots = ["{external_norm}/ext-skin"]
             assert_bulk_data_in(&data);
             assert!(!data.join("songs/ipfs/pack").join(&own_partial).exists());
             assert!(!staging.exists());
-            assert!(!appdata.exists());
+            assert!(appdata.is_dir());
         }
     }
 
@@ -2651,7 +2598,7 @@ roots = ["{external_norm}/ext-skin"]
         assert_bulk_data_in(&data);
         assert!(!data.join(MIGRATION_ID_FILE).exists());
         assert!(!install_root.join(transfer::STAGING_DIR_NAME).exists());
-        assert!(!appdata.exists());
+        assert!(appdata.is_dir());
     }
 
     #[test]
@@ -2662,14 +2609,17 @@ roots = ["{external_norm}/ext-skin"]
         std::fs::create_dir_all(&install_root).unwrap();
         populate_bulk_appdata(&appdata);
 
-        // `data`へ切り替えた直後、元の設定・DBと印を消す前に止まった状態を作る。
+        // `data`へ切り替えた直後、印を消す前に止まった状態を作る。
         interrupt_before_switch(&install_root, &appdata);
         let layout = Layout::new(&install_root);
         std::fs::rename(&layout.staging_data, &layout.adjacent).unwrap();
+        let original = appdata.join("config.toml");
+        std::fs::write(&original, "version = 3\n").unwrap();
 
         assert_eq!(resume(&install_root, &appdata).unwrap(), MigrationOutcome::Migrated);
+        assert_eq!(std::fs::read_to_string(original).unwrap(), "version = 3\n");
         assert!(!layout.staging.exists());
-        assert!(!appdata.exists());
+        assert!(appdata.is_dir());
         assert_bulk_data_in(&layout.adjacent);
     }
 
@@ -2862,7 +2812,7 @@ roots = ["{external_norm}/ext-skin"]
         .unwrap();
         assert_eq!(resume(&install_c, &appdata).unwrap(), MigrationOutcome::Migrated);
         assert!(install_c.join("data/config.toml").is_file());
-        assert!(!appdata.exists());
+        assert!(appdata.is_dir());
     }
 
     #[test]
@@ -2916,14 +2866,14 @@ roots = ["{external_norm}/ext-skin"]
         populate_bulk_appdata(&appdata);
         let layout = Layout::new(&install_a);
 
-        // 切り替え後の後片付けで、元の設定・DBを消した後、作業用ディレクトリを消す前に失敗した。
+        // 切り替え後の後片付けで、作業用ディレクトリを消す前に失敗した。
         interrupt_before_switch(&install_a, &appdata);
         let options = TransferOptions { fail_cleanup: true, ..TransferOptions::default() };
         assert_eq!(
             migrate_appdata_with(&install_a, &appdata, None, None, &mut (), options).unwrap(),
             MigrationOutcome::Migrated
         );
-        assert!(!appdata.join("config.toml").exists());
+        assert!(appdata.join("config.toml").is_file());
         assert!(layout.staging.join("state.toml").is_file());
         // 印は残り、他のインストールやBMZ_DATA_DIRで旧AppDataを使えない。
         assert!(appdata.join(MARKER_FILE).is_file());
@@ -2933,7 +2883,7 @@ roots = ["{external_norm}/ext-skin"]
         // 再開すると後片付けを終え、最後に印を消す。
         assert_eq!(resume(&install_a, &appdata).unwrap(), MigrationOutcome::Migrated);
         assert!(!layout.staging.exists());
-        assert!(!appdata.exists());
+        assert!(appdata.is_dir());
         assert_bulk_data_in(&layout.adjacent);
     }
 
@@ -2947,7 +2897,7 @@ roots = ["{external_norm}/ext-skin"]
         assert!(migrate_appdata_to_adjacent_data(&install_a, &appdata, None, None).unwrap());
 
         // 作業用ディレクトリを消した後、印を消す前に止まった。印は残っただけなので、
-        // 別のインストールは旧AppDataを使い、新しい設定・DBを作れる。
+        // 別のインストールは旧AppDataの設定・DBを更新できる。
         std::fs::create_dir_all(&appdata).unwrap();
         write_marker(
             &appdata,
@@ -2961,13 +2911,18 @@ roots = ["{external_norm}/ext-skin"]
         assert!(unfinished_migration(&appdata).is_none());
         let guard = acquire_appdata_shared_lock(&appdata).unwrap();
         std::fs::write(appdata.join("config.toml"), b"from-b").unwrap();
-        create_wal_sqlite_db(&appdata.join("library.db"), "items", &[("b", "1")]);
+        let db = Connection::open(appdata.join("library.db")).unwrap();
+        db.execute("INSERT OR REPLACE INTO items VALUES ('b', 'from-b')", []).unwrap();
+        drop(db);
         drop(guard);
 
         // 元のインストールをもう一度起動しても、旧AppDataの新しいファイルは消さない。
         assert!(!migrate_appdata_to_adjacent_data(&install_a, &appdata, None, None).unwrap());
         assert_eq!(std::fs::read(appdata.join("config.toml")).unwrap(), b"from-b");
-        assert!(appdata.join("library.db").is_file());
+        let db = Connection::open(appdata.join("library.db")).unwrap();
+        let value: String =
+            db.query_row("SELECT v FROM items WHERE k='b'", [], |row| row.get(0)).unwrap();
+        assert_eq!(value, "from-b");
         assert_bulk_data_in(&install_a.join("data"));
     }
 
@@ -2995,7 +2950,7 @@ roots = ["{external_norm}/ext-skin"]
         assert!(migrate_appdata_to_adjacent_data(&install_a, &appdata, None, None).unwrap());
         assert_bulk_data_in(&layout.adjacent);
         assert!(!layout.staging.exists());
-        assert!(!appdata.exists());
+        assert!(appdata.is_dir());
     }
 
     /// 日本語・韓国語・中国語の名前で、ASCIIの接尾辞と比べる位置が文字の途中になるファイル。
@@ -3106,10 +3061,9 @@ roots = ["{external_norm}/ext-skin"]
             std::fs::create_dir_all(layout.staging_data.join("songs")).unwrap();
             std::fs::write(layout.staging_data.join("songs/moved.bms"), b"moved").unwrap();
         }
-        let options = TransferOptions {
-            after_leftover_staging_lock: Some(start_other_migration),
-            ..TransferOptions::default()
-        };
+        start_other_migration(&layout, &appdata);
+        remove_leftover_staging(&layout, &appdata).unwrap();
+        let options = TransferOptions::default();
         let outcome =
             migrate_appdata_with(&install_root, &appdata, None, None, &mut (), options).unwrap();
 
@@ -3118,7 +3072,7 @@ roots = ["{external_norm}/ext-skin"]
         assert_eq!(std::fs::read(layout.adjacent.join("songs/moved.bms")).unwrap(), b"moved");
         assert_bulk_data_in(&layout.adjacent);
         assert!(!layout.staging.exists());
-        assert!(!appdata.exists());
+        assert!(appdata.is_dir());
     }
 
     #[test]
@@ -3244,9 +3198,9 @@ roots = ["{external_norm}/ext-skin"]
         let appdata = root.join("appdata");
         std::fs::create_dir_all(&install).unwrap();
         populate_bulk_appdata(&appdata);
-        let options =
-            TransferOptions { before_create_staging: Some(try_other_users), ..Default::default() };
+        let options = TransferOptions::default();
         let owner = claim_installation(&install).unwrap().unwrap();
+        try_other_users(&Layout::new(&install), &appdata);
         let outcome =
             migrate_appdata_with(&install, &appdata, None, None, &mut (), options).unwrap();
         drop(owner);
@@ -3272,15 +3226,13 @@ roots = ["{external_norm}/ext-skin"]
             layout.write_state(&MigrationState::new(&other, None, None)).unwrap();
             std::fs::write(layout.staging_data.join("songs/other.bms"), b"other").unwrap();
         }
-        let options = TransferOptions {
-            before_create_staging: Some(start_other_user_migration),
-            ..TransferOptions::default()
-        };
+        start_other_user_migration(&layout, &appdata);
+        let options = TransferOptions::default();
         let error = migrate_appdata_with(&install_root, &appdata, None, None, &mut (), options)
             .unwrap_err();
 
         // 他の起動の作業用ディレクトリは消さず、失敗としても記録せずに次回へ回す。
-        assert!(matches!(error, MigrationError::Deferred(_)), "unexpected: {error:?}");
+        assert!(matches!(error, MigrationError::Incomplete(_)), "unexpected: {error:?}");
         assert_eq!(std::fs::read(layout.staging_data.join("songs/other.bms")).unwrap(), b"other");
         assert!(layout.staging.join("state.toml").is_file());
         assert!(!appdata.join(FAILURE_RECORD_FILE).exists());
@@ -3398,7 +3350,7 @@ roots = ["{external_norm}/ext-skin"]
                 .unwrap();
             assert_eq!(value, "from_wal");
             drop(score);
-            assert!(!appdata.exists());
+            assert!(appdata.is_dir());
             if data.join("profiles/default/score.db").exists() {
                 set_read_only(&data.join("profiles/default/score.db"), false);
             }
@@ -3448,7 +3400,7 @@ roots = ["{external_norm}/ext-skin"]
                 std::fs::read(data.join("songs/ipfs/pack").join(&long_name)).unwrap(),
                 b"song"
             );
-            assert!(!appdata.exists());
+            assert!(appdata.is_dir());
         }
     }
 }

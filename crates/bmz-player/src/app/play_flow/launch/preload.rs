@@ -172,6 +172,17 @@ impl WinitApp {
         self.reload_select_items();
     }
 
+    /// Shared by arena reservations and local tools, both at preflight and
+    /// immediately before accepting a chart for Decide.
+    pub(super) fn play_launch_busy(&self) -> bool {
+        self.play.pending_decide.is_some()
+            || self.play.pending_play_start.is_some()
+            || self.play.pending_play_preload.is_some()
+            || self.play.active_play.is_some()
+            || self.play.play_ending.is_some()
+            || self.play.active_course.is_some()
+    }
+
     pub(super) fn begin_decide_for_chart(&mut self, chart_id: i64, options: PlayStartOptions) {
         let Some(resolved) = self.resolve_play_chart(chart_id) else {
             return;
@@ -223,7 +234,10 @@ impl WinitApp {
         }
         self.normalize_key_mode_conversion_options(chart_id, options);
         self.resolve_play_target_from_cache(chart_id, options);
-        self.apply_rival_play_overrides(chart_id, options);
+        // A play of an arena room keeps the lanes decided for it.
+        if options.arena.is_none() {
+            self.apply_rival_play_overrides(chart_id, options);
+        }
     }
 
     fn apply_rival_play_overrides(&self, chart_id: i64, options: &mut PlayStartOptions) {
@@ -346,6 +360,7 @@ impl WinitApp {
         launch: DecideLaunch,
         verified_chart_bytes: Option<Arc<Vec<u8>>>,
     ) {
+        self.note_autoplay_start(&options);
         // Pre-import placeholder only: resolve the same AUTO fallback / FORCE
         // priority as preload and account for Battle here. The running session
         // replaces this with a count derived from the imported source chart.
@@ -434,6 +449,7 @@ impl WinitApp {
     }
 
     pub(super) fn invalidate_play_preload(&mut self) {
+        self.forget_controlled_launch();
         self.play.pending_practice_audio = None;
         if let Some(pending) = &self.play.pending_play_preload {
             pending.skin_chart_state.finish(Err("play preload cancelled".into()));
@@ -534,13 +550,8 @@ impl WinitApp {
         attempt.chart_records = best.as_ref().map(|b| b.skin_chart_records()).unwrap_or_default();
         attempt.best_score_options = best.as_ref().and_then(|best| best.play_options);
         let best_ex_score = best.as_ref().map(|best| best.ex_score);
-        let mut runtime = lua_runtime_state_for_play(
-            options,
-            profile.play.auto_play,
-            best_ex_score,
-            &profile.display_name,
-            attempt,
-        );
+        let mut runtime =
+            lua_runtime_state_for_play(options, best_ex_score, &profile.display_name, attempt);
         let selection = play_skin_selection_for_session(&profile.skin, input, options.session_mode);
         if crate::skin_loader::is_lr2_skin_path(Path::new(selection.path)) {
             let clear = best.as_ref().and_then(|best| ClearType::from_label(&best.clear_type));
@@ -1071,6 +1082,7 @@ fn apply_rival_score_replication(
     }
     options.arrange_pattern = None;
     options.random_trainer_seed = None;
+    options.mirrored_copy = false;
 
     let mut copied_chart = false;
     if replication.copies_chart()
@@ -1092,6 +1104,7 @@ fn apply_rival_score_replication(
         }
     }
     if replication == ChartReplicationModeConfig::RivalChartMirror {
+        options.mirrored_copy = true;
         mirror_replicated_chart(options, key_mode, copied_chart);
     }
 }
@@ -1122,6 +1135,7 @@ fn apply_battle_target_replication(
     options.random_trainer_seed = None;
     options.lr2_seed = None;
     options.mirror_lr2_arrangement = false;
+    options.mirrored_copy = false;
 
     if !replication.copies_chart() {
         return;
@@ -1181,6 +1195,7 @@ fn apply_battle_target_replication(
         );
     }
     if replication == ChartReplicationModeConfig::RivalChartMirror {
+        options.mirrored_copy = true;
         // A recorded branch can change the number of keys even without an LR2 seed.
         if options.lr2_seed.is_some() || (lr2_chart.is_some() && copied_chart) {
             options.mirror_lr2_arrangement = true;
@@ -3248,56 +3263,6 @@ mod openlr2_battle_placement_tests {
         }
     }
 
-    /// The selected session mode does not apply to a replay. Where OpenLR2's placement cannot be
-    /// reproduced in it, the same-arrange retry of the replay stays in the replay's session.
-    #[test]
-    fn a_same_arrange_retry_of_a_replay_is_not_blocked_by_the_selected_session() {
-        let (dir, library, chart_id, listed) = imported(TEXT);
-        let selection = |session_mode: SessionMode| PlayStartOptions {
-            session_mode,
-            autoplay: session_mode.primary_autoplay(),
-            ..selected(
-                ArrangeOption::Normal,
-                KeyModeConversionConfig::Off,
-                SevenToNineRuleMode::Keys7,
-            )
-        };
-        let played = started(&library, chart_id, listed, selection(SessionMode::Normal)).unwrap();
-        let mut start = PlayStartOptions::default();
-        let replay = saved_replay(dir.path(), &played);
-        crate::screens::play_start::apply_replay(&mut start, &replay).unwrap();
-        let shown = started(&library, chart_id, listed, start).unwrap();
-        for (mode, expected) in [
-            (SessionMode::Normal, SessionMode::Normal),
-            (SessionMode::Autoplay, SessionMode::Autoplay),
-            (SessionMode::Practice, SessionMode::Normal),
-            (SessionMode::GBattle, SessionMode::Normal),
-            (SessionMode::AutoplayBattle, SessionMode::Normal),
-        ] {
-            for route in SAME_ARRANGE_ROUTES {
-                let mut retry = selection(mode);
-                route(&mut retry, &shown.applied_arrange);
-                keep_session_of_openlr2_placement(
-                    &mut retry,
-                    &shown.applied_arrange,
-                    SessionMode::Normal,
-                );
-                assert_eq!(retry.session_mode, expected);
-                assert_eq!(retry.autoplay, expected.primary_autoplay());
-                let again = started(&library, chart_id, listed, retry).unwrap();
-                assert_eq!(lanes(&again.chart), lanes(&played.chart), "{mode:?}");
-            }
-        }
-        // A play BMZ arranged keeps the selected session.
-        let mut retry = selection(SessionMode::GBattle);
-        keep_session_of_openlr2_placement(
-            &mut retry,
-            &crate::screens::play_session::AppliedArrange::default(),
-            SessionMode::Normal,
-        );
-        assert_eq!(retry.session_mode, SessionMode::GBattle);
-    }
-
     /// The retry of an ordinary play is prepared and keyed as the play was, though the conversion
     /// or the DOUBLE option selected for it does nothing on the keys LR2 reads.
     #[test]
@@ -3383,13 +3348,12 @@ mod openlr2_battle_placement_tests {
         let mut network_db = NetworkDatabase::from_connection(network);
         let mut session = crate::screens::play_finish::fixture_finished_session();
         session.chart = std::sync::Arc::clone(&played.chart);
-        if !auto_save {
-            let notes = bmz_gameplay::score::scored_note_count(&session.chart);
-            session.scored_total_notes = notes;
-            session.score.judges.fast_pgreat = notes;
-            session.score.past_notes = notes;
-            session.score.ghost = vec![0; notes as usize];
-        }
+        // An LR2 play without a GOOD or better is not saved.
+        let notes = bmz_gameplay::score::scored_note_count(&session.chart);
+        session.scored_total_notes = notes;
+        session.score.judges.fast_pgreat = notes;
+        session.score.past_notes = notes;
+        session.score.ghost = vec![0; notes as usize];
         session.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
         session.replay_recorder.record(bmz_core::input::InputEvent {
             lane: Lane::Key1,

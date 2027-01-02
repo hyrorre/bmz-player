@@ -85,7 +85,7 @@ pub use help::{
 };
 pub use model::{
     Command, CourseCommand, DataCommand, IrCommand, ParsedCommand, ProfileCommand, ReplayCommand,
-    RivalAction, SongsCommand, TableCommand,
+    RivalAction, SongsCommand, TableCommand, TableImportOptions,
 };
 pub use options::AppOptions;
 pub use parse::{parse_cli_command, parse_command};
@@ -94,5 +94,7 @@ mod overrides;
 #[cfg(test)]
 #[path = "cli/tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(crate) use overrides::effective_options;
 pub(crate) use overrides::print_effective_with_profile;
 pub use overrides::{PlayOverrides, WindowOverrides, print_effective};

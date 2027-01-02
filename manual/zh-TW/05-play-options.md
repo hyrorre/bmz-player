@@ -134,7 +134,7 @@ S-RANDOM 等逐個分配音符的排列，可能使譜面與原本形狀差異�
 | beatoraja | 與 beatoraja 相同的規則（初始設定） |
 | LR2oraja | 接近 LR2 的規則。與 LR2oraja Endless Dream 的行為相同 |
 | DX | 與 LR2oraja Endless Dream 的 DX MODE 相同的規則 |
-| LR2 | 接近 LR2 本體的判定（與 OpenLR2 保持一致）。成績和重播只儲存在這台電腦上，不會傳送到 IR |
+| LR2 | 接近 LR2 本體的判定（與 OpenLR2 保持一致）。成績和重播儲存在這台電腦上。僅當 BMS-IR 接受時，才會把符合條件的單曲成績傳送到 BMS-IR，不會傳送到其他 IR |
 
 在 **F1 → 遊玩 → 計分規則** 中可以選擇包括 LR2 在內的多種規則。手動遊玩單曲或觀看單曲重播後，在結算畫面按 **F7** 可切換顯示各規則的成績。
 所有規則都使用依主要規則載入的譜面。用來比較的成績不會儲存。
@@ -166,6 +166,9 @@ S-RANDOM 等逐個分配音符的排列，可能使譜面與原本形狀差異�
 | AUTOPLAY | 自動演奏。不儲存成績 |
 | AUTOPLAY BATTLE | 在對戰畫面中自動演奏。不儲存成績 |
 | [G-BATTLE](09-features.md#g-battle) | 以已儲存的重播或 IR 成績為對手進行對戰 |
+
+選擇 AUTOPLAY 或 AUTOPLAY BATTLE 開始遊玩後，回到選曲畫面時會恢復為 NORMAL。PRACTICE 和 G-BATTLE 會維持不變。
+如果外觀的選曲畫面有 AUTO 或 PRACTICE 按鈕，按鈕只對這一次開始有效，不會改變此設定。
 
 ## 不儲存成績的情況
 

@@ -504,7 +504,7 @@ impl Simulation {
             play.score_key,
             play.practice_mode,
             play.score_save_disabled,
-            session.assist.score_update_enabled(),
+            session.result_assist().score_update_enabled(),
         );
         snapshot.skin_events = self.skin_events.clone();
         snapshot.fadeout_elapsed_ms = self

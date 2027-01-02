@@ -1,8 +1,8 @@
 use super::*;
 
 impl WgpuRenderer {
-    pub(in crate::renderer) fn new_with_fallbacks<T, D>(
-        (window, display): (T, D),
+    pub(in crate::renderer) fn new_with_fallbacks<T>(
+        target: impl Fn() -> RenderTarget<T>,
         size: SurfaceSize,
         present_mode: WgpuPresentMode,
         frame_latency_mode: WgpuFrameLatencyMode,
@@ -11,12 +11,11 @@ impl WgpuRenderer {
         default_font_search_paths: Vec<PathBuf>,
     ) -> Result<Self>
     where
-        T: Into<wgpu::SurfaceTarget<'static>> + Clone,
-        D: wgpu::wgt::WgpuHasDisplayHandle + Clone,
+        T: Into<wgpu::SurfaceTarget<'static>>,
     {
         try_backend_candidates(backend, wgpu::Instance::enabled_backend_features(), |candidate| {
             Self::new(
-                RenderTarget::Window(window.clone(), Box::new(display.clone())),
+                target(),
                 size,
                 present_mode,
                 frame_latency_mode,
@@ -27,7 +26,7 @@ impl WgpuRenderer {
         })
     }
 
-    pub(in crate::renderer) fn new<T>(
+    fn new<T>(
         target: RenderTarget<T>,
         size: SurfaceSize,
         present_mode: WgpuPresentMode,
@@ -72,11 +71,12 @@ impl WgpuRenderer {
         // されるので、アダプタが報告する上限まで広げて取得する。
         let adapter_limits = adapter.limits();
         let required_limits = if adapter_info.backend == wgpu::Backend::Gl {
-            // BMZ and egui use render passes with uniform buffers and sampled textures.
-            // GLES 3.0 can have no storage bindings or compute support.
-            wgpu::Limits::downlevel_webgl2_defaults()
-                .using_resolution(adapter_limits.clone())
-                .using_alignment(adapter_limits.clone())
+            let compute = surface.is_none()
+                && adapter
+                    .get_downlevel_capabilities()
+                    .flags
+                    .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS);
+            gl_device_limits(&adapter_limits, compute)
         } else {
             wgpu::Limits {
                 max_texture_dimension_2d: adapter_limits.max_texture_dimension_2d,
@@ -162,9 +162,11 @@ impl WgpuRenderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: config.format,
-                // Readback exports convert this target to NV12 in a compute pass. The
-                // DX12 NVENC path copies it directly and keeps the original usage.
-                usage: if prefer_bgra_on_dx12 {
+                // Only the NV12 compute pass samples this target. DX12 NVENC
+                // copies it directly, and GLES 3.0 uses RGBA readback.
+                usage: if prefer_bgra_on_dx12
+                    || device.limits().max_compute_invocations_per_workgroup == 0
+                {
                     config.usage
                 } else {
                     config.usage | wgpu::TextureUsages::TEXTURE_BINDING
@@ -310,6 +312,20 @@ impl WgpuRenderer {
     }
 }
 
+fn gl_device_limits(adapter: &wgpu::Limits, compute: bool) -> wgpu::Limits {
+    let adjusted = |limits: wgpu::Limits| {
+        limits.using_resolution(adapter.clone()).using_alignment(adapter.clone())
+    };
+    if compute {
+        let limits = adjusted(wgpu::Limits::downlevel_defaults());
+        if limits.check_limits(adapter) {
+            return limits;
+        }
+    }
+    // Window rendering and RGBA readback need no storage buffers or compute shaders.
+    adjusted(wgpu::Limits::downlevel_webgl2_defaults())
+}
+
 fn try_backend_candidates<T>(
     requested: WgpuBackend,
     enabled: wgpu::Backends,
@@ -364,6 +380,35 @@ mod tests {
             assert_eq!(chosen, WgpuBackend::Gl);
             assert_eq!(attempted, [WgpuBackend::Vulkan, WgpuBackend::Gl]);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn auto_falls_back_to_gl_after_a_vulkan_failure_or_when_vulkan_is_not_built() {
+        for enabled in [wgpu::Backends::VULKAN | wgpu::Backends::GL, wgpu::Backends::GL] {
+            let mut attempts = Vec::new();
+            let selected = try_backend_candidates(WgpuBackend::Auto, enabled, |candidate| {
+                attempts.push(candidate);
+                anyhow::ensure!(candidate != WgpuBackend::Vulkan, "no Vulkan adapter");
+                Ok(candidate)
+            })
+            .unwrap();
+            assert_eq!(selected, WgpuBackend::Gl);
+            if enabled.contains(wgpu::Backends::VULKAN) {
+                assert_eq!(attempts, [WgpuBackend::Vulkan, WgpuBackend::Gl]);
+            } else {
+                assert_eq!(attempts, [WgpuBackend::Gl]);
+            }
+        }
+    }
+
+    #[test]
+    fn gl_requests_compute_only_for_compatible_offscreen_devices() {
+        let full = wgpu::Limits::downlevel_defaults();
+        let limited = wgpu::Limits::downlevel_webgl2_defaults();
+        assert_eq!(gl_device_limits(&full, true), full);
+        assert_eq!(gl_device_limits(&full, false), limited);
+        assert_eq!(gl_device_limits(&limited, true), limited);
     }
 
     #[test]

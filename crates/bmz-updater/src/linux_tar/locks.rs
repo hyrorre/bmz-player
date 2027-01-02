@@ -58,6 +58,16 @@ pub enum Startup {
 /// started again by [`Startup::Restart`]; it then runs even when its version and the package
 /// still disagree.
 pub fn startup(root: &Path, version: &str, restarted: bool) -> Result<Startup> {
+    let mut status = startup_deferred(root, version, restarted)?;
+    if let Startup::Running { lock: Some(_), notice, .. } = &mut status {
+        *notice = take_notice(root);
+    }
+    Ok(status)
+}
+
+/// Like [`startup`], but leave the notice on disk until [`take_notice`].
+/// CLI commands, viewers and child processes cannot show the update dialog.
+pub fn startup_deferred(root: &Path, version: &str, restarted: bool) -> Result<Startup> {
     let Some(locks) = Locks::open(root)? else {
         return Ok(Startup::Running { lock: None, notice: None, warning: None });
     };
@@ -85,9 +95,8 @@ pub fn startup(root: &Path, version: &str, restarted: bool) -> Result<Startup> {
     if let Err(error) = apply::prune_stale_jobs(root) {
         warning.get_or_insert_with(|| format!("could not remove unused update files: {error:#}"));
     }
-    let notice = take_notice(root);
     locks.update.unlock()?;
-    Ok(Startup::Running { lock: Some(locks.instance), notice, warning })
+    Ok(Startup::Running { lock: Some(locks.instance), notice: None, warning })
 }
 
 /// Finishes or undoes an interrupted update when no BMZ process of the package runs and no
@@ -129,7 +138,7 @@ pub(super) fn write_notice(root: &Path, notice: &Notice) -> Result<()> {
 }
 
 /// Reads and removes the notice. A notice that cannot be read is dropped.
-fn take_notice(root: &Path) -> Option<Notice> {
+pub fn take_notice(root: &Path) -> Option<Notice> {
     let path = root.join(NOTICE);
     crate::manifest::reject_link(&path).ok()?;
     let bytes = std::fs::read(&path).ok()?;

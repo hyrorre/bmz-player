@@ -555,8 +555,12 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                     if !self.select_navigation_pending() {
                         self.advance_select_option_session();
                         self.update_select_option_panel();
-                        self.advance_select_hold_move(Instant::now());
-                        self.advance_select_ir_battle_hold();
+                        if self.arena_select_locked() {
+                            self.clear_select_hold();
+                        } else {
+                            self.advance_select_hold_move(Instant::now());
+                            self.advance_select_ir_battle_hold();
+                        }
                         self.advance_select_analog_scroll();
                         self.advance_detail_value_repeat();
                     }
@@ -583,6 +587,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 self.advance_decide_transition();
                 self.advance_play_ending();
                 self.advance_result_exit();
+                self.poll_play_control();
                 let transition_us = instant_elapsed_us_u64(transition_start);
                 let egui_start = Instant::now();
                 let song_scan_status = self.active_song_scan_text();
@@ -593,6 +598,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 }
                 let consume_active_play_start = Instant::now();
                 self.consume_active_play();
+                self.publish_playback_events();
                 let consume_active_play_us = instant_elapsed_us_u64(consume_active_play_start);
                 let scene_start = Instant::now();
                 let scene_profile = self.render_current_scene(song_scan_status.as_deref());
@@ -684,6 +690,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppUserEvent) {
         match event {
             AppUserEvent::ChartQuery(request) => request.capture(self),
+            AppUserEvent::PlayControl(request) => request.dispatch(self),
             AppUserEvent::LatencyProbe(ticket) => {
                 self.update_event_loop_probe_context();
                 if let Some(probe) = &mut self.event_loop_probe {
@@ -912,6 +919,7 @@ impl WinitApp {
             return;
         }
         self.integrations.exit_prepared = true;
+        self.integrations.playback = None;
         self.ui.video_export.shutdown();
         #[cfg(target_os = "linux")]
         {

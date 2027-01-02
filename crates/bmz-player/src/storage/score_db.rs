@@ -86,6 +86,7 @@ pub use database_delete::{
     LocalChartScoreDeletionOutcome, execute_local_chart_score_deletion,
     reconcile_deleted_local_scores_with_network_db,
 };
+pub(crate) use database_delete::{ChartScoreDeletion, ChartScoreDeletionChanged};
 use reconcile::*;
 pub(super) use rows::player_stats_from_row;
 use rows::*;
@@ -93,6 +94,11 @@ use write::*;
 
 pub struct ScoreDatabase {
     conn: Connection,
+}
+
+// Only compare versions read on the same connection, with no intervening local writes.
+fn data_version(conn: &Connection) -> Result<i64> {
+    Ok(conn.pragma_query_value(None, "data_version", |r| r.get(0))?)
 }
 
 impl ScoreDatabase {
@@ -226,7 +232,7 @@ pub struct ChartUpdateTimes {
     pub score: Vec<i64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ScoreKey {
     pub chart_sha256: [u8; 32],
     pub ln_policy: LnScorePolicy,

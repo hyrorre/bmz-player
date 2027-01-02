@@ -275,6 +275,16 @@ pub struct Score {
     pub wins: u32,
 }
 
+/// Where the match stood when an attempt settled, as the host decided it. The room can have
+/// moved on to another match by the time a device that was away learns of the attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    /// The round the attempt was.
+    pub round: u32,
+    /// The rounds won, this attempt included.
+    pub scores: Vec<Score>,
+}
+
 /// A finished round of the match.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoundRecord {
@@ -288,6 +298,9 @@ pub struct RoundRecord {
     /// Who played the round: the seats and entries when its start procedure began.
     #[serde(default)]
     pub participants: Vec<Participant>,
+    /// The rounds won as of this one (`Standing.scores`). `None`: the host did not send them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scores: Option<Vec<Score>>,
 }
 
 /// How the latest attempt that settled ended, decided or void. A void attempt is not in the
@@ -301,6 +314,9 @@ pub struct SettledRecord {
     /// Who played the attempt: the seats and entries when its start procedure began.
     #[serde(default)]
     pub participants: Vec<Participant>,
+    /// `None`: the host did not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
 }
 
 /// The state of the room, decided by the host and sent to everyone.

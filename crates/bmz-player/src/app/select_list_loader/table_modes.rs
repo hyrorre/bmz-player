@@ -99,6 +99,22 @@ fn kaleid_owned_keys_and_difficulty_jump_respect_the_enabled_library() {
     request.action = SelectListAction::EnterDifficulty { path, difficulty: 5 };
     assert!(load(&request).unwrap().prepared.is_none());
 
+    // A hash jump reaches the other HYPER even with the NORMAL/5K parent filters.
+    let path = same_folder_path(&crate::paths::normalize_library_path(&root.to_string_lossy()));
+    let sha256 = Sha256::digest(std::fs::read(root.join("Hyper.bms")).unwrap()).into();
+    let chart_id =
+        boot.library_db.chart_id_by_chart_file_path(&root.join("Hyper.bms")).unwrap().unwrap();
+    request.action = SelectListAction::ShowChart {
+        path,
+        target: ChartJumpTarget::Verified { chart_id, sha256 },
+    };
+    let list = load(&request).unwrap().prepared.unwrap();
+    assert_eq!(list.mode_filter, SelectModeFilter::K5);
+    assert_eq!(list.items[list.selected_index].display_name(), "Hyper");
+    let mut titles = Vec::new();
+    list.update_folder_titles(&request.action, &[], &mut titles);
+    assert_eq!(titles[0].as_deref(), Some("Hyper"));
+
     // 同じパス・同じ有効ルートのまま、別接続からスキャンして新しい鍵盤を追加。
     std::fs::write(root.join("dp.bms"), "#PLAYER 3\n#TITLE Added\n#BPM 120\n#00129:01\n").unwrap();
     crate::storage::scan::scan_song_roots(

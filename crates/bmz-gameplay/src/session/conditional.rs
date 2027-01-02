@@ -66,6 +66,19 @@ pub fn next_evaluation(session: &GameSession) -> Option<TimeUs> {
     next_evaluation_for(&session.chart, &session.conditional)
 }
 
+/// Records the LR2 AUTO SCRATCH assist once it is settled. The comparisons inherit the
+/// primary's, as at the start.
+pub(super) fn settle_auto_scratch(session: &mut GameSession) {
+    if !session.lr2_auto_scratch_settled() {
+        return;
+    }
+    session.assist.level = session.assist.level.max(AssistLevel::Assist);
+    for comparison in &mut session.comparisons {
+        let other = &mut comparison.session;
+        other.assist.level = other.assist.level.max(AssistLevel::Assist);
+    }
+}
+
 pub(super) fn uses_ordered_timeline(chart: &PlayableChart) -> bool {
     chart.metadata.conditional.is_some()
         || !chart.metadata.free_zones.is_empty()
@@ -401,6 +414,10 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
         &session.display_only_lane_mask,
         session.opponent.independent.is_some(),
     );
+    session.gauge.enable_course_judgements(session.scored_total_notes);
+    if let Some(gauge) = &mut session.opponent.gauge {
+        gauge.enable_course_judgements(session.scored_total_notes);
+    }
     if session.result_wait_end_time.is_some() {
         session.result_wait_end_time = Some(chart.last_placement_time(true));
     }
@@ -435,6 +452,7 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
             &other.display_only_lane_mask,
             other.opponent.independent.is_some(),
         );
+        other.gauge.enable_course_judgements(other.scored_total_notes);
         other.judge.rebind_chart(&other.chart, &chart);
         cursors.restore(&mut other.judge, &chart, at);
         other.chart = chart;
@@ -456,6 +474,7 @@ pub(super) fn evaluate_opponent(opponent: &mut BattleOpponentSession, at: TimeUs
         input_count,
     ) {
         opponent.scored_total_notes = crate::score::scored_note_count(&chart);
+        opponent.gauge.enable_course_judgements(opponent.scored_total_notes);
         opponent.chart = Arc::new(chart);
     }
 }

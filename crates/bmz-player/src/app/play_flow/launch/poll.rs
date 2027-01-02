@@ -433,6 +433,7 @@ impl WinitApp {
     }
 
     pub(super) fn show_play_load_error(&mut self, error: &str) {
+        self.arena_load_failed();
         let text = Localizer::new(self.boot.profile_config.ui.locale());
         let mut args = FluentArgs::new();
         // The overlay has no automatic wrapping. Put error-chain contexts on
@@ -501,6 +502,7 @@ impl WinitApp {
             return;
         }
         self.discard_cli_play_on_select();
+        self.reset_autoplay_session_mode_on_select();
         self.reload_select_items();
         self.reload_skin_for_scene_entry(SkinKind::Select);
         self.restart_select_scene_timers();
@@ -538,10 +540,11 @@ impl WinitApp {
         let random_trainer_seed = self.select.random_trainer.arrange_seed(option_seeds.p1);
         let seed = self.boot.profile_config.cli_seed();
         let cli_auto_scratch = self.boot.profile_config.cli_auto_scratch();
+        let session_mode = self.select.session_mode_once.unwrap_or(self.select.session_mode);
         let mut options = PlayStartOptions {
             score_save_disabled: cli_auto_scratch,
-            session_mode: self.select.session_mode,
-            autoplay: self.select.session_mode.primary_autoplay(),
+            session_mode,
+            autoplay: session_mode.primary_autoplay(),
             assist: self.boot.profile_config.play.assist,
             gauge: Some(self.select.gauge_option),
             gauge_auto_shift: self.select.gauge_auto_shift_option,
@@ -551,16 +554,10 @@ impl WinitApp {
             double_option: self.select.double_option,
             hs_fix: self.select.hs_fix_option,
             target: self.select.target_option,
-            arrange_seed: Some(
-                seed.map_or(i64::from(option_seeds.p1.value()), |s| (s & 0xff_ffff) as i64),
-            ),
-            arrange_seed_2p: seed
-                .map(|s| ((s >> 24) & 0xff_ffff) as i64)
-                .or_else(|| option_seeds.p2.map(|seed| i64::from(seed.value()))),
+            arrange_seed: Some(i64::from(option_seeds.p1.value())),
+            arrange_seed_2p: option_seeds.p2.map(|seed| i64::from(seed.value())),
             random_trainer_seed,
-            bms_random_seed: Some(
-                seed.unwrap_or_else(crate::random_option_seed::fresh_bms_random_seed),
-            ),
+            bms_random_seed: Some(crate::random_option_seed::fresh_bms_random_seed()),
             key_mode_conversion: self.boot.profile_config.play.key_mode_conversion,
             seven_to_nine_pattern: self.boot.profile_config.play.seven_to_nine_pattern,
             seven_to_nine_type: self.boot.profile_config.play.seven_to_nine_type,
@@ -574,6 +571,9 @@ impl WinitApp {
             lr2_placement: crate::screens::play_session::Lr2PlacementMode::Auto,
             ..Default::default()
         };
+        if let Some(seed) = seed {
+            options.fix_seed(seed);
+        }
         options.assist.auto_scratch |= cli_auto_scratch;
         crate::screens::play_start::apply_freq_option(&mut options, freq_semitones);
         options.freq_audio_mode = self.boot.profile_config.play.freq_audio_mode;

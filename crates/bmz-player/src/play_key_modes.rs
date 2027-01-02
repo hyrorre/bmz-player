@@ -87,14 +87,21 @@ pub(crate) fn playback_source_mode(
     rule: bmz_gameplay::rule::RuleMode,
     version: bmz_chart::import::Lr2ReadVersion,
 ) -> SourceKeyMode {
-    if chart.metadata.lr2_dsc
-        && rule == bmz_gameplay::rule::RuleMode::Lr2
-        && version == bmz_chart::import::Lr2ReadVersion::Current
-    {
+    if uses_lr2_dsc_layout(chart, rule, version) {
         SourceKeyMode::K9
     } else {
         chart.source_key_mode()
     }
+}
+
+pub(crate) fn uses_lr2_dsc_layout(
+    chart: &bmz_chart::model::PlayableChart,
+    rule: bmz_gameplay::rule::RuleMode,
+    version: bmz_chart::import::Lr2ReadVersion,
+) -> bool {
+    chart.metadata.lr2_dsc
+        && rule == bmz_gameplay::rule::RuleMode::Lr2
+        && version == bmz_chart::import::Lr2ReadVersion::Current
 }
 
 impl PlayStartOptions {

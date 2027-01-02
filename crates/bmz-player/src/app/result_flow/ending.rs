@@ -1,6 +1,15 @@
 use super::*;
 
 impl WinitApp {
+    pub(super) fn notify_replay_save_failure(&mut self, failed: bool) {
+        // Course stages share one notification when the final result is
+        // presented, after the active course has been taken.
+        if failed && self.play.active_course.is_none() {
+            let text = Localizer::new(self.boot.profile_config.ui.locale());
+            self.show_left_overlay_toast(text.text("toast-result-replay-save-failed"));
+        }
+    }
+
     pub(super) fn advance_play_ending(&mut self) {
         let Some(completion) = self.play.play_ending.as_ref().map(|ending| ending.completion)
         else {
@@ -183,10 +192,7 @@ impl WinitApp {
             }
             FinishedPlayAction::ShowResult => {}
         }
-        if finished.stored.replay_save_failed {
-            let text = Localizer::new(self.boot.profile_config.ui.locale());
-            self.show_left_overlay_toast(text.text("toast-result-replay-save-failed"));
-        }
+        self.notify_replay_save_failure(finished.stored.replay_save_failed);
         self.apply_saved_score_to_select(&finished);
         record_skin_session_play(
             &mut self.select.player_stats,
@@ -307,6 +313,13 @@ impl WinitApp {
             }
             ResultExitAction::Leave => ResultExitAction::HeldLanes,
             action => action,
+        };
+        // In an arena room every way out of the result only leaves it, also with KEY5 / KEY7
+        // held: refusing the retry there would keep the player on the result.
+        let action = if self.arena_blocks_ordinary_play() {
+            crate::app::arena_flow::state::without_retry(action)
+        } else {
+            action
         };
         match action {
             ResultExitAction::Leave => self.leave_result(),

@@ -885,3 +885,39 @@ fn chart_download_rows_use_endless_dream_progress_cells() {
     assert_eq!(progress(DownloadState::Failed), (1.0, 1));
     assert_eq!(progress(DownloadState::Cancelled), (1.0, 4));
 }
+
+#[test]
+fn only_a_start_from_the_autoplay_setting_returns_the_setting_to_normal() {
+    use crate::app::play_support::{AutoplayStartFacts, starts_setting_autoplay};
+
+    let plain = AutoplayStartFacts {
+        started: SessionMode::Autoplay,
+        setting: SessionMode::Autoplay,
+        once: false,
+        replay: false,
+        folder_autoplay: false,
+        from_cli: false,
+        viewer: false,
+    };
+    assert!(starts_setting_autoplay(plain));
+    assert!(starts_setting_autoplay(AutoplayStartFacts {
+        started: SessionMode::AutoplayBattle,
+        setting: SessionMode::AutoplayBattle,
+        ..plain
+    }));
+    for (name, facts) in [
+        ("AUTO button", AutoplayStartFacts { once: true, ..plain }),
+        (
+            "AUTO button over AUTOPLAY BATTLE",
+            AutoplayStartFacts { once: true, setting: SessionMode::AutoplayBattle, ..plain },
+        ),
+        ("NORMAL setting", AutoplayStartFacts { setting: SessionMode::Normal, ..plain }),
+        ("not an autoplay start", AutoplayStartFacts { started: SessionMode::Practice, ..plain }),
+        ("replay", AutoplayStartFacts { replay: true, ..plain }),
+        ("folder autoplay", AutoplayStartFacts { folder_autoplay: true, ..plain }),
+        ("command line", AutoplayStartFacts { from_cli: true, ..plain }),
+        ("viewer", AutoplayStartFacts { viewer: true, ..plain }),
+    ] {
+        assert!(!starts_setting_autoplay(facts), "{name}");
+    }
+}

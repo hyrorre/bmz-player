@@ -218,29 +218,32 @@ pub(super) fn list_course_entries(
     course_id: i64,
 ) -> Result<Vec<StoredCourseEntry>> {
     let mut stmt = conn.prepare(
-        "SELECT position, md5, sha256, title_hint, chart_id
+        "SELECT position, md5, sha256, title_hint, chart_id,
+                chart_id IS NOT NULL AND (sha256 <> '' OR md5 <> '') AND NOT EXISTS (
+                    SELECT 1 FROM charts c WHERE c.id = course_entries.chart_id
+                    AND CASE WHEN course_entries.sha256 <> '' THEN c.sha256 = course_entries.sha256
+                             ELSE c.md5 = course_entries.md5 END
+                ) AS stale_link
          FROM course_entries
          WHERE course_id = ?1
          ORDER BY position",
     )?;
-    let rows = stmt.query_map(params![course_id], |row| {
-        let position: i64 = row.get(0)?;
-        let md5: String = row.get(1)?;
-        let sha256: String = row.get(2)?;
-        Ok(StoredCourseEntry {
-            position: position.max(0) as usize,
-            entry: CourseEntry {
-                md5: non_empty(md5),
-                sha256: non_empty(sha256),
-                title_hint: row.get(3)?,
-                chart_id: row.get(4)?,
-            },
-        })
-    })?;
-
     let mut entries = Vec::new();
-    for row in rows {
-        entries.push(row?);
+    let mut rows = stmt.query([course_id])?;
+    while let Some(row) = rows.next()? {
+        let position: i64 = row.get(0)?;
+        let mut entry = CourseEntry {
+            md5: non_empty(row.get(1)?),
+            sha256: non_empty(row.get(2)?),
+            title_hint: row.get(3)?,
+            chart_id: row.get(4)?,
+        };
+        // Old players could leave a link pointing at a replacement chart.
+        // Resolve it for display without writing from a read-only caller.
+        if row.get::<_, bool>("stale_link")? {
+            entry.chart_id = resolve_entry_chart_id(conn, &entry)?;
+        }
+        entries.push(StoredCourseEntry { position: position.max(0) as usize, entry });
     }
     Ok(entries)
 }
@@ -252,13 +255,17 @@ pub(super) fn list_course_entries(
 /// (or MD5 fallback) replaces it.
 pub(super) fn refresh_course_entries_for_chart(
     conn: &Connection,
+    chart_id: i64,
     sha256: &str,
     md5: &str,
 ) -> Result<usize> {
+    // A link left stale by an earlier version can have neither hash of the
+    // file now at this path. The link itself is also indexed.
     let entries = course_entries_for_link_repair(
         conn,
-        "WHERE course_entries.sha256 = ?1 OR course_entries.md5 = ?2",
-        params![sha256, md5],
+        "WHERE course_entries.sha256 = ?1 OR course_entries.md5 = ?2
+            OR course_entries.chart_id = ?3",
+        params![sha256, md5, chart_id],
     )?;
     repair_course_entry_rows(conn, entries)
 }
@@ -325,48 +332,57 @@ fn stored_course_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCou
 fn resolve_entry_chart_id(conn: &Connection, entry: &CourseEntry) -> Result<Option<i64>> {
     // Prefer the same active/readable copy as playback, but retain metadata links
     // for partial replays whose unplayed stages no longer have usable files.
-    // Legacy metadata-only databases retain their historical linking behavior.
+    // Legacy databases also preserve matching metadata if a file is missing.
     if super::library_db::configured_song_roots(conn)?.is_some() {
-        let sha = if let Some(sha) = &entry.sha256 {
-            Some(sha.clone())
-        } else if let Some(id) = entry.chart_id {
-            conn.query_row("SELECT sha256 FROM charts WHERE id = ?1", [id], |row| row.get(0))
-                .optional()?
-        } else {
-            None
-        };
-        if let Some(sha) = sha {
-            return resolve_configured_entry_chart_id(conn, "sha256", &sha, entry.chart_id);
+        // A rescan can reuse a chart ID for different contents. Use the
+        // course's hash first, and derive one from the ID only for local links.
+        if let Some(sha) = &entry.sha256 {
+            return resolve_configured_entry_chart_id(conn, "sha256", sha, entry.chart_id);
         }
         if let Some(md5) = &entry.md5 {
             return resolve_configured_entry_chart_id(conn, "md5", md5, entry.chart_id);
         }
+        if let Some(id) = entry.chart_id
+            && let Some(sha) = conn
+                .query_row("SELECT sha256 FROM charts WHERE id = ?1", [id], |row| {
+                    row.get::<_, String>(0)
+                })
+                .optional()?
+        {
+            return resolve_configured_entry_chart_id(conn, "sha256", &sha, Some(id));
+        }
         return Ok(None);
     }
-    if let Some(chart_id) = entry.chart_id
-        && chart_id_has_existing_file(conn, chart_id)?
+    let (column, hash) = if let Some(hash) = &entry.sha256 {
+        ("sha256", hash)
+    } else if let Some(hash) = &entry.md5 {
+        ("md5", hash)
+    } else {
+        return Ok(entry.chart_id);
+    };
+    let preferred = conn
+        .query_row(
+            &format!("SELECT id FROM charts WHERE id = ?1 AND {column} = ?2"),
+            params![entry.chart_id, hash],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = preferred
+        && chart_id_has_existing_file(conn, id)?
     {
-        return Ok(Some(chart_id));
+        return Ok(Some(id));
     }
-    if let Some(sha256) = &entry.sha256 {
-        let candidates = chart_candidates_by_hash(conn, "sha256", sha256)?;
-        if let Some(chart_id) = candidates.existing {
-            return Ok(Some(chart_id));
-        }
-        if candidates.latest.is_some() {
-            return Ok(entry.chart_id.or(candidates.latest));
-        }
+    let candidates = chart_candidates_by_hash(conn, column, hash)?;
+    // Legacy metadata-only libraries historically fall back to MD5 when
+    // the supplied SHA-256 has no registered copy.
+    if candidates.latest.is_none()
+        && entry.sha256.is_some()
+        && let Some(md5) = &entry.md5
+    {
+        let fallback = chart_candidates_by_hash(conn, "md5", md5)?;
+        return Ok(fallback.existing.or(fallback.latest));
     }
-    if let Some(md5) = &entry.md5 {
-        let candidates = chart_candidates_by_hash(conn, "md5", md5)?;
-        if let Some(chart_id) = candidates.existing {
-            return Ok(Some(chart_id));
-        }
-        if candidates.latest.is_some() {
-            return Ok(entry.chart_id.or(candidates.latest));
-        }
-    }
-    Ok(entry.chart_id)
+    Ok(candidates.existing.or(preferred).or(candidates.latest))
 }
 
 fn resolve_configured_entry_chart_id(
@@ -441,14 +457,21 @@ fn repair_course_entry_rows(conn: &Connection, entries: Vec<CourseEntryLinkRow>)
     let mut update = conn.prepare_cached(
         "UPDATE course_entries
          SET chart_id = ?1
-         WHERE course_id = ?2 AND position = ?3",
+         WHERE course_id = ?2 AND position = ?3 AND chart_id IS ?4 AND md5 = ?5 AND sha256 = ?6",
     )?;
     for row in entries {
         let chart_id = resolve_entry_chart_id(conn, &row.entry)?;
         if chart_id == row.entry.chart_id {
             continue;
         }
-        repaired += update.execute(params![chart_id, row.course_id, row.position])?;
+        repaired += update.execute(params![
+            chart_id,
+            row.course_id,
+            row.position,
+            row.entry.chart_id,
+            row.entry.md5.as_deref().unwrap_or_default(),
+            row.entry.sha256.as_deref().unwrap_or_default()
+        ])?;
     }
     Ok(repaired)
 }
@@ -576,6 +599,65 @@ mod tests {
             }],
             release: true,
         }
+    }
+
+    #[test]
+    fn repairing_a_stale_link_does_not_clear_a_concurrent_course_import() {
+        use crate::storage::import::import_chart_file;
+        use crate::storage::library_db::LibraryDatabase;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let mut db = LibraryDatabase::open(&path).unwrap();
+        run_migrations(db.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
+        db.conn().pragma_update(None, "journal_mode", "WAL").unwrap();
+        let mut writer = LibraryDatabase::open(&path).unwrap();
+        let song = dir.path().join("new.bms");
+        std::fs::write(&song, "#TITLE New\n#BPM 120\n#00011:01\n").unwrap();
+        let chart = import_chart_file(&mut db, &song, None, None, 1).unwrap().chart_id;
+        let mut definition = course();
+        definition.entries[0].sha256 = None;
+        let id = db.upsert_course("test", &definition, 0, 1).unwrap();
+        // An older scan left the missing song linked to the replacement.
+        db.conn()
+            .execute("UPDATE course_entries SET chart_id = ?1 WHERE course_id = ?2", [chart, id])
+            .unwrap();
+        let pending = course_entries_for_link_repair(db.conn(), "", []).unwrap();
+        assert_eq!(resolve_entry_chart_id(db.conn(), &pending[0].entry).unwrap(), None);
+
+        // The user intentionally selects the new song while maintenance runs.
+        let hash = db.chart_sha256_by_chart_id(chart).unwrap().unwrap();
+        definition.entries[0].sha256 = Some(crate::storage::common::hash_to_hex(&hash));
+        definition.entries[0].md5 = None;
+        definition.entries[0].chart_id = Some(chart);
+        assert_eq!(writer.upsert_course("test", &definition, 0, 2).unwrap(), id);
+        assert_eq!(repair_course_entry_rows(db.conn(), pending).unwrap(), 0);
+        assert_eq!(writer.list_course_entries(id).unwrap()[0].entry, definition.entries[0]);
+    }
+    #[test]
+    fn a_concurrent_reimport_cannot_combine_a_public_header_and_private_entries() {
+        use crate::storage::library_db::LibraryDatabase;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let mut db = LibraryDatabase::open(&path).unwrap();
+        run_migrations(db.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
+        db.conn().pragma_update(None, "journal_mode", "WAL").unwrap();
+        let mut writer = LibraryDatabase::open(&path).unwrap();
+        let public = course();
+        let id = writer.upsert_course("test", &public, 0, 1).unwrap();
+        let mut private = course();
+        private.release = false;
+        private.entries[0].sha256 = Some("bb".repeat(32));
+        private.entries[0].md5 = None;
+        let tx = db.conn().unchecked_transaction().unwrap();
+        assert_eq!(db.course_by_id(id).unwrap().unwrap().definition, public);
+        assert_eq!(writer.upsert_course("test", &private, 0, 2).unwrap(), id);
+        assert_eq!(db.course_by_id(id).unwrap().unwrap().definition, public);
+        tx.commit().unwrap();
+        assert_eq!(db.course_by_id(id).unwrap().unwrap().definition, private);
+        assert!(db.course_by_id(i64::MAX).unwrap().is_none());
+        assert!(db.conn().is_autocommit());
     }
 
     #[test]

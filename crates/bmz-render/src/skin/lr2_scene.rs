@@ -179,8 +179,12 @@ pub(super) fn chart_items(
         };
         let y = (value * chart.height as f32).round() as i32;
         let old_y = previous_y.replace(y).unwrap_or(y);
-        let below_border =
-            state.course_result.stage_count == 0 && state.gauge_type < 3 && value < 0.8;
+        // OpenLR2 doesn't split course gauges at 80%. Their GROOVE / EASY
+        // clear at 2, also between stages and in a stage replay.
+        let below_border = state.course_result.stage_count == 0
+            && state.gauge_type < 3
+            && state.gauge_border != 2.0
+            && value < 0.8;
         if !chart.score && chart.index != i32::from(!below_border) {
             continue;
         }

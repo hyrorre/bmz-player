@@ -133,6 +133,30 @@ fn bmz_history_download_skips_legacy_local_battle_as_and_keeps_valid_scores() {
 }
 
 #[test]
+fn own_scores_with_the_lr2_rule_are_skipped_on_download() {
+    let mut db = open_score_db();
+    let network = open_network_db();
+    let mut lr2 = score_entry("lr2-1");
+    lr2.rule_mode = "Lr2".into();
+    let second = IrOwnScoreHistoryEntry { score_id: "lr2-2".into(), ..lr2.clone() };
+    let mut report = IrScoreDownloadReport::default();
+    import_ir_score_entries(
+        &mut db,
+        &network,
+        "bms-ir",
+        "account",
+        &[lr2, second],
+        false,
+        1,
+        &mut report,
+    )
+    .unwrap();
+    assert_eq!((report.imported, report.failed, report.skipped_lr2), (0, 0, 2));
+    assert_eq!(report.messages, ["2 LR2 rule scores skipped"]);
+    assert!(db.all_best_scores().unwrap().is_empty());
+}
+
+#[test]
 fn score_record_from_ir_reconstructs_unprocessed_failed_bp() {
     let mut entry = score_entry("remote-1");
     entry.clear = "Failed".to_string();

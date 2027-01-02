@@ -177,15 +177,17 @@ impl ScoreDatabase {
     }
 
     pub fn upsert_replay_slots(&mut self, records: &[ReplaySlotRecord]) -> Result<()> {
-        self.replace_replay_slots(records, &[])
+        let tx = self.conn.transaction()?;
+        Self::write_replay_slots(&tx, records, &[])?;
+        tx.commit()?;
+        Ok(())
     }
 
-    pub(in crate::storage) fn replace_replay_slots(
-        &mut self,
-        records: &[ReplaySlotRecord],
+    pub(in crate::storage) fn write_replay_slots<'a>(
+        tx: &rusqlite::Transaction<'_>,
+        records: impl IntoIterator<Item = &'a ReplaySlotRecord>,
         obsolete_imports: &[ReplaySlotRecord],
     ) -> Result<()> {
-        let tx = self.conn.transaction()?;
         for old in obsolete_imports {
             tx.execute(
                 "DELETE FROM replay_slots
@@ -206,9 +208,8 @@ impl ScoreDatabase {
             )?;
         }
         for record in records {
-            upsert_replay_slot_on(&tx, record)?;
+            upsert_replay_slot_on(tx, record)?;
         }
-        tx.commit()?;
         Ok(())
     }
 }

@@ -17,6 +17,7 @@ use bmz_core::{
     lane::{KeyMode, Lane},
     time::TimeUs,
 };
+use bmz_gameplay::gauge::LegacyCourseType;
 use bmz_gameplay::{
     judge::{
         engine::JudgeEngine,
@@ -54,6 +55,14 @@ struct Request {
     /// Also write judgements, mines and score/gauge state in the
     /// openlr2_oracle output format, stopping when the gauge closes play.
     oracle_output_path: Option<String>,
+    /// Play the oracle output as a course stage: "grade" or "other".
+    course: Option<String>,
+    /// Course stage only: the six HP values carried from the previous stage, as
+    /// decimal strings. serde_json does not read every f64 back exactly.
+    start_hp: Option<[String; 6]>,
+    /// The note count the gauge is built from, when it is not the chart's own
+    /// (OpenLR2 can count a course load differently).
+    gauge_notes: Option<u32>,
     /// Loader dump only: write `H` / `N` lines here.
     dump_path: Option<String>,
     /// LR2 random seed for a loader dump.
@@ -370,7 +379,31 @@ fn compare(req: &Request) -> Result<Value> {
         )?;
     }
     let mut oracle = match &req.oracle_output_path {
-        Some(path) => Some(oracle_out::OracleOut::new(Path::new(path), &chart, header(101)?)?),
+        Some(path) => {
+            let start_hp = match &req.start_hp {
+                Some(values) => {
+                    let mut hp = [0.0; 6];
+                    for (hp, value) in hp.iter_mut().zip(values) {
+                        *hp = value.parse()?;
+                    }
+                    Some(hp)
+                }
+                None => None,
+            };
+            let course = match req.course.as_deref() {
+                None => None,
+                Some("grade") => Some((LegacyCourseType::Grade, start_hp)),
+                Some("other") => Some((LegacyCourseType::Other, start_hp)),
+                Some(other) => bail!("unknown course type {other}"),
+            };
+            Some(oracle_out::OracleOut::new(
+                Path::new(path),
+                &chart,
+                header(101)?,
+                course,
+                req.gauge_notes,
+            )?)
+        }
         None => None,
     };
     let mut closed_at = None;
