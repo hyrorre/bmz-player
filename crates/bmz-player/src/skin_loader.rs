@@ -143,6 +143,17 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: InputKeyMode) -> Pla
     }
 }
 
+// Relative data paths can resolve to a user skin of the same name.
+// Only fall back for the actual bundled files.
+fn is_local_battle_skin(paths: &AppPaths, path: &str) -> bool {
+    paths.resolve_path_ref(path).is_ok_and(|resolved| {
+        let root = paths.default_skin_root();
+        ["battle5.json", "battle7.json"]
+            .iter()
+            .any(|name| crate::paths::same_path(&resolved, &root.join(name)))
+    })
+}
+
 /// Battle SessionMode では source 5K/7K/24K の専用スロットを使う。
 /// 専用スロットが未設定なら LOCAL BATTLE と 24K は両側を表示する標準 BATTLE を使う。
 /// 5K/7K の AUTOPLAY BATTLE と G-BATTLE は、同梱の LOCAL 専用スキンを
@@ -159,7 +170,14 @@ pub fn play_skin_selection_for_session(
     const LOCAL_5: &str = "resource:skins/default/battle5.json";
     const LOCAL_7: &str = "resource:skins/default/battle7.json";
     let local_only = |path: &str| {
-        session_mode != SessionMode::LocalBattle && matches!(path.trim(), "" | LOCAL_5 | LOCAL_7)
+        if session_mode == SessionMode::LocalBattle {
+            return false;
+        }
+        let path = path.trim();
+        if matches!(path, "" | LOCAL_5 | LOCAL_7) {
+            return true;
+        }
+        resolve_app_paths().is_ok_and(|paths| is_local_battle_skin(&paths, path))
     };
     match key_mode {
         InputKeyMode::K5 => {

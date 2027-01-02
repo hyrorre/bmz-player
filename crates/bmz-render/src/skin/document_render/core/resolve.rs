@@ -372,7 +372,7 @@ macro_rules! skin_document_render_core_resolve_methods {
                         item.id == destination.id
                     })
                     && let Some(item) =
-                        self.text_render_item_with_draw_state(text, frame, Some(state), text_state)
+                        self.destination_text_item(text, destination, frame, state, text_state)
                 {
                     return Some(vec![item]);
                 }
@@ -809,7 +809,7 @@ macro_rules! skin_document_render_core_resolve_methods {
 
             if let Some(text) = self.text.iter().find(|text| text.id == destination.id)
                 && let Some(item) =
-                    self.text_render_item_with_draw_state(text, frame, Some(state), text_state)
+                    self.destination_text_item(text, destination, frame, state, text_state)
             {
                 return Some(vec![item]);
             }

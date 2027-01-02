@@ -498,6 +498,7 @@ pub(in crate::skin) fn skin_number_with_window(
         14 => Some((bmz_lane_cover_for_lift(state.lane_cover, state.lift) * 1000.0).round() as i64),
         // リフト: NUMBER_LIFT1=314 (0-1000)
         314 => Some((state.lift.clamp(0.0, 1.0) * 1000.0).round() as i64),
+        316 => Some(((state.lane_cover + state.lift).clamp(0.0, 1.0) * 1000.0).round() as i64),
         // 選曲画面の音量表示: MASTER/KEY/BGM volume (0-100)
         57 => Some(select_volume_number(state.select_master_volume)),
         58 => Some(select_volume_number(state.select_key_volume)),

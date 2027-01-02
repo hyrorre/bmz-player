@@ -323,6 +323,10 @@ fn local_battle_select_controls_and_guest_profile_lifecycle() {
         app.boot.profile_config.play_mode_config(InputKeyMode::K7),
     );
     let guest = app.local_battle.player.clone();
+    for action in [-10022, 43, 41, 51, 58] {
+        app.execute_select_skin_event(action, 0);
+        assert_eq!(app.local_battle.player, guest, "zero argument for {action}");
+    }
     for action in [
         -10022,
         -10030,

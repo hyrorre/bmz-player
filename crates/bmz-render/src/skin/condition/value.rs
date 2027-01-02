@@ -238,22 +238,38 @@ pub(in crate::skin) fn integer_property_value(value: f32) -> i64 {
     value as i64
 }
 
-/// Older play layouts may reuse a single HS/green definition on both
-/// fields. Remap plain refs only. A skin callback always owns its value.
+/// Numeric images and numberRef text can share a definition across lanes.
+pub(in crate::skin) fn battle_number_ref(
+    id: i32,
+    destination: &SkinDestinationDef,
+    frame: &ResolvedSkinFrame,
+    state: &SkinDrawState,
+) -> i32 {
+    if matches!(id, 310..=313 | 316 | 1312..=1327)
+        && destination_is_player2(destination, frame, state)
+    {
+        id + 3000
+    } else {
+        id
+    }
+}
+
+/// Remap plain refs only. A skin callback always owns its value.
 pub(in crate::skin) fn skin_value_number_at_frame(
     value: &SkinValueDef,
     destination: &SkinDestinationDef,
     frame: &ResolvedSkinFrame,
     state: &SkinDrawState,
 ) -> Option<i64> {
-    if matches!(value.ref_id, 310..=313 | 316 | 1312..=1327)
-        && !value.lr2_number
+    if !value.lr2_number
         && value.value.is_none()
         && value.expr.trim().is_empty()
         && value.value_expr.trim().is_empty()
-        && destination_is_player2(destination, frame, state)
     {
-        return skin_state_number(value.ref_id + 3000, state);
+        let id = battle_number_ref(value.ref_id, destination, frame, state);
+        if id != value.ref_id {
+            return skin_state_number(id, state);
+        }
     }
     skin_value_number_for_destination(value, state)
 }

@@ -39,6 +39,15 @@ pub(super) fn skin_state_text_with_draw_state(
     draw_state: Option<&SkinDrawState>,
     state: &SkinTextState<'_>,
 ) -> String {
+    skin_state_text_for_destination(text, draw_state, state, None)
+}
+
+pub(super) fn skin_state_text_for_destination(
+    text: &SkinTextDef,
+    draw_state: Option<&SkinDrawState>,
+    state: &SkinTextState<'_>,
+    placement: Option<(&SkinDestinationDef, &ResolvedSkinFrame)>,
+) -> String {
     if let Some(property) = &text.value {
         if let Some(id) = property.resolve_id(PropertyFamily::String) {
             return skin_text_with_window(id, draw_state, state, text.window_length);
@@ -59,7 +68,7 @@ pub(super) fn skin_state_text_with_draw_state(
             let mut text = text.clone();
             text.value = None;
             text.value_expr = expression.to_string();
-            return skin_state_text_with_draw_state(&text, draw_state, state);
+            return skin_state_text_for_destination(&text, draw_state, state, placement);
         }
         return String::new();
     }
@@ -98,9 +107,12 @@ pub(super) fn skin_state_text_with_draw_state(
         return text.constant_text.clone();
     }
     if let Some(ref_id) = text.number_ref {
-        let Some(value) =
-            draw_state.and_then(|state| skin_number_with_window(ref_id, state, text.window_length))
-        else {
+        let Some(value) = draw_state.and_then(|state| {
+            let id = placement.map_or(ref_id, |(destination, frame)| {
+                battle_number_ref(ref_id, destination, frame, state)
+            });
+            skin_number_with_window(id, state, text.window_length)
+        }) else {
             return String::new();
         };
         let width = text.digit.clamp(0, 64) as usize;

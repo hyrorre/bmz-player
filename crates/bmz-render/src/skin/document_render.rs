@@ -728,6 +728,19 @@ pub(super) trait SkinDocumentRenderInternal {
         state: &SkinTextState<'_>,
     ) -> Option<SkinRenderItem>;
 
+    fn destination_text_item(
+        &self,
+        text: &SkinTextDef,
+        destination: &SkinDestinationDef,
+        frame: ResolvedSkinFrame,
+        draw: &SkinDrawState,
+        state: &SkinTextState<'_>,
+    ) -> Option<SkinRenderItem> {
+        let content =
+            skin_state_text_for_destination(text, Some(draw), state, Some((destination, &frame)));
+        self.text_content_render_item(text, frame, Some(draw), state, content)
+    }
+
     fn text_content_render_item(
         &self,
         text: &SkinTextDef,

@@ -230,6 +230,36 @@ fn local_battle_full_result_blocks_only_the_invisible_skin_controls() {
 }
 
 #[test]
+fn local_battle_shared_number_text_uses_its_destination_side() {
+    let mut state = battle_state();
+    state.lane_cover = 0.1;
+    state.lift = 0.2;
+    let dest: SkinDestinationDef =
+        serde_json::from_str(r#"{"id":"hs","bmzBattleSide":2,"offset":3003}"#).unwrap();
+    let frame = ResolvedSkinFrame::default();
+    let render = |side, id| {
+        let text: SkinTextDef = serde_json::from_value(serde_json::json!({
+            "id":"hs", "numberRef":id, "suffix":"%"
+        }))
+        .unwrap();
+        let mut target = dest.clone();
+        target.bmz_battle_side = side;
+        skin_state_text_for_destination(
+            &text,
+            Some(&state),
+            &SkinTextState::default(),
+            Some((&target, &frame)),
+        )
+    };
+    assert_eq!(render(2, 311), "75%");
+    assert_ne!(render(1, 311), "75%");
+    assert_eq!(render(1, 3311), "75%");
+    assert_eq!(render(2, 3311), "75%");
+    assert_eq!(render(1, 316), "300%");
+    assert_eq!(render(2, 316), "450%");
+}
+
+#[test]
 fn local_battle_uses_the_lane_axis_for_shared_refs_and_keeps_explicit_owners() {
     let mut state = battle_state();
     let mut dest: SkinDestinationDef = serde_json::from_str(r#"{"id":"hs","offset":3}"#).unwrap();

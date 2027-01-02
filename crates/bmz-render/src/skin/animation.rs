@@ -127,14 +127,14 @@ pub(super) fn destination_is_player2(
     if state.local_player().is_none() {
         return false;
     }
-    if matches!(destination.offset, 3003..=3005)
-        || destination.offsets.iter().any(|id| matches!(id, 3003..=3005))
-    {
-        return true;
-    }
     match destination.bmz_battle_side {
         1 => false,
         2 => true,
+        _ if matches!(destination.offset, 3003..=3005)
+            || destination.offsets.iter().any(|id| matches!(id, 3003..=3005)) =>
+        {
+            true
+        }
         _ => state.battle_lane_centres.is_some_and(|[left, right]| {
             let pos = if state.lr2_horizontal {
                 frame.y as f32 + frame.h as f32 * 0.5

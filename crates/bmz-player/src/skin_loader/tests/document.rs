@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn local_battle_skin_aliases_are_distinct_from_external_skins_with_the_same_name() {
+    let paths = resolve_app_paths().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let mut skin = SkinConfig { play7: "solo.json".into(), ..Default::default() };
+    for path in [
+        "resource:skins/default/./battle7.json".to_owned(),
+        paths.default_skin_root().join("battle7.json").to_string_lossy().into_owned(),
+    ] {
+        skin.battle7 = path;
+        for mode in [SessionMode::GBattle, SessionMode::AutoplayBattle] {
+            assert_eq!(
+                play_skin_selection_for_session(&skin, InputKeyMode::K7, mode).path,
+                "solo.json"
+            );
+        }
+    }
+    #[cfg(unix)]
+    {
+        let paths = test_app_paths();
+        let alias = external.path().join("vs.json");
+        std::os::unix::fs::symlink(paths.default_skin_root().join("battle7.json"), &alias).unwrap();
+        assert!(alias.is_file());
+        assert!(is_local_battle_skin(&paths, &alias.to_string_lossy()));
+    }
+    skin.battle7 = external.path().join("battle7.json").to_string_lossy().into_owned();
+    std::fs::write(&skin.battle7, "{}").unwrap();
+    assert!(!is_local_battle_skin(&test_app_paths(), &skin.battle7));
+    assert_eq!(
+        play_skin_selection_for_session(&skin, InputKeyMode::K7, SessionMode::GBattle).path,
+        skin.battle7
+    );
+}
+
+#[test]
 fn local_battle_explicit_builtin_selection_keeps_ghost_and_auto_on_their_normal_skins() {
     let skin = SkinConfig {
         play5: "skin5.json".into(),

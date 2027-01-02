@@ -161,7 +161,7 @@ impl WinitApp {
                     43 => -10022,
                     _ => event_id,
                 };
-                if self.change_player2_option(action, if arg < 0 { -1 } else { 1 }) {
+                if self.change_player2_option(action, arg.signum()) {
                     self.play_system_sound(crate::system_sound::SoundType::OptionChange);
                 }
             }
