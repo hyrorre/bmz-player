@@ -719,6 +719,13 @@ fn one_attempt_until_dropped(closed: bool) {
         };
         assert!(app.arena_select_locked());
         assert_nothing_started(&app);
+        let eq = app.boot.profile_config.audio_mix.mixer.eq_enabled;
+        app.execute_select_skin_event(bmz_render::skin::LR2_BUTTON_BASE + 29, 1);
+        assert_eq!(app.boot.profile_config.audio_mix.mixer.eq_enabled, !eq);
+        app.execute_select_skin_event(29, 1);
+        assert_eq!(app.boot.profile_config.audio_mix.mixer.eq_enabled, eq);
+        app.execute_select_skin_event(15, 1);
+        assert_nothing_started(&app);
         app.apply_select_action(SelectAction::Move(SelectMove::Next), None);
         app.enter_or_play_selected();
         assert_eq!(app.select.selected_index, 0);

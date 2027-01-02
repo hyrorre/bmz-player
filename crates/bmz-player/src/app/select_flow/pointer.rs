@@ -105,6 +105,14 @@ impl WinitApp {
         if matches!(self.view_state(), AppViewState::Select) && self.arena_select_locked() {
             if button == MouseButton::Right {
                 self.arena_take_back();
+            } else if button == MouseButton::Left
+                && let Some((x, y)) = self.cursor_position_normalized()
+                && let Some(hit) =
+                    self.renderer.select_skin_click_hit(&self.select_snapshot(), x, y)
+                && let Some((id, arg)) = skin_click_event(hit, button, x, y)
+            {
+                // The event handler only accepts mixer buttons while locked.
+                self.execute_select_skin_event(id, arg);
             }
             return;
         }
