@@ -130,8 +130,8 @@ pub(super) fn destination_is_player2(
     match destination.bmz_battle_side {
         1 => false,
         2 => true,
-        _ if matches!(destination.offset, 3003..=3005)
-            || destination.offsets.iter().any(|id| matches!(id, 3003..=3005)) =>
+        _ if matches!(destination.offset, 6 | 3003..=3005)
+            || destination.offsets.iter().any(|id| matches!(id, 6 | 3003..=3005)) =>
         {
             true
         }
@@ -227,6 +227,9 @@ pub(super) fn apply_skin_offset_ids_to_frame(
         Point { x: default, y: default }
     });
     for &offset_id in ids {
+        if offset_id == 6 && state.local_player().is_some() && ids.contains(&3004) {
+            continue;
+        }
         let Some(offset) = effective_skin_offset(offset_id, state) else {
             continue;
         };
@@ -986,7 +989,7 @@ pub(super) fn destination_uses_skin_offset(
 pub(super) fn destination_uses_lift_offset_only(destination: &SkinDestinationDef) -> bool {
     (destination_uses_skin_offset(destination, 3)
         || destination_uses_skin_offset(destination, 3003))
-        && ![4, 5, 3004, 3005].iter().any(|&id| destination_uses_skin_offset(destination, id))
+        && ![4, 5, 6, 3004, 3005].iter().any(|&id| destination_uses_skin_offset(destination, id))
 }
 
 #[cfg(test)]

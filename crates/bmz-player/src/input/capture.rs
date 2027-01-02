@@ -258,10 +258,7 @@ impl InputCapture {
                     }
                     // This queue is UI-only. Gameplay has already consumed its
                     // independent copy, so UI stalls cannot lose judged inputs.
-                    const LIMIT: usize = 4096;
-                    append_bounded(&mut state.output.buttons, &mut output.buttons, LIMIT);
-                    append_bounded(&mut state.output.axis_ticks, &mut output.axis_ticks, LIMIT);
-                    append_bounded(&mut state.output.raw_events, &mut output.raw_events, LIMIT);
+                    state.output.append_ui_events(&mut output);
                     if output.pressed_buttons.is_some() {
                         state.output.pressed_buttons = output.pressed_buttons;
                     }
@@ -737,11 +734,6 @@ impl Drop for InputCapture {
             let _ = pump.join();
         }
     }
-}
-
-fn append_bounded<T>(destination: &mut Vec<T>, source: &mut Vec<T>, capacity: usize) {
-    let accepted = source.len().min(capacity.saturating_sub(destination.len()));
-    destination.extend(source.drain(..accepted));
 }
 
 #[cfg(any(windows, target_os = "linux"))]

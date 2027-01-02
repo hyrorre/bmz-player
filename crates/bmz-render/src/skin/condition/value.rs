@@ -245,10 +245,10 @@ pub(in crate::skin) fn battle_number_ref(
     frame: &ResolvedSkinFrame,
     state: &SkinDrawState,
 ) -> i32 {
-    if matches!(id, 310..=313 | 316 | 1312..=1327)
+    if matches!(id, 14 | 310..=314 | 316 | 1312..=1327)
         && destination_is_player2(destination, frame, state)
     {
-        id + 3000
+        if id == 14 { 15 } else { id + 3000 }
     } else {
         id
     }

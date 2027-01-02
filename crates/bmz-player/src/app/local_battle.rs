@@ -59,19 +59,17 @@ impl WinitApp {
         if !self.input_is_player2(input) {
             return self.handle_play_start_double_press();
         }
-        let enabled = self
-            .play
-            .last_play_snapshot
-            .as_ref()
-            .and_then(|s| s.opponent.as_ref()?.local.as_deref())
-            .is_some_and(|_| {
-                self.local_battle
-                    .player
-                    .mode(self.boot.profile_config.active_play_mode)
-                    .lane_effect
-                    .sudden_enabled()
-            });
+        let enabled = if let Some(active) = &self.play.active_play {
+            active.running.session.local_player.as_deref().is_some_and(|p| p.lanecover_enabled)
+        } else {
+            self.play
+                .pending_play_start
+                .as_ref()
+                .and_then(|pending| pending.local_lane.as_ref())
+                .is_some_and(|p| p.lane.sudden_enabled)
+        };
         if !enabled {
+            self.play.player2_controls.last_start = None;
             return false;
         }
         register_play_start_double_press(&mut self.play.player2_controls.last_start, Instant::now())

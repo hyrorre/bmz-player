@@ -465,6 +465,7 @@ impl LocalBattleSnapshot {
             3311 => hs % 100,
             3312 => self.duration_ms,
             3313 => crate::skin::duration_to_green_number_ms(self.duration_ms),
+            3314 => units(self.effective_lift()),
             3316 => units(self.effective_cover() + self.effective_lift()),
             20710 => self.gauge_type,
             20711 => self.gauge_auto_shift,

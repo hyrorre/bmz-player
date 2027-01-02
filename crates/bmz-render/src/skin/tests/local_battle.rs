@@ -165,6 +165,42 @@ fn local_battle_lift_and_hidden_clip_only_once_on_their_own_side() {
 }
 
 #[test]
+fn local_battle_type_five_always_follows_player_two_even_when_duplicated() {
+    let document: SkinDocument = serde_json::from_str(
+        r#"{
+        "type":12,"w":100,"h":100,
+        "source":[{"id":12,"path":"cover.png"}],
+        "slider":[
+            {"id":"a","src":12,"w":10,"h":50,"angle":2,"range":100,"type":5},
+            {"id":"b","src":12,"w":10,"h":50,"angle":2,"range":100,"type":5}
+        ],
+        "destination":[
+            {"id":"a","dst":[{"x":20,"y":100,"w":10,"h":50}]},
+            {"id":"b","dst":[{"x":70,"y":100,"w":10,"h":50}]}
+        ]
+    }"#,
+    )
+    .unwrap();
+    let sources = mock_source("12", 10.0, 50.0);
+    let mut state = battle_state();
+    for (centres, first, second, expected) in [
+        ([25., 75.], 0.15, 0.25, [0.25, 0.25]),
+        ([25., 75.], 0.30, 0.25, [0.25, 0.25]),
+        ([75., 25.], 0.30, 0.10, [0.10, 0.10]),
+    ] {
+        state.battle_lane_centres = Some(centres);
+        state.lane_cover = first;
+        state.lr2_opponent.as_mut().unwrap().local.as_mut().unwrap().lane_cover = second;
+        let items = document.static_image_render_items(&sources, &state);
+        assert_eq!(items.len(), 2);
+        for (item, edge) in items.iter().zip(expected) {
+            let SkinRenderItem::Image { rect, .. } = item else { panic!() };
+            assert!(approx_eq(rect.y + rect.height, edge), "{rect:?} expected {edge}");
+        }
+    }
+}
+
+#[test]
 fn local_battle_type_five_slider_moves_and_clips_with_the_same_player() {
     let document: SkinDocument = serde_json::from_str(r#"{
         "type":0,"w":100,"h":100,"bmzLocalBattle":{},
@@ -257,6 +293,46 @@ fn local_battle_shared_number_text_uses_its_destination_side() {
     assert_eq!(render(2, 3311), "75%");
     assert_eq!(render(1, 316), "300%");
     assert_eq!(render(2, 316), "450%");
+}
+
+#[test]
+fn local_battle_explicit_second_cover_uses_the_same_owner_for_lift_and_value() {
+    let state = battle_state();
+    for offsets in [vec![], vec![3004]] {
+        let dest: SkinDestinationDef =
+            serde_json::from_value(serde_json::json!({"id":"cover","offset":6,"offsets":offsets}))
+                .unwrap();
+        let mut frame = ResolvedSkinFrame { x: 70, w: 10, ..Default::default() };
+        assert_eq!(destination_lift_px(&dest, &frame, &state), 20);
+        assert_eq!(battle_number_ref(14, &dest, &frame, &state), 15);
+        apply_skin_offset_to_frame(&dest, &mut frame, &state, false);
+        assert_eq!(frame.y, -25);
+    }
+}
+
+#[test]
+fn local_battle_cover_and_lift_numbers_follow_their_offsets() {
+    let mut state = battle_state();
+    state.lane_cover = 0.15;
+    state.lift = 0.05;
+    state.offset_lanecover_px = -15;
+    for (id, offset, values, shifts) in
+        [(14, 4, [150, 250], [-15, -25]), (314, 3, [50, 200], [5, 20])]
+    {
+        let value: SkinValueDef =
+            serde_json::from_value(serde_json::json!({"id":"value","ref":id})).unwrap();
+        let dest: SkinDestinationDef =
+            serde_json::from_value(serde_json::json!({"id":"value","offset":offset})).unwrap();
+        for (side, x) in [70, 20].into_iter().enumerate() {
+            let mut frame = ResolvedSkinFrame { x, w: 10, ..Default::default() };
+            apply_skin_offset_to_frame(&dest, &mut frame, &state, false);
+            assert_eq!(frame.y, shifts[side]);
+            assert_eq!(
+                skin_value_number_at_frame(&value, &dest, &frame, &state),
+                Some(values[side])
+            );
+        }
+    }
 }
 
 #[test]

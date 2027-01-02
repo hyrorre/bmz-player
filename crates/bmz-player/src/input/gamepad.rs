@@ -204,6 +204,8 @@ pub struct RawInputEvent {
 }
 
 pub struct GamepadAxisTickEvent {
+    /// Button edges captured before this tick in the same UI batch.
+    pub buttons_before: usize,
     pub rotation_counts: f64,
     pub name: String,
     pub device_id: DeviceId,
@@ -226,6 +228,26 @@ pub struct GamepadPollOutput {
     ///
     /// `None` はスナップショット非対応、`Some([])` は全ボタン解放を表す。
     pub pressed_buttons: Option<Vec<GamepadPressedButton>>,
+}
+
+impl GamepadPollOutput {
+    /// Keep the capture order across polls even when synthesized releases
+    /// carry a later timestamp than queued physical input.
+    pub(crate) fn append_ui_events(&mut self, source: &mut Self) -> u64 {
+        fn append<T>(dst: &mut Vec<T>, src: &mut Vec<T>) -> u64 {
+            let accepted = src.len().min(4096usize.saturating_sub(dst.len()));
+            let lost = src.len() - accepted;
+            dst.extend(src.drain(..accepted));
+            lost as u64
+        }
+        let base = self.buttons.len();
+        for tick in &mut source.axis_ticks {
+            tick.buttons_before += base;
+        }
+        append(&mut self.buttons, &mut source.buttons)
+            + append(&mut self.axis_ticks, &mut source.axis_ticks)
+            + append(&mut self.raw_events, &mut source.raw_events)
+    }
 }
 
 pub enum GamepadBackend {
@@ -492,6 +514,7 @@ impl AnalogGamepadProcessor {
                 return;
             }
             output.axis_ticks.push(GamepadAxisTickEvent {
+                buttons_before: output.buttons.len(),
                 rotation_counts: previous.map_or(0., |old| rotation_counts(old, value)),
                 name: axis_name.to_string(),
                 device_id,

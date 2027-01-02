@@ -915,7 +915,7 @@ pub(super) fn apply_local_battle_lua_load_state(
         .event_index_values
         .extend([(41, index41), (51, player.skin_number(20714).unwrap_or_default())]);
     for id in (SKIN_REF_BMZ_PLAYER2_BASE..=SKIN_REF_BMZ_PLAYER2_LAST)
-        .chain([3310, 3311, 3312, 3313, 3316, 43, 345])
+        .chain([3310, 3311, 3312, 3313, 3314, 3316, 43, 345])
     {
         let value = match id {
             43 => select_arrange_index(arrange) as i32,

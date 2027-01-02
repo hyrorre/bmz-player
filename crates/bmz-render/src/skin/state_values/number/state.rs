@@ -340,7 +340,7 @@ pub(in crate::skin) fn skin_number_with_window(
                 index as i64
             })
         }
-        SKIN_REF_BMZ_PLAYER2_BASE..=SKIN_REF_BMZ_PLAYER2_LAST | 3310..=3313 | 3316 => {
+        SKIN_REF_BMZ_PLAYER2_BASE..=SKIN_REF_BMZ_PLAYER2_LAST | 3310..=3314 | 3316 => {
             state.local_player()?.skin_number(ref_id).map(i64::from)
         }
         4312..=4327 => player2_duration_number(ref_id, state),
