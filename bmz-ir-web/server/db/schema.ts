@@ -1,3 +1,4 @@
+import type { ChartInfo } from '../../shared/chartInfo'
 import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 import {
@@ -69,6 +70,7 @@ export const authRateLimits = sqliteTable(
         'register',
         'score_submit',
         'score_submit_burst',
+        'chart_info',
         'score_cleanup',
         'refresh',
         'replay_upload',
@@ -104,6 +106,19 @@ export const profiles = sqliteTable('profiles', {
     .notNull()
     .default(sql`(unixepoch('subsec') * 1000)`),
 })
+
+export const chartInfo = sqliteTable(
+  'chart_info',
+  {
+    chartSha256: text('chart_sha256')
+      .notNull()
+      .references(() => charts.sha256, { onDelete: 'cascade' }),
+    revision: integer('revision').notNull(),
+    editor: text('editor').notNull(),
+    content: text('content', { mode: 'json' }).$type<ChartInfo>().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.chartSha256, table.revision] })],
+)
 
 export const charts = sqliteTable(
   'charts',

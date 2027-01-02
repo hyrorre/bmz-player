@@ -654,6 +654,73 @@ function sizedJson(size: number, options = false): Record<string, string> {
   return value
 }
 
+test('chart videos embed only supported YouTube links using the video ID', async () => {
+  const { youtubeEmbedUrl } = await import('../../../shared/chartInfo')
+  const id = 'Abc-123_xyz'
+  for (const link of [
+    'https://www.youtube.com/watch?v=' + id + '&list=test',
+    'https://youtu.be/' + id + '?si=test',
+    'https://m.youtube.com/shorts/' + id,
+    'https://youtube.com/live/' + id,
+    'https://youtube.com/embed/' + id,
+  ]) {
+    expect(youtubeEmbedUrl(link)).toBe('https://www.youtube-nocookie.com/embed/' + id)
+  }
+  for (const link of [
+    'https://youtube.com.example.org/watch?v=' + id,
+    'https://youtu.be/' + id + '/other',
+    'https://youtube.com/watch?v=bad',
+    'https://[invalid',
+    'https://example.org/' + id,
+  ]) {
+    expect(youtubeEmbedUrl(link)).toBeNull()
+  }
+})
+
+test('chart info accepts multiple links independently of scores and rejects stale edits', async () => {
+  const { default: handler } = await import('../../api/v1/charts/[sha256]/info.put')
+  const { latestChartInfo } = await import('../chartInfo')
+  const payload = submission()
+  const sha256 = payload.chart.sha256
+  await submitScore(user, validateScoreSubmission(payload), [], 10)
+  const app = createApp().use(
+    defineEventHandler((event) => {
+      event.context.params = { sha256 }
+      return handler(event)
+    }),
+  )
+  const server = createServer(toNodeListener(app))
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as { port: number }
+  const put = (data: unknown) =>
+    fetch(`http://127.0.0.1:${port}/`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+      headers: { 'content-type': 'application/json' },
+    })
+  try {
+    const links = ['https://example.org/a', 'http://example.org/b']
+    const data = { revision: 0, description: '説明', body: links, diff: links, video: links }
+    expect((await put({ ...data, video: ['javascript:alert(1)'] })).status).toBe(400)
+    expect((await put({ ...data, body: ['https://[invalid'] })).status).toBe(400)
+    expect((await put(data)).status).toBe(200)
+    expect((await put(data)).status).toBe(409)
+    expect(await latestChartInfo(sha256)).toEqual({ ...data, revision: 1 })
+    const empty = { revision: 1, description: '', body: [], diff: [], video: [] }
+    expect((await put(empty)).status).toBe(200)
+    expect(await latestChartInfo(sha256)).toEqual({ ...empty, revision: 2 })
+    const bundled = { ...data, revision: 2, diff: ['同梱'] }
+    expect((await put({ ...bundled, diff: ['同梱', ...links] })).status).toBe(400)
+    expect((await put({ ...bundled, body: ['同梱'] })).status).toBe(400)
+    expect((await put(bundled)).status).toBe(200)
+    expect(await latestChartInfo(sha256)).toEqual({ ...bundled, revision: 3 })
+    expect((await put({ ...data, revision: 3 })).status).toBe(200)
+    expect(await latestChartInfo(sha256)).toEqual({ ...data, revision: 4 })
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
 test('real score and course routes accept exact input limits and return 400 for one more', async () => {
   const app = createApp()
     .use(requestBodyMiddleware)
