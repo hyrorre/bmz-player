@@ -792,6 +792,12 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
         restore_user_entry(&staged, &live).with_context(|| {
             format!("cannot restore {} from {}", live.display(), staged.display())
         })?;
+        // Empty parents created for carried files are not user additions.
+        for parent in super::ancestors(path) {
+            if fs::remove_dir(stage.join(parent)).is_err() {
+                break;
+            }
+        }
     }
     save_additions(&stage, &work, &new)?;
     let recovered = recovered_dir(&work);

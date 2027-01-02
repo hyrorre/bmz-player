@@ -80,6 +80,7 @@ const OLD: &[(&str, Item<'static>)] = &[
     ("lib/libfoo.so", Item::Link("libfoo.so.1")),
     ("resources/skins/default/skin.json", Item::File(b"old skin")),
     ("resources/skins/default/old.png", Item::File(b"retired")),
+    ("resources/old/default.ini", Item::File(b"default")),
     ("resources/fonts/font.ttf", Item::File(b"font")),
     ("README.md", Item::File(b"old readme")),
 ];
@@ -488,6 +489,7 @@ fn a_failed_check_of_the_new_version_restores_the_previous_version() {
 #[test]
 fn rollback_saves_new_files_outside_the_discarded_package() {
     let fixture = fixture();
+    fs::write(fixture.root.join("resources/old/user.ini"), b"user").unwrap();
     let work = prepared(&fixture);
     let root = &fixture.root;
     let before = snapshot(root);
@@ -513,6 +515,7 @@ fn rollback_saves_new_files_outside_the_discarded_package() {
     assert_eq!(read(&saved, "resources/skins/default/local.ini"), b"my settings");
     assert_eq!(read(&saved, "share/user/new.txt"), b"new");
     assert!(!saved.join("share/doc.txt").exists());
+    assert!(!saved.join("resources/old").exists());
     let _status = startup_deferred(root, "1.0.0", false).unwrap();
     assert!(take_notice(root).unwrap().message.contains(&saved.display().to_string()));
     assert!(take_notice(root).is_none());
