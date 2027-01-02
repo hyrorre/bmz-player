@@ -19,7 +19,8 @@ pub(super) struct DetailOptionsState {
     pub dirty: bool,
     /// Last FREQ change from LR2 slider 26 that is not saved yet.
     pub freq_slider_changed_at: Option<Instant>,
-    pub mixer_changed_at: Option<Instant>,
+    /// Last change and its Lua scene. Panel clicks and drags have no Lua scene.
+    pub mixer_changed_at: Option<(Instant, Option<AppSceneKind>)>,
     pub closing: Option<DetailOptionsClosingSnapshot>,
     repeat_value: Option<(InputSource, i32, Instant)>,
     scroll: SelectBarScroll,
@@ -495,11 +496,12 @@ impl WinitApp {
     /// Saves mixer and FREQ changes once the drag ends or the slider has
     /// been idle for [`SKIN_SLIDER_SAVE_IDLE`], instead of on every drag frame.
     pub(super) fn flush_select_slider_saves(&mut self) {
-        let in_select = self.current_scene_kind() == AppSceneKind::Select;
-        if skin_slider_save_due(
+        let scene = self.current_scene_kind();
+        let in_select = scene == AppSceneKind::Select;
+        if mixer_save_due(
             self.select.detail_options.mixer_changed_at,
             matches!(self.select.slider_drag, SkinSliderDrag::Select(Some(hit)) if matches!(hit.slider_type, 10..=16 | 20..=25)),
-            in_select,
+            scene,
             Instant::now(),
         ) {
             self.select.detail_options.mixer_changed_at = None;
@@ -615,10 +617,10 @@ impl WinitApp {
         }
         let p = &self.boot.profile_config;
         let mode = Some(self.detail_options_mode());
-        let course = matches!(
-            self.select.select_items.get(self.select.selected_index),
-            Some(SelectItem::Course(_))
-        );
+        let course = match self.select.select_items.get(self.select.selected_index) {
+            Some(SelectItem::Course(row)) => Some(row.constraints.is_dan()),
+            _ => None,
+        };
         let context = DetailContext {
             mode,
             gas: self.select.gauge_auto_shift_option,
@@ -738,6 +740,22 @@ fn detail_nine_key_input(lane: Lane) -> Option<DetailInput> {
 /// pointer is still held on the slider.
 pub(super) const SKIN_SLIDER_SAVE_IDLE: Duration = Duration::from_millis(500);
 
+/// A Lua callback can change a gain on every frame without a pointer drag.
+fn mixer_save_due(
+    change: Option<(Instant, Option<AppSceneKind>)>,
+    dragging: bool,
+    scene: AppSceneKind,
+    now: Instant,
+) -> bool {
+    let Some((at, source)) = change else { return false };
+    match source {
+        Some(origin) => {
+            origin != scene || now.saturating_duration_since(at) >= SKIN_SLIDER_SAVE_IDLE
+        }
+        None => skin_slider_save_due(Some(at), dragging, scene == AppSceneKind::Select, now),
+    }
+}
+
 /// Whether a pending LR2 slider 26 FREQ change should be saved now: the drag
 /// ended, Select was left, or the slider has been idle long enough.
 pub(super) fn skin_slider_save_due(
@@ -848,6 +866,22 @@ mod tests {
 
     fn both_slots() -> GamepadSlotMap {
         GamepadSlotMap::from_slot_ids([Some(0), Some(1)])
+    }
+
+    #[test]
+    fn play_audio_lua_mixer_saves_on_idle_or_scene_exit() {
+        use AppSceneKind::{Play, Result, Select};
+        let start = Instant::now();
+        for frame in 0..100 {
+            let at = start + Duration::from_millis(frame * 16);
+            let pending = Some((at, Some(Play)));
+            assert!(!mixer_save_due(pending, false, Play, at + Duration::from_millis(16)));
+            assert!(mixer_save_due(pending, false, Play, at + SKIN_SLIDER_SAVE_IDLE));
+            assert!(mixer_save_due(pending, false, Result, at));
+        }
+        let panel = Some((start, None));
+        assert!(!mixer_save_due(panel, true, Select, start));
+        assert!(mixer_save_due(panel, false, Select, start));
     }
 
     #[test]
@@ -1108,7 +1142,7 @@ mod tests {
                 mode: Some(target),
                 gas: GaugeAutoShiftConfig::Off,
                 practice: false,
-                course: true,
+                course: Some(true),
             },
             &Localizer::new(crate::i18n::AppLocale::En),
         );

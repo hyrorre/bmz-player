@@ -23,7 +23,7 @@ use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
 use bmz_core::time::TimeUs;
 use bmz_gameplay::autoplay::AutoplayController;
 use bmz_gameplay::gauge::{
-    GaugeAutoShiftMode, GaugeCarryValue, GaugeProperty, GaugeState,
+    GaugeAutoShiftMode, GaugeCarryValue, GaugeProperty, GaugeState, LegacyCourseType,
     gauge_total_for_chart_and_rule_mode,
 };
 use bmz_gameplay::hit_error::HitErrorRing;
@@ -177,8 +177,19 @@ impl SRandomScheme {
     }
 }
 
+/// LR2ルールのコースで使うゲージ。ほかのルールでは無視する。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lr2CourseGauge {
+    pub course: LegacyCourseType,
+    pub gauge: GaugeType,
+}
+
 #[derive(Debug, Clone)]
 pub struct PlaySessionOptions {
+    /// LR2 course gauge for this stage. Other rules ignore it.
+    pub lr2_course: Option<Lr2CourseGauge>,
+    /// Gauge recorded in the replay being played.
+    pub replay_gauge: Option<GaugeType>,
     pub compare_rules: bool,
     /// Preload workers read archive chart assets into memory. Other callers import only the
     /// chart, so the window thread never decodes an archive.
@@ -275,6 +286,8 @@ pub struct PlaySessionOptions {
     pub require_recorded_arrangement: bool,
     /// Use the previously applied layout while still resolving the chart's branches.
     pub reuse_applied_arrangement: bool,
+    /// A rescan can assign the same library ID to a different chart before retry.
+    pub retry_chart_sha256: Option<[u8; 32]>,
     /// Reproduce the source reader used by the recording, including its clock and layout.
     pub lr2_read_version: bmz_chart::import::Lr2ReadVersion,
     /// When set, overrides the gauge's starting value.  Used to carry the
@@ -380,6 +393,8 @@ pub struct AppliedArrange {
     /// The second option of a single play affects the 1P lanes through RNG draws
     /// or the shared PMS table. Keep it when saving a battle replay.
     pub(crate) draws_for_2p: bool,
+    /// AUTO SCRATCH played notes of this chart. Told to an arena room; not part of the replay.
+    pub(crate) auto_scratch_applied: bool,
     /// What the play asked for, where the fields below hold what was applied. The library can list
     /// other keys than LR2 reads, and a start is prepared and keyed by the listed ones: a retry
     /// asks for the same again. A replay's own start is in here, not the selection behind it.
@@ -468,6 +483,7 @@ impl AppliedArrange {
 
 pub struct PreparedPlaySession {
     pub(crate) ir_source: Option<std::path::PathBuf>,
+    pub(crate) assist_options: AssistOptionConfig,
     pub session: GameSession,
     pub(crate) seek_options: Option<Box<PlaySessionOptions>>,
     pub skin_attempt: bmz_render::snapshot::SkinAttemptState,
@@ -502,6 +518,9 @@ pub struct PreparedPlayChart {
     pub render_snapshot_cache: crate::screens::play_snapshot::PlayRenderSnapshotCache,
     pub applied_arrange: AppliedArrange,
     pub score_key: ScoreKey,
+    /// Inputs to chart transformation. The runtime mask alone cannot distinguish
+    /// judge rates or whether scratch notes were moved to the background.
+    pub(crate) assist_options: AssistOptionConfig,
     pub assist_runtime: AssistRuntime,
     pub score_save_disabled: bool,
     pub opponent_chart: Option<Arc<PlayableChart>>,
@@ -522,6 +541,7 @@ pub struct PreloadedPlaySession {
     pub render_snapshot_cache: crate::screens::play_snapshot::PlayRenderSnapshotCache,
     pub applied_arrange: AppliedArrange,
     pub score_key: ScoreKey,
+    pub(crate) assist_options: AssistOptionConfig,
     pub assist_runtime: AssistRuntime,
     pub score_save_disabled: bool,
     pub opponent_chart: Option<Arc<PlayableChart>>,
@@ -540,6 +560,7 @@ impl PreloadedPlaySession {
             render_snapshot_cache: self.render_snapshot_cache.clone(),
             applied_arrange: self.applied_arrange.clone(),
             score_key: self.score_key,
+            assist_options: self.assist_options,
             assist_runtime: self.assist_runtime,
             score_save_disabled: self.score_save_disabled,
             opponent_chart: self.opponent_chart.clone(),
@@ -563,6 +584,7 @@ impl PreloadedPlaySession {
             render_snapshot_cache: self.render_snapshot_cache.clone(),
             applied_arrange: self.applied_arrange.clone(),
             score_key: self.score_key,
+            assist_options: self.assist_options,
             assist_runtime: self.assist_runtime,
             score_save_disabled: self.score_save_disabled,
             opponent_chart: self.opponent_chart.clone(),
@@ -593,7 +615,7 @@ impl PlaySessionOptions {
         self.replay_player.as_ref().and_then(|p| p.recorded_rule_mode).unwrap_or(selected)
     }
 
-    fn chart_rule(&self) -> RuleMode {
+    pub(crate) fn chart_rule(&self) -> RuleMode {
         self.playback_rule(self.rule_mode)
     }
 }
@@ -601,6 +623,8 @@ impl PlaySessionOptions {
 impl Default for PlaySessionOptions {
     fn default() -> Self {
         Self {
+            lr2_course: None,
+            replay_gauge: None,
             compare_rules: false,
             read_archive_assets: false,
             session_mode: SessionMode::Normal,
@@ -652,6 +676,7 @@ impl Default for PlaySessionOptions {
             arrange_pattern: None,
             require_recorded_arrangement: false,
             reuse_applied_arrangement: false,
+            retry_chart_sha256: None,
             lr2_read_version: Default::default(),
             initial_gauge_value: None,
             initial_gauge_values: None,

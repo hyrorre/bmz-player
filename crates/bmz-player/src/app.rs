@@ -260,6 +260,7 @@ mod play_preload;
 mod play_preload_state;
 mod play_support;
 mod play_transition_state;
+mod playback;
 mod presentation;
 mod profile_switch;
 mod renderer_recovery;
@@ -344,6 +345,7 @@ mod skin_flow_upload;
 mod skin_flow_video;
 mod skin_loading;
 mod skin_lua_effects;
+mod start_control;
 pub(crate) use skin_lua_effects::set_audio_mix_volume;
 mod skin_options;
 mod skin_pipeline;
@@ -459,6 +461,7 @@ type ShellOpenCompletion = Box<dyn FnOnce(&mut WinitApp) + Send>;
 
 enum AppUserEvent {
     ChartQuery(chart_query::Request),
+    PlayControl(start_control::Request),
     LatencyProbe(event_loop_probe::Ticket),
     ProfileChangeReady,
     SkinUpload {
@@ -650,7 +653,7 @@ pub async fn run_with_options_log_buffer_paths_and_profile(
         raw_input_bridge,
     )?;
     let phase = StartupPhase::begin(startup_started_at, "event_loop_handoff");
-    let companion = companion::connect(&app);
+    let companion = companion::connect(&mut app);
     app.restart_profile_ir_sync();
     phase.complete();
     tracing::info!(
@@ -934,6 +937,7 @@ struct WinitApp {
     /// worker 完了時に main thread の redraw を起こすための winit user event proxy。
     event_proxy: EventLoopProxy<AppUserEvent>,
     chart_queries: chart_query::Worker,
+    control: start_control::Control,
     event_loop_probe: Option<event_loop_probe::Probe>,
     /// frame pacing、確定FPS、scene別profile集計をまとめた描画runtime。
     frame: FrameRuntime,
@@ -1107,7 +1111,7 @@ pub(crate) fn offline_skin_load_state(
         ..Default::default()
     };
     let mut runtime =
-        lua_runtime_state_for_play(&options, false, best, &profile.display_name, play.skin_attempt);
+        lua_runtime_state_for_play(&options, best, &profile.display_name, play.skin_attempt);
     runtime
         .event_index_values
         .extend(bmz_render::snapshot::SkinDisplayOptions::default().button_indices());

@@ -24,6 +24,8 @@ pub struct ActiveCourseSession {
     pub(crate) ir_charts: Vec<crate::ir::folder_privacy::CourseIrChart>,
     pub(crate) folder_ir_disabled: bool,
     pub course_id: i64,
+    /// The same library ID can refer to a different definition after import.
+    pub(crate) course_source: String,
     pub definition: CourseDefinition,
     /// Runtime profile setting captured when this attempt starts.
     pub ln_policy_setting: LnPolicySetting,
@@ -153,12 +155,10 @@ impl ActiveCourseSession {
     /// 中間リザルト後に開始する次ステージの確定済み開始条件を返す。
     ///
     /// コース開始時に固定した arrange/replay 条件へ、直前ステージの gauge と
-    /// combo を一度だけ重ねる。Failed 後や未解決 entry では先読みしない。
+    /// combo を一度だけ重ねる。コースを終える結果の後や未解決 entry では先読みしない。
     pub fn next_stage_start(&self) -> Option<(usize, i64, PlayStartOptions)> {
         let previous = self.entry_results.last();
-        if previous.is_some_and(|previous| {
-            previous.finished.closed || previous.finished.result.clear_type == ClearType::Failed
-        }) {
+        if previous.is_some_and(|previous| previous.finished.ends_course()) {
             return None;
         }
         let entry_index = self.current_index;
@@ -195,16 +195,13 @@ impl ActiveCourseSession {
         let total_notes = (i64::from(self.course_total_notes) + adjustment)
             .clamp(i64::from(played_total_notes), i64::from(u32::MAX))
             as u32;
-        let course_failed = played_entries < total_entries
-            || self
-                .entry_results
-                .iter()
-                .any(|r| r.finished.closed || r.finished.result.clear_type == ClearType::Failed);
+        let stage_failed = played_entries < total_entries
+            || self.entry_results.iter().any(|r| r.finished.ends_course());
         let played_bp = self
             .entry_results
             .iter()
             .fold(0u32, |total, r| total.saturating_add(r.finished.result.record_bp()));
-        let bp = if course_failed {
+        let bp = if stage_failed {
             played_bp.saturating_add(total_notes.saturating_sub(played_total_notes))
         } else {
             played_bp
@@ -228,6 +225,28 @@ impl ActiveCourseSession {
                 }
             });
 
+        let full_combo = total_notes > 0
+            && judge_counts.bad == 0
+            && judge_counts.poor == 0
+            && judge_counts.pgreat + judge_counts.great + judge_counts.good == total_notes
+            && self.entry_results.iter().all(|entry| {
+                let score = &entry.finished.result.score;
+                score.past_notes == score.combo
+            });
+        // OpenLR2 `CheckCourseClear`: HP below 2 fails even a full combo, and
+        // without one HP must be above 2. Only its own gauges keep an exact HP.
+        let lr2_gauge_failed = self.rule_mode == RuleMode::Lr2
+            && self.entry_results.last().is_some_and(|entry| {
+                entry
+                    .finished
+                    .gauge_carry
+                    .iter()
+                    .find(|carry| carry.gauge_type == entry.finished.result.gauge_type)
+                    .and_then(|carry| carry.legacy_hp)
+                    .is_some_and(|hp| hp < 2.0 || (hp <= 2.0 && !full_combo))
+            });
+        let course_failed = stage_failed || lr2_gauge_failed;
+
         let last_result = self.entry_results.last().map(|r| &r.finished.result);
         let assist_level = self
             .entry_results
@@ -242,16 +261,7 @@ impl ActiveCourseSession {
                 AssistLevel::Assist => ClearType::AssistEasy,
                 AssistLevel::LightAssist => ClearType::LightAssistEasy,
                 AssistLevel::None => {
-                    if total_notes > 0
-                        && judge_counts.bad == 0
-                        && judge_counts.poor == 0
-                        && judge_counts.pgreat + judge_counts.great + judge_counts.good
-                            == total_notes
-                        && self.entry_results.iter().all(|entry| {
-                            let score = &entry.finished.result.score;
-                            score.past_notes == score.combo
-                        })
-                    {
+                    if full_combo {
                         if judge_counts.good > 0 {
                             ClearType::FullCombo
                         } else if judge_counts.great > 0 {
@@ -397,7 +407,7 @@ fn stage_charts_from_results(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use bmz_core::course::{CourseConstraints, CourseEntry, CourseTrophy};
     use bmz_gameplay::result::PlayResult;
@@ -408,6 +418,36 @@ mod tests {
             judges: JudgeCounts { fast_pgreat: pgreat, fast_poor: poor, ..Default::default() },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn lr2_course_final_lamp_requires_hp_above_two() {
+        use bmz_gameplay::gauge::GaugeCarryValue;
+
+        let lamp = |rule_mode, hp: f64, poor| {
+            let mut session = make_session(
+                1,
+                vec![(make_score(10, 0), 10), { (make_score(10 - poor, poor), 10) }],
+            );
+            session.rule_mode = rule_mode;
+            session.entry_results[1].finished.gauge_carry = vec![GaugeCarryValue {
+                gauge_type: GaugeType::Normal,
+                value: hp as f32,
+                legacy_hp: Some(hp),
+            }];
+            let result = session.into_result();
+            assert_eq!(result.course_clear, result.final_clear_type != ClearType::Failed);
+            assert_eq!(result.course_failed, !result.course_clear);
+            result.final_clear_type
+        };
+
+        assert_eq!(lamp(RuleMode::Lr2, 2.0, 1), ClearType::Failed);
+        // f32 rounds this to 2.0.
+        assert_eq!(lamp(RuleMode::Lr2, 2.000_000_000_000_000_4, 1), ClearType::Normal);
+        assert_eq!(lamp(RuleMode::Lr2, 2.0, 0), ClearType::Max);
+        // Below 2 fails a full combo as well.
+        assert_eq!(lamp(RuleMode::Lr2, 1.0, 0), ClearType::Failed);
+        assert_eq!(lamp(RuleMode::Lr2Oraja, 2.0, 1), ClearType::Normal);
     }
 
     #[test]
@@ -514,6 +554,7 @@ mod tests {
                 CourseEntryResult {
                     chart_id: i as i64 + 1,
                     finished: FinishedPlaySession {
+                        chart_path: None,
                         comparisons: Vec::new(),
                         display_index: 0,
                         conditional_reference_total: None,
@@ -548,6 +589,7 @@ mod tests {
                             75,
                         ),
                         gauge_carry: Vec::new(),
+                        lr2_course_hp_dead: false,
                         course_combo,
                         course_max_combo,
                         replay_playback: false,
@@ -568,6 +610,7 @@ mod tests {
         ActiveCourseSession {
             ir_charts: Vec::new(),
             folder_ir_disabled: false,
+            course_source: "test".into(),
             course_id,
             definition: CourseDefinition {
                 key: "test#0".to_string(),
@@ -734,7 +777,7 @@ mod tests {
 
     /// Build a session of `entry_count` entries, but only fill `played` of them
     /// with results.  Used to simulate a course that was aborted by a Failed.
-    fn make_partial_session(
+    pub(crate) fn make_partial_session(
         entry_count: usize,
         played: Vec<(ScoreState, u32, bmz_core::clear::ClearType)>,
     ) -> ActiveCourseSession {
@@ -778,6 +821,7 @@ mod tests {
                 CourseEntryResult {
                     chart_id: i as i64 + 1,
                     finished: FinishedPlaySession {
+                        chart_path: None,
                         comparisons: Vec::new(),
                         display_index: 0,
                         conditional_reference_total: None,
@@ -787,6 +831,7 @@ mod tests {
                         stored,
                         summary,
                         gauge_carry: Vec::new(),
+                        lr2_course_hp_dead: false,
                         course_combo,
                         course_max_combo,
                         replay_playback: false,
@@ -807,6 +852,7 @@ mod tests {
         ActiveCourseSession {
             ir_charts: Vec::new(),
             folder_ir_disabled: false,
+            course_source: "test".into(),
             course_id: 1,
             definition: CourseDefinition {
                 key: "test#0".to_string(),
@@ -878,7 +924,7 @@ mod tests {
         session.entry_start_options = vec![PlayStartOptions::default(); 2];
         session.entry_start_options[1].arrange_seed = Some(42);
         session.entry_results[0].finished.gauge_carry =
-            vec![GaugeCarryValue { gauge_type: GaugeType::Class, value: 63.5 }];
+            vec![GaugeCarryValue { gauge_type: GaugeType::Class, value: 63.5, legacy_hp: None }];
         session.entry_results[0].finished.course_combo = 87;
 
         let (entry_index, chart_id, options) = session.next_stage_start().unwrap();
@@ -888,7 +934,11 @@ mod tests {
         assert_eq!(options.arrange_seed, Some(42));
         assert_eq!(
             options.initial_gauge_values,
-            Some(vec![GaugeCarryValue { gauge_type: GaugeType::Class, value: 63.5 }])
+            Some(vec![GaugeCarryValue {
+                gauge_type: GaugeType::Class,
+                value: 63.5,
+                legacy_hp: None
+            }])
         );
         assert_eq!(options.initial_course_combo, Some(87));
     }

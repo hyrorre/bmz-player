@@ -295,7 +295,15 @@ impl WinitApp {
         let mode_changed = pending.key_modes != modes;
         let input_changed = pending.key_modes.input() != modes.input();
         let skin_changed = self.play.last_play_snapshot.as_ref().is_some_and(|snapshot| {
+            // A #RANDOM branch can resolve a different LN score bucket without
+            // changing the key layout. Refresh the entry best in that case too.
             !snapshot.skin_attempt.keys.matches_play(prepared.skin_attempt.keys)
+                || snapshot.ln_score_policy_index
+                    != Some(crate::skin_extension::ln_score_policy_index(
+                        prepared.score_key.ln_policy,
+                    ))
+                || snapshot.rule_mode_index
+                    != crate::skin_extension::rule_mode_index(prepared.score_key.rule_mode)
         });
         if !mode_changed
             && !skin_changed
@@ -323,6 +331,7 @@ impl WinitApp {
         };
         snapshot.time = playstart;
         if let Some((attempt, best_ex_score)) = refreshed {
+            snapshot.skin_attempt.chart_records = attempt.chart_records;
             snapshot.skin_attempt.best_score_options = attempt.best_score_options;
             snapshot.best_ex_score = best_ex_score;
             snapshot.projected_best_ex_score = snapshot.best_ex_score.map(|_| 0);
@@ -424,6 +433,7 @@ impl WinitApp {
     }
 
     pub(super) fn show_play_load_error(&mut self, error: &str) {
+        self.arena_load_failed();
         let text = Localizer::new(self.boot.profile_config.ui.locale());
         let mut args = FluentArgs::new();
         // The overlay has no automatic wrapping. Put error-chain contexts on
@@ -492,6 +502,7 @@ impl WinitApp {
             return;
         }
         self.discard_cli_play_on_select();
+        self.reset_autoplay_session_mode_on_select();
         self.reload_select_items();
         self.reload_skin_for_scene_entry(SkinKind::Select);
         self.restart_select_scene_timers();
@@ -529,10 +540,11 @@ impl WinitApp {
         let random_trainer_seed = self.select.random_trainer.arrange_seed(option_seeds.p1);
         let seed = self.boot.profile_config.cli_seed();
         let cli_auto_scratch = self.boot.profile_config.cli_auto_scratch();
+        let session_mode = self.select.session_mode_once.unwrap_or(self.select.session_mode);
         let mut options = PlayStartOptions {
             score_save_disabled: cli_auto_scratch,
-            session_mode: self.select.session_mode,
-            autoplay: self.select.session_mode.primary_autoplay(),
+            session_mode,
+            autoplay: session_mode.primary_autoplay(),
             assist: self.boot.profile_config.play.assist,
             gauge: Some(self.select.gauge_option),
             gauge_auto_shift: self.select.gauge_auto_shift_option,

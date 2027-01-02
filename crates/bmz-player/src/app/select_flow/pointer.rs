@@ -46,6 +46,9 @@ impl WinitApp {
             }
             return;
         }
+        if matches!(self.view_state(), AppViewState::Select) && self.arena_select_locked() {
+            return;
+        }
         if !matches!(self.view_state(), AppViewState::Select) {
             return;
         }
@@ -97,6 +100,20 @@ impl WinitApp {
             return;
         }
         if self.jobs.profile_change.is_some() || self.viewer_waiting {
+            return;
+        }
+        if matches!(self.view_state(), AppViewState::Select) && self.arena_select_locked() {
+            if button == MouseButton::Right {
+                self.arena_take_back();
+            } else if button == MouseButton::Left
+                && let Some((x, y)) = self.cursor_position_normalized()
+                && let Some(hit) =
+                    self.renderer.select_skin_click_hit(&self.select_snapshot(), x, y)
+                && let Some((id, arg)) = skin_click_event(hit, button, x, y)
+            {
+                // The event handler only accepts mixer buttons while locked.
+                self.execute_select_skin_event(id, arg);
+            }
             return;
         }
         let Some((x, y)) = self.cursor_position_normalized() else {
@@ -322,6 +339,7 @@ impl WinitApp {
             || self.viewer_waiting
             || self.jobs.profile_change.is_some()
             || self.ui.egui.as_ref().is_some_and(|ui| ui.blocks_game_input(false))
+            || (matches!(self.view_state(), AppViewState::Select) && self.arena_select_locked())
         {
             self.select.slider_drag = SkinSliderDrag::Idle;
             return;
@@ -419,7 +437,7 @@ impl WinitApp {
                     hit.slider_type,
                     hit.value,
                 ) {
-                    self.apply_skin_mixer_change();
+                    self.apply_skin_mixer_change(None);
                 }
             }
             17 => self.set_skin_volume(bmz_render::skin::SkinVolumeChannel::System, hit.value),
@@ -504,6 +522,9 @@ impl WinitApp {
     }
 
     pub(super) fn handle_select_row_click(&mut self, row_index: u32, button: MouseButton) {
+        if self.arena_select_locked() {
+            return;
+        }
         if self.select.ir_battle.active {
             let len = self.select_battle_choices().len();
             match select_row_click_action(

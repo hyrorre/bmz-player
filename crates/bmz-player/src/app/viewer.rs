@@ -1271,6 +1271,7 @@ mod tests {
                     chart.identity.file_sha256,
                     crate::ln_policy::LnScorePolicy::AutoLn,
                 ),
+                assist_options: options.assist,
                 assist_runtime: Default::default(),
                 score_save_disabled: true,
                 opponent_chart: None,

@@ -71,8 +71,8 @@ impl Renderer {
         size: SurfaceSize,
         prefer_bgra_on_dx12: bool,
     ) -> Result<()> {
-        let mut gpu = WgpuRenderer::new::<wgpu::SurfaceTarget<'static>>(
-            RenderTarget::Offscreen { prefer_bgra_on_dx12 },
+        let mut gpu = WgpuRenderer::new_with_fallbacks::<wgpu::SurfaceTarget<'static>>(
+            || RenderTarget::Offscreen { prefer_bgra_on_dx12 },
             size,
             self.present_mode,
             self.frame_latency_mode,
@@ -97,7 +97,7 @@ impl Renderer {
         T: Into<wgpu::SurfaceTarget<'static>> + Clone,
     {
         let mut gpu = WgpuRenderer::new_with_fallbacks(
-            (window, display),
+            || RenderTarget::Window(window.clone(), Box::new(display.clone())),
             size,
             self.present_mode,
             self.frame_latency_mode,

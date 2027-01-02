@@ -178,6 +178,7 @@ fn test_row() -> BackfillScoreRow {
 
 fn test_chart() -> ChartListItem {
     ChartListItem {
+        source_path: None,
         kaleid: bmz_chart::kaleid::KaleidProvenance::imported(),
         chart_id: 7,
         md5: [1; 16],

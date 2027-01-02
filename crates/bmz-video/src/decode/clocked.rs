@@ -86,6 +86,7 @@ pub(crate) fn decode_video_following_playback_time(
                 &clocked_frames,
                 &playback_target_us,
                 &stop_decode,
+                &restart_decode,
                 &mut loop_timing,
             )?;
             if drain_status != ClockedDrainStatus::Continue {
@@ -104,16 +105,14 @@ pub(crate) fn decode_video_following_playback_time(
                 &clocked_frames,
                 &playback_target_us,
                 &stop_decode,
+                &restart_decode,
                 &mut loop_timing,
             )?;
         }
 
         if drain_status == ClockedDrainStatus::Restart {
-            target_us = playback_target_us.load(Ordering::Acquire);
-            loop_base_us = target_us;
-            highest_target_us = target_us;
-            decode_context.timestamp_normalizer = VideoTimestampNormalizer::default();
-            rewind_video_decoder(&mut ictx, &mut decoder)?;
+            // Handle clock rewinds and explicit restarts at the same boundary.
+            restart_decode.store(true, Ordering::Release);
             continue;
         }
         if drain_status == ClockedDrainStatus::Stop || stop_decode.load(Ordering::Acquire) {
@@ -127,9 +126,19 @@ pub(crate) fn decode_video_following_playback_time(
                     loop_timing.last_pts_us.unwrap_or(0),
                     &mut decode_context,
                     &clocked_frames,
+                    &restart_decode,
                     options,
                 )?;
             }
+            // A restart can arrive during conversion of the final picture.
+            // Accept it or finish the one-shot while holding the seek lock.
+            let mut state = clocked_frames
+                .lock()
+                .map_err(|_| anyhow::anyhow!("clocked video frame state lock poisoned"))?;
+            if restart_decode.load(Ordering::Acquire) {
+                continue;
+            }
+            state.status = DecodeStatus::Finished;
             break;
         }
         target_us = playback_target_us.load(Ordering::Acquire);
@@ -144,12 +153,17 @@ pub(crate) fn decode_video_following_playback_time(
 
 pub(crate) fn publish_clocked_frame(
     clocked_frames: &Mutex<ClockedFrameState>,
+    restart_decode: &AtomicBool,
     frame: DecodedFrame,
 ) -> Result<()> {
     let mut state = clocked_frames
         .lock()
         .map_err(|_| anyhow::anyhow!("clocked video frame state lock poisoned"))?;
-    if let Some(previous) = state.frame.replace(frame) {
+    // restart_at clears the previous picture and sets this flag under
+    // the same lock. Conversion may have finished after the seek.
+    if restart_decode.load(Ordering::Acquire) {
+        recycle_clocked_rgba(&mut state, frame.pixels);
+    } else if let Some(previous) = state.frame.replace(frame) {
         recycle_clocked_rgba(&mut state, previous.pixels);
     }
     Ok(())
@@ -173,6 +187,7 @@ pub(crate) fn drain_clocked_decoder_frames(
     clocked_frames: &Mutex<ClockedFrameState>,
     playback_target_us: &AtomicI64,
     stop_decode: &AtomicBool,
+    restart_decode: &AtomicBool,
     loop_timing: &mut ClockedLoopTiming,
 ) -> Result<ClockedDrainStatus> {
     loop {
@@ -185,6 +200,9 @@ pub(crate) fn drain_clocked_decoder_frames(
 
         if stop_decode.load(Ordering::Acquire) {
             return Ok(ClockedDrainStatus::Stop);
+        }
+        if restart_decode.load(Ordering::Acquire) {
+            return Ok(ClockedDrainStatus::Restart);
         }
 
         validate_video_dimensions(decoded.width(), decoded.height())?;
@@ -218,6 +236,7 @@ pub(crate) fn drain_clocked_decoder_frames(
             match wait_until_playback_reaches_frame(
                 playback_target_us,
                 stop_decode,
+                restart_decode,
                 publish_after_us,
                 target_us,
             ) {
@@ -228,7 +247,14 @@ pub(crate) fn drain_clocked_decoder_frames(
         }
 
         loop_timing.last_skipped = None;
-        publish_rgba(decoded, pts_us, decode_context, clocked_frames, loop_timing.options)?;
+        publish_rgba(
+            decoded,
+            pts_us,
+            decode_context,
+            clocked_frames,
+            restart_decode,
+            loop_timing.options,
+        )?;
     }
     Ok(ClockedDrainStatus::Continue)
 }
@@ -238,6 +264,7 @@ fn publish_rgba(
     pts_us: i64,
     decode_context: &mut VideoDecodeContext,
     clocked_frames: &Mutex<ClockedFrameState>,
+    restart_decode: &AtomicBool,
     options: ClockedVideoOptions,
 ) -> Result<()> {
     let mut frame = rgba_frame_from_video_with_scaler(
@@ -250,7 +277,7 @@ fn publish_rgba(
     if options.bottom_alpha {
         apply_bottom_alpha(frame.width, frame.height, &mut frame.pixels);
     }
-    publish_clocked_frame(clocked_frames, frame)
+    publish_clocked_frame(clocked_frames, restart_decode, frame)
 }
 
 pub(crate) fn take_clocked_recycled_rgba(
@@ -278,6 +305,7 @@ pub(crate) fn clocked_playback_target_rewound(target_us: i64, highest_target_us:
 pub(crate) fn wait_until_playback_reaches_frame(
     playback_target_us: &AtomicI64,
     stop_decode: &AtomicBool,
+    restart_decode: &AtomicBool,
     frame_pts_us: i64,
     observed_target_us: i64,
 ) -> ClockedFrameWait {
@@ -285,6 +313,11 @@ pub(crate) fn wait_until_playback_reaches_frame(
     loop {
         if stop_decode.load(Ordering::Acquire) {
             return ClockedFrameWait::Stopped;
+        }
+        // An explicit restart can keep the same target or arrive before
+        // this wait first observes the old clock. Do not wait for it to advance.
+        if restart_decode.load(Ordering::Acquire) {
+            return ClockedFrameWait::Rewound;
         }
         let target_us = playback_target_us.load(Ordering::Acquire);
         if target_us >= frame_pts_us {

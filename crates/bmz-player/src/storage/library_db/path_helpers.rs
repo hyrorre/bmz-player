@@ -13,7 +13,7 @@ pub(super) fn path_key(path: &Path) -> String {
     to_folder_key(&path_to_string(path))
 }
 
-pub(super) fn chart_file_path_candidates(path: &Path) -> Vec<String> {
+pub(super) fn chart_file_path_candidates(path: &Path, follow_links: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut push = |value: String| {
         if !value.is_empty() && !out.contains(&value) {
@@ -21,10 +21,24 @@ pub(super) fn chart_file_path_candidates(path: &Path) -> Vec<String> {
         }
     };
     push(path_key(path));
-    if let Ok(canonical) =
-        crate::chart_source::ChartLocator::parse(path).and_then(|locator| locator.canonicalize())
-    {
-        push(path_key(&canonical.to_path_buf()));
+    use crate::chart_source::ChartLocator;
+    if let Ok(locator) = ChartLocator::parse(path) {
+        let with_entry = |container| match &locator {
+            ChartLocator::File(_) => container,
+            ChartLocator::Archive { entry, .. } => {
+                ChartLocator::Archive { container, entry: entry.clone() }.to_path_buf()
+            }
+        };
+        let path = locator.container_path();
+        if let Ok(absolute) = std::path::absolute(path) {
+            push(path_key(&with_entry(absolute)));
+        }
+        if !follow_links && !path.components().any(|p| p == std::path::Component::ParentDir) {
+            return out;
+        }
+        if let Ok(canonical) = locator.canonicalize() {
+            push(path_key(&canonical.to_path_buf()));
+        }
     }
     out
 }

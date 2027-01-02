@@ -4,8 +4,6 @@ use bmz_render::skin::{SKIN_TEXT_BMZ_CHART_MISS_TEXT, SKIN_TEXT_BMZ_CHART_TEXT, 
 
 /// Clicked `act`s waiting for the skin's next frame; more are dropped.
 const LUA_PENDING_ACT_LIMIT: usize = 64;
-/// Effects waiting for the app; the oldest are kept when it falls behind.
-const LUA_PENDING_EFFECT_LIMIT: usize = 256;
 
 use super::*;
 
@@ -69,7 +67,6 @@ pub(super) struct LuaSkinDrawRuntimeAdapter {
     chart_text_read: AtomicBool,
     /// Clicked `act` callbacks and their arguments, run on the next frame.
     pending_acts: Mutex<Vec<PendingLuaInput>>,
-    effects: Mutex<Vec<SkinLuaEffect>>,
     /// `draw` results and custom timers of the last drawn frame, for hit tests.
     last_draws: Mutex<HashMap<usize, bool>>,
     last_timer_values: Mutex<HashMap<usize, Option<i64>>>,
@@ -83,7 +80,6 @@ impl LuaSkinDrawRuntimeAdapter {
             bound_state: Mutex::new(None),
             chart_text_read: AtomicBool::new(false),
             pending_acts: Mutex::new(Vec::new()),
-            effects: Mutex::new(Vec::new()),
             last_draws: Mutex::new(HashMap::new()),
             last_timer_values: Mutex::new(HashMap::new()),
             last_custom_timers: Mutex::new(BTreeMap::new()),
@@ -147,6 +143,22 @@ pub(super) struct RenderLuaMainState<'a> {
 }
 
 impl LuaMainState for RenderLuaMainState<'_> {
+    fn chart_records(&self) -> Option<bmz_skin::SkinChartRecords> {
+        self.state.play_screen.then_some(self.state.skin_attempt.chart_records)
+    }
+
+    fn mixer(&self) -> bmz_core::audio_mixer::MixerSettings {
+        self.state.mixer
+    }
+
+    fn select_mixer_panel(&self) -> bool {
+        self.state.select_screen
+    }
+
+    fn mixer_supported(&self) -> bool {
+        self.state.mixer_supported
+    }
+
     fn screen_size(&self) -> [u32; 2] {
         self.state.screen_size
     }
@@ -280,15 +292,8 @@ impl SkinLuaDrawRuntime for LuaSkinDrawRuntimeAdapter {
         // updates the custom timers and then the custom events.
         let acts = self.pending_acts.lock().map(|mut acts| std::mem::take(&mut *acts));
         let result = runtime.advance_frame(&provider, &acts.unwrap_or_default());
-        let effects = runtime.take_effects();
         if let Ok(mut slot) = self.runtime.lock() {
             *slot = Some(runtime);
-        }
-        if !effects.is_empty()
-            && let Ok(mut pending) = self.effects.lock()
-        {
-            let room = LUA_PENDING_EFFECT_LIMIT.saturating_sub(pending.len());
-            pending.extend(effects.into_iter().take(room));
         }
         if let Ok(mut last) = self.last_custom_timers.lock() {
             last.clone_from(&result);
@@ -330,7 +335,13 @@ impl SkinLuaDrawRuntime for LuaSkinDrawRuntimeAdapter {
     }
 
     fn take_effects(&self) -> Vec<SkinLuaEffect> {
-        self.effects.lock().map(|mut effects| std::mem::take(&mut *effects)).unwrap_or_default()
+        // Drain the VM's bounded queue after drawing so setters in value and
+        // draw callbacks reach the app in the same frame as acts and events.
+        self.runtime
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.as_mut().map(LuaSkinRuntime::take_effects))
+            .unwrap_or_default()
     }
 
     fn with_state(

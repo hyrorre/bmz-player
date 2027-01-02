@@ -4,6 +4,7 @@
 //! the entry finds the decode done. Each entry still uses one decode of its own,
 //! keeping load-time random choices per scene entry.
 use super::*;
+use bmz_core::audio_mixer::MixerSettings;
 
 /// A scene skin decoded ahead of its entry. The upload is held until the entry so
 /// installing it does not cost a frame of the scene still on screen.
@@ -28,14 +29,22 @@ impl PrewarmedSceneSkin {
     }
 
     /// Stands in for the entry's load while it is the latest load of its kind, its
-    /// upload arrived, and no Lua VM changed the session files it read.
-    fn ready_for_entry(&self, current_generation: u64, file_store_revision: u64) -> bool {
+    /// upload arrived, and its load-time file and mixer inputs still match.
+    fn ready_for_entry(
+        &self,
+        current_generation: u64,
+        file_store_revision: u64,
+        mixer: (MixerSettings, bool),
+    ) -> bool {
         self.generation == current_generation
             && self.upload.as_ref().is_some_and(|upload| match &upload.uploaded {
-                Ok(uploaded) => uploaded
-                    .load_dependencies
-                    .file_store_span
-                    .is_none_or(|span| span.unchanged_at(file_store_revision)),
+                Ok(uploaded) => {
+                    let dependencies = &uploaded.load_dependencies;
+                    dependencies.mixer.is_none_or(|loaded| loaded == mixer)
+                        && dependencies
+                            .file_store_span
+                            .is_none_or(|span| span.unchanged_at(file_store_revision))
+                }
                 // A failed decode has no dependency span. Retry at entry so
                 // callbacks that completed shared files can repair the load.
                 Err(_) => false,
@@ -58,6 +67,41 @@ pub(in crate::app) fn apply_final_play_target(
 }
 
 impl WinitApp {
+    pub(super) fn current_skin_mixer(&self) -> (MixerSettings, bool) {
+        (self.boot.profile_config.audio_mix.mixer, self.audio.audio_runtime.is_some())
+    }
+
+    pub(super) fn skin_mixer_is_stale(
+        &self,
+        kind: SkinKind,
+        dependencies: Option<&bmz_skin::SkinLoadDependencies>,
+    ) -> bool {
+        let loaded = match dependencies {
+            Some(dependencies) => dependencies.mixer,
+            // A script may have failed because of the obsolete input. Retry
+            // only if it has not already been requested with the current one.
+            None => self.skin.skin_pipeline.screen_request(kind).map(|request| {
+                (request.runtime_state.mixer, request.runtime_state.mixer_supported)
+            }),
+        };
+        loaded.is_some_and(|loaded| loaded != self.current_skin_mixer())
+    }
+
+    /// Decide waits for the Play upload, so its actual load dependencies are
+    /// known at entry. A runtime-only reader can keep the preloaded VM.
+    pub(super) fn refresh_preloaded_play_mixer(&mut self) {
+        let kind = SkinKind::Play;
+        if !self.skin.skin_pipeline.is_pending(kind)
+            && self.skin_mixer_is_stale(
+                kind,
+                self.skin.skin_pipeline.screen_dependencies(kind).as_ref(),
+            )
+            && self.retry_skin_for_mixer(kind).is_some()
+        {
+            self.wait_for_requested_skin(kind);
+        }
+    }
+
     fn skin_prewarm_slot(
         &mut self,
         kind: SkinKind,
@@ -100,7 +144,7 @@ impl WinitApp {
             return None;
         }
 
-        // Result entered while this prewarm was in flight. Check its file-store
+        // Result entered while this prewarm was in flight. Check its load-time
         // dependencies at completion just as for an upload held before entry.
         let upload = self.take_prewarmed_upload(kind);
         if upload.is_none() {
@@ -114,7 +158,7 @@ impl WinitApp {
         let prewarm = self.skin_prewarm_slot(kind)?.take()?;
         let current_generation = self.skin.skin_pipeline.generation(kind);
         let revision = self.skin.skin_pipeline.lua_file_store.revision();
-        if !prewarm.ready_for_entry(current_generation, revision) {
+        if !prewarm.ready_for_entry(current_generation, revision, self.current_skin_mixer()) {
             tracing::info!(
                 ?kind,
                 arrived = prewarm.upload.is_some(),
@@ -285,19 +329,44 @@ mod tests {
     #[test]
     fn prewarm_stands_in_only_for_the_latest_load_of_unchanged_files() {
         let mut prewarm = PrewarmedSceneSkin::new(3, None);
-        assert!(!prewarm.ready_for_entry(3, 0), "an upload still in flight is not used");
+        assert!(
+            !prewarm.ready_for_entry(3, 0, Default::default()),
+            "an upload still in flight is not used"
+        );
         prewarm.upload = Some(upload(3, None));
-        assert!(prewarm.ready_for_entry(3, 0));
-        assert!(!prewarm.ready_for_entry(4, 0), "a newer load replaced it");
+        assert!(prewarm.ready_for_entry(3, 0, Default::default()));
+        assert!(!prewarm.ready_for_entry(4, 0, Default::default()), "a newer load replaced it");
 
         // The load's own commit moved the store from 5 to 6.
         let own = bmz_skin::LuaFileStoreSpan { seen: 5, committed_from: 5, left: 6 };
         prewarm.upload = Some(upload(3, Some(own)));
-        assert!(prewarm.ready_for_entry(3, 6));
-        assert!(!prewarm.ready_for_entry(3, 7), "a runtime callback wrote afterwards");
+        assert!(prewarm.ready_for_entry(3, 6, Default::default()));
+        assert!(
+            !prewarm.ready_for_entry(3, 7, Default::default()),
+            "a runtime callback wrote afterwards"
+        );
         let raced = bmz_skin::LuaFileStoreSpan { seen: 5, committed_from: 6, left: 7 };
         prewarm.upload = Some(upload(3, Some(raced)));
-        assert!(!prewarm.ready_for_entry(3, 7), "another VM wrote while it loaded");
+        assert!(
+            !prewarm.ready_for_entry(3, 7, Default::default()),
+            "another VM wrote while it loaded"
+        );
+    }
+
+    #[test]
+    fn play_audio_prewarm_checks_mixer_only_for_load_time_reads() {
+        let mut prewarm = PrewarmedSceneSkin::new(3, None);
+        let initial = MixerSettings::default();
+        let mut changed = initial;
+        changed.slots[1].enabled = true;
+        prewarm.upload = Some(upload(3, None));
+        assert!(prewarm.ready_for_entry(3, 0, (changed, true)));
+
+        let upload = prewarm.upload.as_mut().unwrap().uploaded.as_mut().unwrap();
+        upload.load_dependencies.mixer = Some((initial, false));
+        assert!(prewarm.ready_for_entry(3, 0, (initial, false)));
+        assert!(!prewarm.ready_for_entry(3, 0, (initial, true)));
+        assert!(!prewarm.ready_for_entry(3, 0, (changed, false)));
     }
 
     #[test]
@@ -306,8 +375,8 @@ mod tests {
         let mut failed = upload(3, None);
         failed.uploaded = Err(anyhow::anyhow!("shared history was temporarily empty"));
         prewarm.upload = Some(failed);
-        assert!(!prewarm.ready_for_entry(3, 5));
-        assert!(!prewarm.ready_for_entry(3, 6));
+        assert!(!prewarm.ready_for_entry(3, 5, Default::default()));
+        assert!(!prewarm.ready_for_entry(3, 6, Default::default()));
     }
 
     #[test]

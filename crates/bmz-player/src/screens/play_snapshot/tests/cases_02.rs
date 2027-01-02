@@ -79,6 +79,56 @@ fn short_measures_keep_their_section_positions_through_a_high_bpm_stop() {
 }
 
 #[test]
+fn fractional_scroll_after_stop_aligns_notes_and_bars() {
+    use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
+
+    let chart = import_chart_bytes_with_assets(
+        std::path::Path::new("fractional-scroll.bms"),
+        b"#BPM 120\n#STOP01 48\n#SCROLL01 10\n#WAV01 a.wav\n\
+          #00109:01\n#00102:0.001953125\n#002SC:01\n#00202:0.001953125\n#00311:01\n",
+        BmsRandomSource::Seed(Some(1)),
+        AssetLookup::Declared,
+    )
+    .unwrap()
+    .chart;
+    assert_eq!(chart.scroll_events[0].scroll_tick(), 3847.5);
+    assert_eq!(scroll_factor_at(&chart, 3847.25), 1.0);
+    assert_eq!(scroll_factor_at(&chart, 3847.5), 10.0);
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
+    session.hispeed = 1.0;
+    let frame = build_render_snapshot(&session, TimeUs(2_100_000), &[], None);
+    // The first 1/512 measure uses 1x and the second uses 10x.
+    assert_eq!(frame.bar_lines[0].y, 1.0 / 512.0);
+    assert_eq!(frame.bar_lines[1].y, 11.0 / 512.0);
+    assert_eq!(frame.visible_notes[Lane::Key1.index()][0].y, frame.bar_lines[1].y);
+}
+
+#[test]
+fn negative_bpm_reflects_at_the_fractional_scrolled_position() {
+    use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
+
+    let chart = import_chart_bytes_with_assets(
+        std::path::Path::new("fractional-reflection.bms"),
+        b"#BPM 120\n#BPM01 -120\n#SCROLL01 2\n#WAV01 a.wav\n\
+          #000SC:01\n#00002:1.001953125\n#00108:01\n#00211:01\n",
+        BmsRandomSource::Seed(Some(1)),
+        AssetLookup::Declared,
+    )
+    .unwrap()
+    .chart;
+    let anchor = chart.bar_lines[1].time;
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
+    session.hispeed = 1.0;
+    for (elapsed, expected) in [(0, 0.0), (125_000, 0.125)] {
+        let frame = build_render_snapshot(&session, TimeUs(anchor.0 + elapsed), &[], None);
+        let bar = frame.bar_lines.iter().find(|bar| bar.time == anchor).unwrap();
+        assert_eq!(bar.y, expected);
+    }
+}
+
+#[test]
 fn visible_lane_candidates_keep_reordered_notes_at_the_same_microsecond() {
     let notes = [0, 104, 105, 106, 103, 200].map(|tick| {
         let time = if (100..110).contains(&tick) { 100 } else { tick as i64 };
@@ -469,7 +519,8 @@ fn build_render_snapshot_doubles_distance_with_scroll_factor_two() {
     use bmz_chart::model::ScrollEvent;
     let mut chart = chart();
     // tick 0 から factor=2.0 で全区間スクロール倍速。
-    chart.scroll_events = vec![ScrollEvent { tick: ChartTick(0), time: TimeUs(0), factor: 2.0 }];
+    chart.scroll_events =
+        vec![ScrollEvent { tick: ChartTick(0), sub_tick: 0, time: TimeUs(0), factor: 2.0 }];
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
     session.hispeed = 1.0;

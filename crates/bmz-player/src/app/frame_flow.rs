@@ -280,6 +280,17 @@ impl WinitApp {
         // request, and completion handling moving while the hidden menu uses an idle frame.
         self.update_egui_select_ir(scene_kind);
         self.update_egui_course_editor_data(scene_kind);
+        // A failed window setup or a direct launch into Play/Result may never reach Select.
+        // Check before choosing an idle frame so the notice itself can request a full frame.
+        #[cfg(target_os = "linux")]
+        if self.jobs.updates.linux_notice_pending
+            && self.smoke.first_present_logged
+            && self.ui.egui.is_some()
+            && self.select_maintenance_allowed()
+        {
+            self.jobs.updates.linux_notice_pending = false;
+            self.show_linux_tar_update_notice();
+        }
         if self.run_idle_egui_frame_if_available(&window, scene_kind, scene) {
             return;
         }
@@ -801,14 +812,11 @@ impl WinitApp {
             self.course_editor_cache.reload_requirements(visible, &query);
 
         if reload_courses {
-            let courses = self.boot.library_db.list_courses().unwrap_or_else(|error| {
-                tracing::error!(%error, "failed to load courses for editor");
-                Vec::new()
-            });
-            let titles = self.boot.library_db.course_chart_titles().unwrap_or_else(|error| {
-                tracing::error!(%error, "failed to load course chart titles for editor");
-                ChartTitles::new()
-            });
+            let (courses, titles) =
+                self.boot.library_db.courses_with_chart_titles().unwrap_or_else(|error| {
+                    tracing::error!(%error, "failed to load courses and chart titles for editor");
+                    Default::default()
+                });
             self.course_editor_cache.set_courses(courses, titles);
             if let Some(egui) = &mut self.ui.egui {
                 egui.refresh_course_editor_selection(&self.course_editor_cache.data);
@@ -982,6 +990,7 @@ impl WinitApp {
             self.cancel_select_option_session();
             self.reload_skins(SkinReloadRequest { select: true, ..Default::default() });
         }
+        self.arena_limit_freq(profile_before.settings.freq_semitones());
         self.apply_profile_settings_changes(&profile_before.settings, None);
         self.apply_egui_input_config(window, &profile_before.app_input);
         self.renderer.set_egui_frame(frame);

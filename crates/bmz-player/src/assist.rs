@@ -84,18 +84,18 @@ pub fn merge_arrange_assist_level(
 /// 採点対象ノーツが無ければアシスト扱いにしない。LR2ルールは採点対象外でもプレーに
 /// 影響する地雷・ポーション・フリーゾーンも数え、不可視ノーツは数えない。
 /// 呼び出し側は全譜面オプション適用後、ノーツを表示用に置き換える前の譜面と、
-/// プレイヤーが判定されるスクラッチレーンを渡す。
+/// プレイヤーが判定されるスクラッチレーンを渡す。自動演奏がプレイヤーの代わりをする
+/// 譜面なら`true`。LR2ルールの分岐譜面は、アシスト扱いをプレイ中に決めても`true`。
 pub fn merge_auto_scratch_assist_level(
     runtime: &mut AssistRuntime,
     chart: &mut PlayableChart,
     scratch_lanes: &[Lane],
     rule: RuleMode,
-) {
-    let apply_now = if rule == RuleMode::Lr2 {
+) -> bool {
+    let takes_from_player = if rule == RuleMode::Lr2 {
         let first = auto_scratch::first_auto_scratch_time(chart, scratch_lanes);
         chart.metadata.lr2_auto_scratch_from = first;
-        // 未確定の DEFAULT にだけあるノーツを数えないよう、分岐譜面の判定はプレイ中に行う。
-        first.is_some() && chart.metadata.conditional.is_none()
+        first.is_some()
     } else {
         scratch_lanes.iter().any(|lane| {
             chart
@@ -104,9 +104,12 @@ pub fn merge_auto_scratch_assist_level(
                 .is_some_and(|notes| notes.iter().any(|note| note.kind.is_scored_head()))
         })
     };
-    if apply_now {
+    // 未確定の DEFAULT にだけあるノーツを数えないよう、分岐譜面の判定はプレイ中に行う。
+    let decided_in_play = rule == RuleMode::Lr2 && chart.metadata.conditional.is_some();
+    if takes_from_player && !decided_in_play {
         runtime.level = runtime.level.max(AssistLevel::Assist);
     }
+    takes_from_player
 }
 
 /// Check all raw rates, including scratch rates that do not directly
@@ -309,6 +312,7 @@ fn remove_scroll_changes(chart: &mut PlayableChart) -> bool {
     if (start_scroll - 1.0).abs() > f64::EPSILON {
         chart.scroll_events.push(ScrollEvent {
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(0),
             factor: start_scroll,
         });
@@ -325,14 +329,24 @@ fn add_scroll_changes(chart: &mut PlayableChart, config: AssistOptionConfig, rng
         if (index + 1) % section == 0 {
             let unit = f64::from(rng.next_int_bound(1_000_001)) / 1_000_000.0;
             let factor = base * (1.0 + (unit * 2.0 - 1.0) * config.scroll_rate);
-            events.push(ScrollEvent { tick: line.tick, time: line.time, factor });
+            events.push(ScrollEvent {
+                tick: line.tick,
+                sub_tick: line.sub_tick,
+                time: line.time,
+                factor,
+            });
         }
     }
     if events.is_empty() {
         return;
     }
     chart.scroll_events.clear();
-    chart.scroll_events.push(ScrollEvent { tick: ChartTick(0), time: TimeUs(0), factor: base });
+    chart.scroll_events.push(ScrollEvent {
+        tick: ChartTick(0),
+        sub_tick: 0,
+        time: TimeUs(0),
+        factor: base,
+    });
     chart.scroll_events.extend(events);
 }
 
@@ -340,7 +354,7 @@ fn initial_scroll_factor(chart: &PlayableChart) -> f64 {
     chart
         .scroll_events
         .iter()
-        .take_while(|event| event.time.0 <= 0)
+        .take_while(|event| event.tick.0 == 0 && event.sub_tick == 0)
         .last()
         .map_or(1.0, |event| event.factor)
 }
@@ -371,7 +385,7 @@ fn retime_chart_to_constant_bpm(chart: &mut PlayableChart) {
         event.tick = tick_at(event.time);
     }
     for event in &mut chart.scroll_events {
-        event.tick = tick_at(event.time);
+        (event.tick, event.sub_tick) = position_at(event.time);
     }
     for event in &mut chart.speed_events {
         (event.tick, event.sub_tick) = position_at(event.time);
@@ -789,8 +803,13 @@ mod tests {
                 kind: TimingEventKind::BpmChange { bpm: 180.0 },
             }],
             scroll_events: vec![
-                ScrollEvent { tick: ChartTick(0), time: TimeUs(0), factor: 1.0 },
-                ScrollEvent { tick: ChartTick(960), time: TimeUs(1_000_000), factor: 0.5 },
+                ScrollEvent { tick: ChartTick(0), sub_tick: 0, time: TimeUs(0), factor: 1.0 },
+                ScrollEvent {
+                    tick: ChartTick(960),
+                    sub_tick: 0,
+                    time: TimeUs(1_000_000),
+                    factor: 0.5,
+                },
             ],
             speed_events: Vec::new(),
             judge_rank_events: Vec::new(),
@@ -939,6 +958,22 @@ mod tests {
         );
         assert_eq!(scaled.long_note_release_margin_us, 100_000);
         assert_eq!(scaled.long_scratch_release_margin_us, 60_000);
+    }
+
+    #[test]
+    fn scroll_removal_keeps_only_the_origin_rate_when_positions_share_zero_us() {
+        let mut chart = chart();
+        chart.scroll_events = [(0, 2.0), (125_000, 3.0)]
+            .map(|(sub_tick, factor)| ScrollEvent {
+                tick: ChartTick(0),
+                sub_tick,
+                time: TimeUs(0),
+                factor,
+            })
+            .to_vec();
+        assert!(remove_scroll_changes(&mut chart));
+        assert_eq!(chart.scroll_events.len(), 1);
+        assert_eq!(chart.scroll_events[0].factor, 2.0);
     }
 
     #[test]

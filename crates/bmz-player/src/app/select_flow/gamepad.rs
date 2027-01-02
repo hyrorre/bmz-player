@@ -176,6 +176,7 @@ impl WinitApp {
             && self.select_viewer.is_none()
             && self.select.key_config_edit.is_none()
             && input.scene().has_shortcut(InputActionConfig::OpenRandomTrainer)
+            && !self.arena_select_locked()
         {
             if let Some(egui) = self.ui.egui.as_mut() {
                 egui.open_random_trainer();
@@ -199,6 +200,12 @@ impl WinitApp {
             return;
         }
         let device_event = self.filter_app_input_bounce(device_event);
+        if matches!(self.view_state(), AppViewState::Select) && self.arena_select_locked() {
+            if device_event.is_some() {
+                self.arena_route_locked_input(&input);
+            }
+            return;
+        }
         if self.route_select_option_session_event(&input, device_event.is_some()) {
             return;
         }
@@ -445,6 +452,7 @@ impl WinitApp {
             || self.select.key_config_edit.is_some()
             || (self.select.select_option_panel == 3 && self.select.settings_edit.is_none())
             || self.ui.egui.as_ref().is_some_and(|ui| ui.blocks_game_input(false))
+            || self.arena_select_locked()
         {
             return;
         }
@@ -540,7 +548,7 @@ impl WinitApp {
             self.reset_select_analog_scroll();
             return;
         }
-        if !self.ui.focused {
+        if !self.ui.focused || self.arena_select_locked() {
             self.reset_select_analog_scroll();
             return;
         }

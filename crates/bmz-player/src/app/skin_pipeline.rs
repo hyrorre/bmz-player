@@ -505,7 +505,15 @@ impl SkinPipelineRuntime {
         if pending && !pending_refresh {
             return false;
         }
-        if *previous == current {
+        // Compare only the inputs polled below. The request also carries skin
+        // settings absent from per-frame snapshots. A mismatch there must not
+        // let live mixer writes supersede the same in-flight IR refresh.
+        if previous.number_values == current.number_values
+            && previous.text_values == current.text_values
+            && previous.option_values == current.option_values
+            && previous.event_index_values == current.event_index_values
+            && previous.screen_size == current.screen_size
+        {
             return false;
         }
         let Some(dependencies) = self.result_load_dependencies.as_ref() else {
@@ -534,7 +542,11 @@ impl SkinPipelineRuntime {
             self.set_pending(SkinKind::Result, false);
             self.result_refresh_generation = None;
         }
-        *previous = current;
+        previous.number_values = current.number_values;
+        previous.text_values = current.text_values;
+        previous.option_values = current.option_values;
+        previous.event_index_values = current.event_index_values;
+        previous.screen_size = current.screen_size;
         false
     }
 

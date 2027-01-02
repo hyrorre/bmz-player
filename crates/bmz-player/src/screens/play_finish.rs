@@ -48,6 +48,8 @@ pub struct ComparisonResult {
 
 #[derive(Debug, Clone)]
 pub struct FinishedPlaySession {
+    /// The actual file or archive entry loaded for this play, before later rescans.
+    pub(crate) chart_path: Option<std::path::PathBuf>,
     pub comparisons: Vec<ComparisonResult>,
     pub display_index: usize,
     /// Initial DEFAULT count, for replacing this stage's course-wide estimate.
@@ -58,6 +60,9 @@ pub struct FinishedPlaySession {
     pub summary: ResultSummary,
     pub lane_details: Option<Arc<ResultLaneDetails>>,
     pub gauge_carry: Vec<GaugeCarryValue>,
+    /// LR2 courses only: the gauge in play ended below HP 2, which auto shift
+    /// plays on past. See [`Self::ends_course`].
+    pub lr2_course_hp_dead: bool,
     pub course_combo: u32,
     pub course_max_combo: u32,
     pub replay_playback: bool,
@@ -77,6 +82,13 @@ pub struct FinishedPlaySession {
 }
 
 impl FinishedPlaySession {
+    /// No further course stage is played. A stage whose gauge closed the play or
+    /// that is Failed ends the course; so does an LR2 course gauge below 2, even on a full combo, as
+    /// OpenLR2 checks the raw HP of the gauge in play before the next stage.
+    pub fn ends_course(&self) -> bool {
+        self.closed || self.result.clear_type == ClearType::Failed || self.lr2_course_hp_dead
+    }
+
     pub(crate) fn ranking_total_notes(&self) -> Option<u32> {
         crate::ir::ranking::play_total_notes(
             &self.assist,
@@ -352,6 +364,8 @@ pub struct FinishSessionSnapshot {
     /// Gauge selected for the play; `result.gauge_type` may differ after auto-shift.
     start_gauge: GaugeType,
     gauge_auto_shift: RecordedGaugeAutoShift,
+    lr2_course_gauge: Option<bmz_gameplay::gauge::LegacyCourseType>,
+    lr2_course_hp_dead: bool,
     assist_easy_equal_damage: bool,
     course_combo: u32,
     course_max_combo: u32,
@@ -364,12 +378,30 @@ pub struct FinishSessionSnapshot {
 }
 
 impl FinishSessionSnapshot {
+    /// The settled values, for showing them elsewhere. Saving goes through the finish request.
+    pub(crate) fn play_result(&self) -> &PlayResult {
+        &self.result
+    }
+
+    /// Whether the player stopped the play before every note was handled.
+    pub(crate) fn manually_stopped(&self) -> bool {
+        self.manually_stopped
+    }
+
     fn key_modes(&self) -> bmz_core::key_mode::PlayKeyModes {
         self.chart.metadata.key_modes
     }
 
     pub(crate) fn helper_result(&self) -> &PlayResult {
         &self.result
+    }
+
+    pub(crate) fn score_update_enabled(&self) -> bool {
+        self.assist.score_update_enabled()
+    }
+
+    pub(crate) fn rule_mode(&self) -> RuleMode {
+        self.rule_mode
     }
 
     pub(crate) fn from_session(
@@ -453,6 +485,7 @@ impl FinishSessionSnapshot {
                 ghost_display: 0,
                 display_rule_index: None,
                 best_score_options: None,
+                chart_records: Default::default(),
                 keys: applied_arrange.skin_keys(session.key_modes()),
                 source_ln_profile_bits: Some(crate::skin_extension::source_ln_profile_bits(
                     source_ln_profile,
@@ -533,6 +566,9 @@ impl FinishSessionSnapshot {
                 mode: session.gauge.auto_shift_mode,
                 bottom_shiftable_gauge: session.gauge.bottom_shiftable_gauge,
             },
+            lr2_course_gauge: session.gauge.legacy_course,
+            lr2_course_hp_dead: session.gauge.legacy_course.is_some()
+                && session.gauge.current().legacy_hp.is_some_and(|hp| hp < 2.0),
             assist_easy_equal_damage: session.gauge.configured_assist_easy_equal_damage,
             course_combo: session.display_combo(),
             course_max_combo: session.display_max_combo(),
@@ -755,6 +791,7 @@ fn finish_session_snapshot_result(
                 gauge_option: String::new(),
                 start_gauge: snapshot.start_gauge,
                 gauge_auto_shift: snapshot.gauge_auto_shift,
+                lr2_course_gauge: snapshot.lr2_course_gauge,
                 assist_easy_equal_damage: snapshot.assist_easy_equal_damage,
                 bmz_chart_modifiers: recorded_arrange.bmz_chart_modifiers,
                 rule_mode: snapshot.rule_mode.as_str().to_string(),
@@ -787,7 +824,7 @@ fn finish_session_snapshot_result(
                 freq_semitones: recorded_arrange.freq_semitones,
                 freq_audio_mode: recorded_arrange.freq_audio_mode,
                 arrange_pattern,
-                update_score: snapshot.assist.score_update_enabled(),
+                update_score: snapshot.score_update_enabled(),
                 mode: finish_mode.store_mode(),
             },
         )?
@@ -836,7 +873,7 @@ fn finish_session_snapshot_result(
     }
     if !ir_privacy.disabled
         && finish_mode.enqueue_score_ir()
-        && snapshot.assist.score_update_enabled()
+        && snapshot.score_update_enabled()
         && !conversion_persistence_disabled
     {
         enqueue_ir_jobs(
@@ -886,6 +923,7 @@ fn finish_session_snapshot_result(
         }
     }
     Ok(FinishedPlaySession {
+        chart_path: ir_privacy.source,
         comparisons,
         display_index: 0,
         conditional_reference_total: snapshot.reference_total,
@@ -895,6 +933,7 @@ fn finish_session_snapshot_result(
         summary,
         lane_details: Some(Arc::new(lane_details)),
         gauge_carry: snapshot.gauge_carry.clone(),
+        lr2_course_hp_dead: snapshot.lr2_course_hp_dead,
         course_combo: snapshot.course_combo,
         course_max_combo: snapshot.course_max_combo,
         replay_playback,

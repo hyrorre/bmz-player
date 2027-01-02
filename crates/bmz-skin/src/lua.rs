@@ -105,6 +105,7 @@ mod key_density;
 mod key_log;
 mod loading;
 mod paths;
+mod play_audio_api;
 mod postprocess;
 mod runtime;
 mod runtime_events;

@@ -366,3 +366,58 @@ fn lost_result_and_judges_void_the_attempt() {
     assert_eq!(room.scores.iter().map(|s| s.wins).sum::<u32>(), 0);
     net.assert_quiescent_in(Phase::Finished);
 }
+
+/// The guest does not have the proposed chart, and the room says so.
+fn guest_without_the_chart() -> Net {
+    let mut net = Net::duel();
+    net.drop_next(GUEST, HOST, "have");
+    net.propose(HOST, true).expect("propose");
+    net.advance_secs(11);
+    assert_eq!(last_notice(&net), Some((ErrorCode::ChartNotFound, Some(GUEST))));
+    net
+}
+
+/// The notice is about one device: it stays while that one is only cut off, and goes when it
+/// leaves the seat, so the next one there is not said to lack the chart.
+#[test]
+fn a_missing_chart_notice_goes_with_the_device() {
+    let mut net = guest_without_the_chart();
+    net.disconnect(GUEST);
+    net.advance_secs(5);
+    assert_eq!(last_notice(&net), Some((ErrorCode::ChartNotFound, Some(GUEST))));
+    net.resume(GUEST);
+    net.advance_secs(1);
+    assert_eq!(last_notice(&net), Some((ErrorCode::ChartNotFound, Some(GUEST))));
+
+    net.rejoin(GUEST);
+    net.advance_secs(1);
+    assert_eq!(last_notice(&net), None);
+    assert_eq!(net.snapshot(GUEST).room.notice, None);
+
+    // Also when the seat changed while the host was away.
+    let mut net = guest_without_the_chart();
+    net.disconnect(HOST);
+    net.rejoin(GUEST);
+    net.advance_secs(2);
+    net.resume(HOST);
+    net.advance_secs(2);
+    assert_eq!(last_notice(&net), None);
+    assert_eq!(net.snapshot(GUEST).room.notice, None);
+}
+
+/// The same while the abort still waits for that device: the reason noted again when the abort
+/// ends is not one of the device that sits there by then.
+#[test]
+fn a_missing_chart_notice_of_an_abort_goes_with_the_device() {
+    let mut net = Net::duel();
+    net.sim(GUEST).load = Load::Fail(ErrorCode::ChartNotFound);
+    net.sim(HOST).ack_cancel = false;
+    net.start_round();
+    net.advance_secs(1);
+    assert_eq!(last_notice(&net), Some((ErrorCode::ChartNotFound, Some(GUEST))));
+    assert_eq!(net.phase(), Phase::Aborting, "the abort is not over");
+    net.rejoin(GUEST);
+    net.advance_secs(30);
+    assert_eq!(net.phase(), Phase::Idle);
+    assert_eq!(last_notice(&net), None);
+}

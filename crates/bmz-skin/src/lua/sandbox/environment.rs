@@ -20,6 +20,8 @@ pub(super) fn install_sandbox(
             main_state_probe.lock().map_err(|_| anyhow!("main_state probe lock poisoned"))?;
         probe.runtime_mode = runtime_state.runtime_mode;
         probe.screen_size = runtime_state.screen_size;
+        probe.mixer = runtime_state.mixer;
+        probe.mixer_supported = runtime_state.mixer_supported;
         probe.file_overlay = file_overlay.clone();
     }
     if let Some(load_dependencies) = load_dependencies.clone() {

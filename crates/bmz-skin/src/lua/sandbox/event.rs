@@ -328,10 +328,16 @@ pub(super) fn create_timer_util_module(
                 }
                 return create_observed_timer(lua, observed);
             }
-            let values = probe_for_observe
-                .lock()
-                .map_err(|_| mlua::Error::runtime("main_state probe lock poisoned"))?
-                .save_values();
+            // This inference can run inside main(), before the general callback
+            // pass. Never fold a live mixer or record read into a load-time constant.
+            let (values, runtime_calls, panel_reads) = {
+                let mut probe = probe_for_observe
+                    .lock()
+                    .map_err(|_| mlua::Error::runtime("main_state probe lock poisoned"))?;
+                let values = probe.save_values();
+                probe.inferring = true;
+                (values, probe.runtime_calls, probe.panel_reads)
+            };
             let specialized = infer_is_gauge_iidx_global_observe(lua, &observed);
             let observe = specialized
                 .clone()
@@ -343,10 +349,15 @@ pub(super) fn create_timer_util_module(
                     }
                     infer_boolean_predicate(lua, &observed, &probe_for_observe, None)
                 });
-            probe_for_observe
-                .lock()
-                .map_err(|_| mlua::Error::runtime("main_state probe lock poisoned"))?
-                .restore_values(values);
+            // Preserve a valid panel expression for image animations. A
+            // destination timer will use the live predicate instead.
+            let observe = {
+                let mut probe = probe_for_observe
+                    .lock()
+                    .map_err(|_| mlua::Error::runtime("main_state probe lock poisoned"))?;
+                probe.restore_values(values);
+                observe.filter(|_| probe.runtime_calls == runtime_calls)
+            };
             let unsupported = observe.is_none();
             let load_time_constant = specialized.is_none()
                 && observe.as_deref().is_some_and(is_constant_boolean_condition);
@@ -356,7 +367,7 @@ pub(super) fn create_timer_util_module(
                 let mut probe = probe_for_observe
                     .lock()
                     .map_err(|_| mlua::Error::external("main_state probe lock poisoned"))?;
-                if !unsupported
+                let id = if !unsupported
                     && let Some(timer_id) =
                         probe.dynamic_timer_ids_by_observe.get(&observe).copied()
                 {
@@ -375,7 +386,11 @@ pub(super) fn create_timer_util_module(
                         probe.load_time_constant_dynamic_timers.push(timer_id);
                     }
                     timer_id
+                };
+                if probe.panel_reads != panel_reads {
+                    probe.panel_observers.insert(id);
                 }
+                id
             };
             // The root and its sibling callbacks are available only after main().
             // Recheck dependencies before allowing this provisional timer to be used.

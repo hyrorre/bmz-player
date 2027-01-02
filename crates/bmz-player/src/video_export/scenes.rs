@@ -127,6 +127,7 @@ impl Screen {
             paths.resolve_path_ref(path)?
         };
         state.screen_size = renderer.render_target_size();
+        state.mixer = profile.audio_mix.mixer;
         let context = paths.skin_path_context(skin, &path)?;
         let mut decoded =
             skin_loader::decode_beatoraja_skin_request(skin_loader::BeatorajaSkinDecodeRequest {
@@ -203,6 +204,7 @@ impl Screen {
                 AppSceneSnapshot::Decide(v) => {
                     v.current_fps = fps;
                     v.skin_input.audio_volumes = volumes;
+                    v.skin_input.mixer = mix.mixer;
                     v.play_elapsed_time = TimeUs(elapsed);
                     v.operating_time_ms = (elapsed / 1000) as i32;
                     v.fadeout_elapsed_ms = fade.map(|us| (us / 1000) as i32);
@@ -210,6 +212,7 @@ impl Screen {
                 AppSceneSnapshot::Result(v) => {
                     v.current_fps = fps;
                     v.skin_input.audio_volumes = volumes;
+                    v.skin_input.mixer = mix.mixer;
                     v.elapsed_time = TimeUs(elapsed);
                     v.operating_time_ms = (elapsed / 1000) as i32;
                     v.fadeout_elapsed = fade.map(TimeUs);
@@ -234,6 +237,7 @@ impl Screen {
                     SkinLuaEffect::SetVolume { channel, value } => {
                         crate::app::set_audio_mix_volume(&mut profile.audio_mix, channel, value);
                     }
+                    SkinLuaEffect::Mixer(edit) => edit.apply(&mut profile.audio_mix.mixer),
                     SkinLuaEffect::Event { .. } => {}
                 }
             }

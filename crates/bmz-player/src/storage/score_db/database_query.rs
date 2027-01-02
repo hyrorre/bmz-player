@@ -16,7 +16,7 @@ pub(crate) struct BestBattleGhost {
     pub lr2_layout: Option<Lr2HistoryLayout>,
 }
 
-fn count_table(conn: &Connection) -> Result<&'static str> {
+pub(super) fn count_table(conn: &Connection) -> Result<&'static str> {
     // Older read-only profiles can be browsed before the next writable migration.
     Ok(if crate::storage::migration::table_exists(conn, "chart_select_counts")? {
         "chart_select_counts"
@@ -348,6 +348,19 @@ impl ScoreDatabase {
             )
         };
 
+        // Play-only exports can open pre-v22 profiles read-only. They have
+        // chart records but no link to the representative play or its options.
+        let (history_id, play_options) = if counts == "score_best"
+            && self
+                .conn
+                .prepare_cached("SELECT best_score_history_id FROM score_best LIMIT 0")
+                .is_err()
+        {
+            ("NULL", "NULL, NULL, NULL")
+        } else {
+            ("b.best_score_history_id", "h.arrange, h.arrange_2p, h.applied_double_option")
+        };
+
         for chunk in unique_keys.chunks(SCORE_KEY_LOOKUP_BATCH_SIZE) {
             let placeholders =
                 std::iter::repeat_n("(?, ?, ?, ?)", chunk.len()).collect::<Vec<_>>().join(", ");
@@ -382,10 +395,8 @@ impl ScoreDatabase {
                     b.device_type,
                     b.played_at,
                     b.replay_path,
-                    h.arrange,
-                    h.arrange_2p,
-                    h.applied_double_option,
-                    CASE WHEN b.best_score_history_id IS NOT NULL
+                    {play_options},
+                    CASE WHEN {history_id} IS NOT NULL
                     OR b.ex_score != 0 OR b.bp != 0 OR b.cb != 0 OR b.max_combo != 0
                     THEN 1 ELSE EXISTS (
                         SELECT 1 FROM score_history AS prior
@@ -397,7 +408,7 @@ impl ScoreDatabase {
                           {eligible_prior}
                     ) END
                 FROM score_best b {count_join}
-                LEFT JOIN score_history h ON h.id = b.best_score_history_id
+                LEFT JOIN score_history h ON h.id = {history_id}
                 WHERE (b.chart_sha256, b.ln_policy, b.double_option, b.rule_mode)
                     IN ({placeholders})"
             );

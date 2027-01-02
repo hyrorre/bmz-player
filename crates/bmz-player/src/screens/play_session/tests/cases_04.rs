@@ -1265,6 +1265,23 @@ fn main_bpm_uses_bpm_with_most_notes() {
 }
 
 #[test]
+fn main_bpm_uses_scroll_at_the_fractional_note_position() {
+    let mut chart = chart();
+    let mut tap = note(1, Lane::Key1, 1_000_260);
+    tap.tick = bmz_core::time::ChartTick(1920);
+    tap.sub_tick = 500_000;
+    chart.scroll_events.push(bmz_chart::model::ScrollEvent {
+        tick: tap.tick,
+        sub_tick: tap.sub_tick,
+        time: tap.time,
+        factor: 2.0,
+    });
+    chart.lane_notes[Lane::Key1.index()].push(tap);
+    let map = bmz_chart::timing::TimingMap::from_chart_timing_events(120.0, &[]);
+    assert_eq!(hsfix_base_bpm_for_chart(&chart, &map, HsFixOption::MainBpm, false), 240.0);
+}
+
+#[test]
 fn main_bpm_counts_only_taps_and_long_starts_with_positive_scroll() {
     let mut bpm_chart = chart();
     bpm_chart.timing_events.push(bmz_chart::model::TimingEvent {
@@ -1276,26 +1293,31 @@ fn main_bpm_counts_only_taps_and_long_starts_with_positive_scroll() {
     bpm_chart.scroll_events = vec![
         bmz_chart::model::ScrollEvent {
             tick: bmz_core::time::ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(0),
             factor: 2.0,
         },
         bmz_chart::model::ScrollEvent {
             tick: bmz_core::time::ChartTick(100),
+            sub_tick: 0,
             time: TimeUs(100_000),
             factor: 1.5,
         },
         bmz_chart::model::ScrollEvent {
             tick: bmz_core::time::ChartTick(1_000),
+            sub_tick: 0,
             time: TimeUs(1_000_000),
             factor: 3.0,
         },
         bmz_chart::model::ScrollEvent {
             tick: bmz_core::time::ChartTick(2_000),
+            sub_tick: 0,
             time: TimeUs(2_000_000),
             factor: -2.0,
         },
         bmz_chart::model::ScrollEvent {
             tick: bmz_core::time::ChartTick(3_000),
+            sub_tick: 0,
             time: TimeUs(3_000_000),
             factor: 0.0,
         },

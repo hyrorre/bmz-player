@@ -1,7 +1,8 @@
 use super::*;
 
 pub(super) struct EnqueueIrCourseJobRequest<'a> {
-    pub(super) course_id: i64,
+    pub(super) stored: &'a crate::storage::library_db::StoredCourse,
+    pub(super) identity: &'a crate::ir::course_payload::IrCourseIdentity,
     pub(super) course_score_id: i64,
     pub(super) course_result: &'a crate::screens::course_session::CourseResultSummary,
     pub(super) device_type: Option<bmz_core::input::InputDeviceKind>,
@@ -9,6 +10,31 @@ pub(super) struct EnqueueIrCourseJobRequest<'a> {
     pub(super) played_at: i64,
     pub(super) arrange: &'a str,
     pub(super) random_seed: Option<i64>,
+}
+
+/// A reimport can change the definition or revoke release while a course is
+/// running. Only the original definition may be submitted for this attempt.
+pub(super) fn course_still_released(
+    library: &crate::storage::library_db::LibraryDatabase,
+    started: &crate::storage::library_db::StoredCourse,
+    identity: &crate::ir::course_payload::IrCourseIdentity,
+) -> bool {
+    if !started.definition.release {
+        return false;
+    }
+    // MD5-only entries also need the chart lookup from the same snapshot.
+    let released = library.with_course_by_id(started.id, |current| {
+        current.definition.release
+            && current.source == started.source
+            && current.definition.key == started.definition.key
+            && current.definition.title == started.definition.title
+            && current.definition.kind == started.definition.kind
+            // The course hash excludes trophies, but the payload includes earned names.
+            && current.definition.trophies == started.definition.trophies
+            && crate::ir::course_payload::course_identity_from_stored(library, &current)
+                .is_some_and(|found| found.course_hash == identity.course_hash)
+    });
+    matches!(released, Ok(Some(true)))
 }
 
 impl WinitApp {
@@ -25,14 +51,8 @@ impl WinitApp {
         &self,
         result: &crate::screens::course_session::CourseResultSummary,
     ) -> Vec<bmz_chart::kaleid::KaleidProvenance> {
-        let Some((_, identity)) = self.course_identity_with_stored(result.course_id) else {
-            return Vec::new();
-        };
-        identity
-            .chart_sha256s
-            .iter()
-            .enumerate()
-            .map(|(index, _hash)| {
+        (0..result.total_entries)
+            .map(|index| {
                 if let Some(summary) = result.entry_summaries.get(index) {
                     return self
                         .boot
@@ -143,7 +163,8 @@ impl WinitApp {
         request: EnqueueIrCourseJobRequest<'_>,
     ) -> Vec<crate::screens::result_ir::ResultIrIneligibleProvider> {
         let EnqueueIrCourseJobRequest {
-            course_id,
+            stored,
+            identity,
             course_score_id,
             course_result,
             device_type,
@@ -152,6 +173,7 @@ impl WinitApp {
             arrange,
             random_seed,
         } = request;
+        let course_id = stored.id;
         let rule_mode = course_result.rule_mode;
         if rule_mode == bmz_gameplay::rule::RuleMode::Lr2 {
             return Vec::new();
@@ -188,11 +210,7 @@ impl WinitApp {
         if enabled.is_empty() {
             return ineligible;
         }
-        let Some((stored, identity)) = self.course_identity_with_stored(course_id) else {
-            tracing::info!(course_id, "course has unresolved charts; skipping IR submission");
-            return ineligible;
-        };
-        if !stored.definition.release {
+        if !course_still_released(&self.boot.library_db, stored, identity) {
             tracing::info!(course_id, "course IR submission is disabled");
             for provider in &enabled {
                 record_ineligible(
@@ -276,75 +294,49 @@ impl WinitApp {
 
     pub(super) fn update_course_replay_slots(
         &mut self,
-        course_hash: &str,
-        ln_policy: crate::ln_policy::LnScorePolicy,
-        rule_mode: bmz_gameplay::rule::RuleMode,
+        score: &crate::storage::score_db::CourseScoreInsert,
         course_score_id: i64,
-        played_at: i64,
-        ex_score: u32,
-        bp: u32,
-        max_combo: u32,
+        plays: &[crate::storage::play_result::StoredPlayResult],
         clear_rank: u8,
-    ) -> [bool; 4] {
+    ) -> ([bool; 4], bool) {
         let slot_rules = self.boot.profile_config.replay.slot_rules;
-        let candidate = crate::storage::play_result::CandidateMetrics {
-            ex_score,
-            bp,
-            cb: bp,
-            max_combo,
-            clear_rank,
-        };
         let mut saved_slots = [false; 4];
+        let mut save_failed = false;
         for (slot_index, &rule) in slot_rules.iter().enumerate() {
             let slot = slot_index as u8;
-            let prev = match self.boot.score_db.course_replay_slot(
-                course_hash,
-                ln_policy,
-                rule_mode,
-                slot,
-            ) {
-                Ok(record) => record,
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        course_hash,
-                        rule_mode = rule_mode.as_str(),
-                        slot,
-                        "failed to read course_replay_slot; skipping rule eval"
-                    );
-                    continue;
-                }
-            };
-            let prev_metrics = prev.as_ref().map(|p| (p.ex_score, p.bp, p.max_combo, p.clear_rank));
-            if !crate::storage::play_result::slot_rule_passes(rule, prev_metrics, &candidate) {
-                continue;
-            }
             let record = crate::storage::score_db::CourseReplaySlotRecord {
-                course_hash: course_hash.to_string(),
-                ln_policy,
-                rule_mode,
+                course_hash: score.course_hash.clone(),
+                ln_policy: score.ln_policy,
+                rule_mode: score.rule_mode,
                 slot,
                 rule: rule.as_str().to_string(),
                 course_score_id,
-                played_at,
-                ex_score,
-                bp,
-                max_combo,
+                played_at: score.played_at,
+                ex_score: score.ex_score,
+                bp: score.bp,
+                max_combo: score.max_combo,
                 clear_rank,
             };
-            match self.boot.score_db.upsert_course_replay_slot(&record) {
-                Ok(()) => saved_slots[slot_index] = true,
+            match crate::storage::play_result::save_automatic_course_replay_slot(
+                &mut self.boot.score_db,
+                &self.boot.profile_paths,
+                &record,
+                plays,
+                rule,
+            ) {
+                Ok(saved) => saved_slots[slot_index] = saved,
                 Err(error) => {
+                    save_failed = true;
                     tracing::warn!(
                         %error,
-                        course_hash,
+                        course_hash = %score.course_hash,
                         slot,
                         "failed to upsert course_replay_slot"
                     );
                 }
             }
         }
-        saved_slots
+        (saved_slots, save_failed)
     }
 }
 

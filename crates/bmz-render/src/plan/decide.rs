@@ -28,6 +28,8 @@ pub(super) fn plan_decide(
             logical_input_held: snapshot.skin_input.held,
             keyboard_held: snapshot.skin_input.keyboard,
             lua_input: snapshot.skin_input.lua_input,
+            mixer: snapshot.skin_input.mixer,
+            mixer_supported: snapshot.skin_input.mixer_supported,
             select_master_volume: snapshot.skin_input.audio_volumes[0],
             select_key_volume: snapshot.skin_input.audio_volumes[1],
             select_bgm_volume: snapshot.skin_input.audio_volumes[2],

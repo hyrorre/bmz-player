@@ -4,7 +4,12 @@ use bmz_core::key_mode::SourceKeyMode;
 use std::collections::HashSet;
 use std::time::Instant;
 
+/// The options of an arena play, as the room compares them.
 pub(crate) mod arena_options;
+
+#[cfg(test)]
+mod arena_options_tests;
+
 #[cfg(test)]
 mod replay_tests;
 
@@ -336,6 +341,9 @@ mod auto_scratch_rule_tests {
                 let transformed = transform(text, &options(rule));
                 let expected = if rule == RuleMode::Lr2 { lr2 } else { others };
                 assert_eq!(transformed.assist_runtime.level, expected, "{rule:?} {text:?}");
+                // What an arena room is told the play applied.
+                let applied = transformed.applied_arrange.auto_scratch_applied;
+                assert_eq!(applied, expected == Assist, "{rule:?} {text:?}");
             }
         }
     }
@@ -1193,6 +1201,7 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
         chart_length_ms,
         applied_arrange: imported.applied_arrange,
         score_key: imported.score_key,
+        assist_options: options.assist,
         assist_runtime: imported.assist_runtime,
         score_save_disabled: imported.score_save_disabled,
         opponent_chart,
@@ -1289,6 +1298,7 @@ fn load_prepared_play_chart(
         render_snapshot_cache: prepared_chart.render_snapshot_cache,
         applied_arrange: prepared_chart.applied_arrange,
         score_key: prepared_chart.score_key,
+        assist_options: prepared_chart.assist_options,
         assist_runtime: prepared_chart.assist_runtime,
         score_save_disabled: prepared_chart.score_save_disabled,
         opponent_chart: prepared_chart.opponent_chart,
@@ -1335,6 +1345,7 @@ pub(crate) fn load_play_session_reloading_audio_with_progress(
         render_snapshot_cache,
         applied_arrange,
         score_key,
+        assist_options,
         assist_runtime,
         score_save_disabled,
         opponent_chart,
@@ -1368,6 +1379,7 @@ pub(crate) fn load_play_session_reloading_audio_with_progress(
         render_snapshot_cache,
         applied_arrange,
         score_key,
+        assist_options,
         assist_runtime,
         score_save_disabled,
         opponent_chart,
@@ -1787,6 +1799,14 @@ fn load_source_chart_import_for_play(
         "chart source changed during preload; retry to use {}",
         source.path.display()
     );
+    // Check the actual import before applying the previous arrangement or
+    // publishing anything to the skin. The library ID can survive a rescan.
+    if let Some(expected) = options.retry_chart_sha256 {
+        anyhow::ensure!(
+            import.chart.identity.file_sha256 == expected,
+            "chart changed since the previous play; select the chart again"
+        );
+    }
     let legacy_source =
         apply_legacy_source_timing(library_db, &source, &mut import, options, verified_bytes)?;
     Ok(PlayChartImport { source: source.path, import, legacy_source, archive_resources })
@@ -2570,12 +2590,13 @@ fn transform_chart_for_play(
     // スクラッチへ移ったノーツも自動演奏の対象として数える。
     let auto_scratch_lanes = auto_scratch_chart_lanes(options, applied.modes());
     if !applied_double_option.is_battle() && !auto_scratch_lanes.is_empty() {
-        crate::assist::merge_auto_scratch_assist_level(
+        let assisted = crate::assist::merge_auto_scratch_assist_level(
             &mut assist_runtime,
             &mut chart,
             auto_scratch_lanes,
             options.chart_rule(),
         );
+        applied_arrange.auto_scratch_applied = assisted;
     }
     applied_arrange.double_option = applied_double_option;
     applied_arrange.bms_random_choices = import.bms_random_choices;
@@ -2694,6 +2715,7 @@ pub fn scored_note_count_for_chart(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScoredChartMetrics {
+    pub identity: bmz_core::chart::ChartIdentity,
     pub total_notes: u32,
     pub ln_mode: Option<LongNoteMode>,
     pub source_ln_profile: ChartLnProfile,
@@ -2702,6 +2724,7 @@ pub struct ScoredChartMetrics {
 
 pub fn scored_chart_metrics_from_prepared(prepared: &PreparedPlayChart) -> ScoredChartMetrics {
     ScoredChartMetrics {
+        identity: prepared.chart.identity.clone(),
         total_notes: scored_note_count(&prepared.chart),
         ln_mode: played_ln_mode(prepared.source_ln_profile, prepared.score_key.ln_policy),
         source_ln_profile: prepared.source_ln_profile,
@@ -2725,6 +2748,7 @@ pub fn scored_chart_metrics_for_chart(
         apply_legacy_source_timing(library_db, &source, &mut import, options, None)?;
     let imported = transform_chart_import_with_source(import, legacy_source, options)?;
     Ok(ScoredChartMetrics {
+        identity: imported.chart.identity.clone(),
         total_notes: scored_note_count(&imported.chart),
         ln_mode: played_ln_mode(imported.source_ln_profile, imported.score_key.ln_policy),
         source_ln_profile: imported.source_ln_profile,
@@ -2875,6 +2899,7 @@ pub fn build_practice_prepared_from_preloaded(
         Some(crate::skin_extension::long_note_mode_index(session.chart.metadata.long_note_mode));
     PreparedPlaySession {
         session,
+        assist_options: preloaded.assist_options,
         seek_options: None,
         skin_attempt,
         source_ln_profile: preloaded.source_ln_profile,
@@ -2982,10 +3007,7 @@ pub fn build_prepared_play_session_from_preloaded(
     let mut seek_options = (!options.session_mode.is_practice()
         && ((options.viewer_replay_seek && replay)
             || (profile.play.playback_seek_controls
-                && (replay
-                    || options.autoplay
-                    || profile.play.auto_play
-                    || options.session_mode.primary_autoplay()))))
+                && (replay || options.autoplay || options.session_mode.primary_autoplay()))))
     .then(|| Box::new(options.clone()));
     let session =
         build_game_session_with_input_backend(preloaded.chart, profile, options, input_backend);
@@ -3015,6 +3037,7 @@ pub fn build_prepared_play_session_from_preloaded(
         Some(crate::skin_extension::long_note_mode_index(session.chart.metadata.long_note_mode));
     PreparedPlaySession {
         session,
+        assist_options: preloaded.assist_options,
         seek_options,
         skin_attempt,
         source_ln_profile: preloaded.source_ln_profile,

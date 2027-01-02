@@ -51,6 +51,71 @@ fn select_counts(db: &ScoreDatabase, keys: &[ScoreKey]) -> Vec<(u32, u32)> {
 }
 
 #[test]
+fn deletion_previews_use_the_reimported_play_count_and_real_history_size() {
+    use crate::paths::ProfilePaths;
+    use crate::storage::score_db::{ChartScoreDeleteScope, ChartScoreDeletion};
+
+    let (library, _, sha, _) = open_test_databases();
+    let temp = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::from_root(temp.path().to_owned());
+    paths.ensure_dirs().unwrap();
+    crate::storage::migration::migrate_score_db(&paths.score_db).unwrap();
+    let mut db = ScoreDatabase::open(&paths.score_db).unwrap();
+    let source = Connection::open_in_memory().unwrap();
+    create_beatoraja_source(&source, &sha, 1_700_000_010, 0);
+    source
+        .execute_batch(
+            "ALTER TABLE score ADD COLUMN playcount INTEGER;
+         ALTER TABLE score ADD COLUMN clearcount INTEGER DEFAULT 4",
+        )
+        .unwrap();
+    let key = ScoreKey::new(sha, LnScorePolicy::ForceLn);
+    for plays in [5, 99] {
+        source.execute("UPDATE score SET playcount=?1", [plays]).unwrap();
+        import_beatoraja_scores(&source, ScoreImportKind::Beatoraja, &library, &mut db, 42)
+            .unwrap();
+        let plan = ChartScoreDeletion::preview(&paths, key).unwrap();
+        assert_eq!(select_counts(&db, &[key]), [(plays, 4)]);
+        for preview in [plan.current, plan.all] {
+            assert_eq!(preview.total_play_count, plays);
+            assert_eq!(preview.normal_history_count, 1);
+        }
+    }
+    // A missing count must not hide the best or prevent its deletion.
+    db.conn().execute_batch("DELETE FROM chart_select_counts").unwrap();
+    let preview =
+        db.preview_chart_score_deletion(ChartScoreDeleteScope::CurrentBucket(key)).unwrap();
+    assert_eq!(preview.best_bucket_count, 1);
+    assert_eq!(preview.total_play_count, 1);
+    // A profile that predates the count cache can still be browsed.
+    db.conn().execute_batch("DROP TABLE chart_select_counts").unwrap();
+    for scope in [
+        ChartScoreDeleteScope::CurrentBucket(key),
+        ChartScoreDeleteScope::AllBuckets { chart_sha256: sha },
+    ] {
+        assert_eq!(db.preview_chart_score_deletion(scope).unwrap().total_play_count, 1);
+    }
+}
+
+#[test]
+fn deletion_previews_count_covered_plays_once_across_double_options() {
+    use crate::storage::score_db::ChartScoreDeleteScope::{AllBuckets, CurrentBucket};
+
+    for logs_first in [false, true] {
+        let (db, [off, battle]) = imported_battle_snapshot_with_covered_log(logs_first);
+        for (scope, plays, rows) in [
+            (CurrentBucket(off), 1, 1),
+            (CurrentBucket(battle), 4, 1),
+            (AllBuckets { chart_sha256: off.chart_sha256 }, 5, 2),
+        ] {
+            let preview = db.preview_chart_score_deletion(scope).unwrap();
+            assert_eq!(preview.total_play_count, plays);
+            assert_eq!(preview.normal_history_count, rows);
+        }
+    }
+}
+
+#[test]
 fn deleting_one_bucket_reassigns_covered_plays_to_the_remaining_snapshot() {
     use crate::storage::score_db::ChartScoreDeleteScope;
 

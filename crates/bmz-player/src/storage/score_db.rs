@@ -86,6 +86,7 @@ pub use database_delete::{
     LocalChartScoreDeletionOutcome, execute_local_chart_score_deletion,
     reconcile_deleted_local_scores_with_network_db,
 };
+pub(crate) use database_delete::{ChartScoreDeletion, ChartScoreDeletionChanged};
 use reconcile::*;
 pub(super) use rows::player_stats_from_row;
 use rows::*;
@@ -93,6 +94,11 @@ use write::*;
 
 pub struct ScoreDatabase {
     conn: Connection,
+}
+
+// Only compare versions read on the same connection, with no intervening local writes.
+fn data_version(conn: &Connection) -> Result<i64> {
+    Ok(conn.pragma_query_value(None, "data_version", |r| r.get(0))?)
 }
 
 impl ScoreDatabase {
@@ -226,7 +232,7 @@ pub struct ChartUpdateTimes {
     pub score: Vec<i64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ScoreKey {
     pub chart_sha256: [u8; 32],
     pub ln_policy: LnScorePolicy,
@@ -533,6 +539,20 @@ pub struct BestScoreSummary {
     pub device_type: InputDeviceKind,
     pub played_at: i64,
     pub replay_path: String,
+}
+
+impl BestScoreSummary {
+    pub(crate) fn skin_chart_records(&self) -> bmz_skin::SkinChartRecords {
+        bmz_skin::SkinChartRecords {
+            clear: bmz_core::clear::ClearType::rank_from_label(&self.clear_type),
+            min_bp: self.numeric_score_available.then_some(self.bp),
+            // ScoreDataProperty.setChartRecords exposes zero combo for a saved
+            // clear-only row. Only a missing row has no combo at all.
+            max_combo: Some(self.max_combo),
+            play_count: self.play_count,
+            clear_count: self.clear_count,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

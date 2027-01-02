@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use bmz_core::lane::KeyMode;
 use serde::{Deserialize, Serialize};
 
+use crate::difficulty_table::TableUrlSet;
 use crate::paths::normalize_library_path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -972,9 +973,11 @@ impl DifficultyTablesConfig {
         if upgrading {
             pending.sort_by_key(|&(revision, _)| revision);
         }
+        let mut configured =
+            TableUrlSet::new(self.sources.iter().map(|source| source.url.as_str()));
         for (revision, url) in pending {
             self.defaults_revision = self.defaults_revision.max(revision);
-            if self.sources.iter().any(|source| source.url == url) {
+            if !configured.insert(url) {
                 continue;
             }
             let source = DifficultyTableSource { url: url.to_owned(), enabled: true };

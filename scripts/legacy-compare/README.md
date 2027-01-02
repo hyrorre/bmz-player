@@ -104,6 +104,7 @@ cargo build -p bmz-gameplay --example legacy_compare --locked --offline
 python scripts/legacy-compare/oracle_vs_bmz.py --results .local/legacy-compare --oracle .local/openlr2-oracle/openlr2_oracle.exe --runner target/debug/examples/legacy_compare.exe --output .local/oracle-vs-bmz --tolerance 0
 ```
 
+- コースのステージは、オラクルへ `course <0|2>`（コース / 段位）と、任意で持ち越しの6ゲージのHP `hp h0 h1 h2 h3 h4 h5` を与えます。BMZのランナーには要求の `course`（`"other"` / `"grade"`）と `start_hp`（6個の10進文字列）を渡します。ステージには`IRScoreV1`の比較がなく、代わりにステージのクリア種別（`R,clear`）を比べます。
 - オラクルは、`ProcGame`と同じく、ポーリングの時刻より前の不可視ノートを通過させ、レーンの最後のキー音（`noteVal`）を記録します。ほかのオブジェクトは処理しません。`cases/`に、譜面・入力・期待する判定の例があり、`test_oracle_cases.py`がオラクルで、`cargo test --package bmz-gameplay --example legacy_compare`がBMZのランナーで、同じ出力になることを確かめます。
 - `cases/<名前>/`は、オラクルとBMZのランナーで同じ出力になるべき1件の例です。次の3ファイルで構成します。
   - 譜面のファイル名は既定で `chart.bms` です。PMSの場合は `case.json` に `"chart": "chart.pms"` を指定します。
@@ -175,6 +176,8 @@ OpenLR2は、置けるレーンが無い譜面でS-RANDOMの引き直しを終�
 python scripts/legacy-compare/fuzz.py --oracle .local/openlr2-oracle/openlr2_oracle.exe --runner target\debug\examples\legacy_compare.exe --output .local/fuzz-1 --count 500 --seed 1 --jobs 10
 python scripts/legacy-compare/fuzz.py --oracle .local/openlr2-oracle/openlr2_oracle.exe --runner target\debug\examples\legacy_compare.exe --output .local/dp-matrix --dp-matrix 1 7 391 32766 --seed 1 --jobs 4
 ```
+
+`--course`は、すべてのプレイを段位かその他のコースのステージにします。半分は持ち越しを模した開始HPで始め、その後に2件ずつ組にして、1件目の後のOpenLR2のHPから2件目を始める段も比べます。コースではS-RANDOMを選びません。OpenLR2はコースの読み込みでキー音のIDを登録せず、S-RANDOMの配置が単曲と変わるためです。OpenLR2のコースの読み込みでは、レーン内の近いオブジェクトの順序や総ノーツ数が単曲の読み込みと変わることがあります。結果に差があり、単曲とコースの読み込みも違う譜面は、オラクルの `single_load 1` で比べ直します。単曲の読み込みにコースのダメージ表を使い、総ノーツ数がコースの読み込みと違えば、BMZのランナーにも `gauge_notes` で同じ数を渡します。比べ直して一致すれば `course_load_differs`（差は読み込みによるもの）、一致しなければ `play_differs` です。`--completed`は、ほとんどのノートを正確に叩く入力にして、ステージが完走する場合を比べます。`completed_stages`と`completed_second_stages`は、完走して一致した段の数です。
 
 `summary.json`の集計と`results.jsonl`の各件の`status`を確認します。終了コード0でも差や対象外を含む場合があります。差がある譜面は`cases/`に残ります。配置差では両方の配置後の読み込み出力（`*.bmz-s-load.csv`、`*.oracle-s-load.csv`）、プレイ差ではリプレイと両方のプレイ出力が残ります。
 

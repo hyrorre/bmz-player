@@ -182,6 +182,8 @@ pub(super) fn play_skin_video_draw_state(
         (snapshot.hidden_cover.clamp(0.0, 1.0) * visible_lane_height).round() as i32;
     bmz_render::skin::SkinDrawState {
         skin_attempt: snapshot.skin_attempt,
+        mixer: snapshot.skin_input.mixer,
+        mixer_supported: snapshot.skin_input.mixer_supported,
         display: snapshot.skin_input.display,
         freq_semitones: snapshot.skin_input.freq_semitones,
         playback_rate_percent: snapshot.playback_rate_percent.unwrap_or(100),

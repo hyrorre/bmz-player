@@ -56,6 +56,8 @@ pub struct StorePlayResultRequest {
     /// Gauge the play started with. The result gauge differs after auto-shift.
     pub start_gauge: GaugeType,
     pub gauge_auto_shift: RecordedGaugeAutoShift,
+    /// Set when the play used an LR2 course gauge.
+    pub lr2_course_gauge: Option<bmz_gameplay::gauge::LegacyCourseType>,
     pub assist_easy_equal_damage: bool,
     pub bmz_chart_modifiers: Option<super::replay::RecordedBmzModifiers>,
     pub rule_mode: String,
@@ -250,6 +252,7 @@ pub fn store_play_result(
             request.h_random_threshold_ms,
         )
         .with_gauge_auto_shift(request.gauge_auto_shift)
+        .with_lr2_course_gauge(request.lr2_course_gauge)
         .with_assist_easy_equal_damage(request.assist_easy_equal_damage)
         .with_freq_semitones(freq_semitones);
         replay.freq_audio_mode = request.freq_audio_mode;
@@ -420,21 +423,71 @@ impl ManualReplayFiles {
                 return Ok(());
             }
         }
-        let path = paths.root_dir.join(&play.replay_path);
-        let expected = play.replay_sha256.as_ref().context("missing replay")?;
-        ensure!(
-            path.is_file() && bmz_updater::manifest::hash_file(&path)? == *expected,
-            "missing or changed replay: {}",
-            path.display()
-        );
-        Ok(())
+        verify_saved_replay(paths, play)
     }
+}
 
+fn verify_saved_replay(paths: &ProfilePaths, play: &StoredPlayResult) -> Result<()> {
+    let path = paths.root_dir.join(&play.replay_path);
+    let expected = play.replay_sha256.as_ref().context("missing replay")?;
+    ensure!(
+        path.is_file() && bmz_updater::manifest::hash_file(&path)? == *expected,
+        "missing or changed replay: {}",
+        path.display()
+    );
+    Ok(())
+}
+
+impl ManualReplayFiles {
     fn commit(mut self) {
         for file in &mut self.0 {
             file.disable_cleanup(true);
         }
     }
+}
+
+pub(crate) fn save_automatic_course_replay_slot(
+    db: &mut ScoreDatabase,
+    paths: &ProfilePaths,
+    record: &CourseReplaySlotRecord,
+    plays: &[StoredPlayResult],
+    rule: ReplaySlotRule,
+) -> Result<bool> {
+    use super::course_score_db;
+    if rule == ReplaySlotRule::Disabled {
+        return Ok(false);
+    }
+    let tx = db.conn_mut().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let previous = course_score_db::course_replay_slot(
+        &tx,
+        &record.course_hash,
+        record.ln_policy,
+        record.rule_mode,
+        record.slot,
+    )?;
+    let metrics = previous.map(|p| (p.ex_score, p.bp, p.max_combo, p.clear_rank));
+    let candidate = CandidateMetrics {
+        ex_score: record.ex_score,
+        bp: record.bp,
+        cb: record.bp,
+        max_combo: record.max_combo,
+        clear_rank: record.clear_rank,
+    };
+    if !slot_rule_passes(rule, metrics, &candidate) {
+        return Ok(false);
+    }
+    let recordings = course_score_db::list_course_replays(&tx, record.course_score_id)?;
+    ensure!(recordings.len() == plays.len(), "course replay count changed");
+    for (i, (recording, play)) in recordings.iter().zip(plays).enumerate() {
+        ensure!(
+            recording.position == i as i64 && recording.replay_path == play.replay_path,
+            "course replay changed"
+        );
+        verify_saved_replay(paths, play)?;
+    }
+    course_score_db::upsert_course_replay_slot(&tx, record)?;
+    tx.commit()?;
+    Ok(true)
 }
 
 pub(crate) fn save_course_replay_to_slot(

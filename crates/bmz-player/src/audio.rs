@@ -122,6 +122,7 @@ pub struct AudioRuntime {
 
 pub struct RunningPlaySession {
     pub(crate) ir_privacy: crate::ir::folder_privacy::PlayIrPrivacy,
+    pub(crate) assist_options: crate::config::profile_config::AssistOptionConfig,
     pub gameplay: GameplayClient,
     replay_seek_cache: ReplaySeekCache,
     pub(crate) seek_chart_index: Option<Arc<bmz_gameplay::judge::engine::ChartIndex>>,
@@ -445,6 +446,11 @@ impl RunningPlaySession {
 }
 
 impl AudioRuntime {
+    #[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+    pub(crate) fn applied_mixer(&self) -> bmz_core::audio_mixer::MixerSettings {
+        self.applied_mixer.get()
+    }
+
     pub fn set_mixer(&self, settings: bmz_core::audio_mixer::MixerSettings) {
         if self.applied_mixer.replace(settings) != settings {
             self.output.set_mixer(settings);
@@ -579,6 +585,7 @@ pub fn open_prepared_play_audio(
 
     Ok(RunningPlaySession {
         replay_seek_cache: ReplaySeekCache::default(),
+        assist_options: prepared.assist_options,
         render_snapshot_cache: prepared.render_snapshot_cache,
         archive_resources: prepared.archive_resources,
         ir_privacy: crate::ir::folder_privacy::PlayIrPrivacy {

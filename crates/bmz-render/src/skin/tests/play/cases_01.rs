@@ -395,6 +395,7 @@ fn play_attempt_refs_use_frozen_source_and_effective_state() {
         skin_attempt: SkinAttemptState {
             display_rule_index: None,
             best_score_options: None,
+            chart_records: Default::default(),
             keys: crate::snapshot::SkinKeyState::Resolved(crate::snapshot::SkinPlayKeys {
                 seven_to_nine_type: 2,
                 ..crate::snapshot::SkinPlayKeys::new(

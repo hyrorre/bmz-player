@@ -337,6 +337,7 @@ impl WinitApp {
             },
             event_proxy,
             chart_queries: Default::default(),
+            control: Default::default(),
             frame: FrameRuntime::new(now),
             deferred_boot: deferred_boot_action(boot_chart_id, &options),
             viewer_mode: options.viewer_play,
@@ -389,6 +390,9 @@ impl WinitApp {
                 double_option,
                 hs_fix_option,
                 session_mode,
+                session_mode_once: None,
+                reset_autoplay_on_return: false,
+                autoplay_from_cli: session_mode.primary_autoplay(),
                 select_mode_filter,
                 select_difficulty_filter,
                 selected_replay_slot,
@@ -522,6 +526,8 @@ impl WinitApp {
                 download_registrations: Vec::new(),
                 updates: update_runtime::AppUpdateRuntime {
                     queued_check: queued_update_check,
+                    #[cfg(target_os = "linux")]
+                    linux_notice_pending: !viewer_mode,
                     ..Default::default()
                 },
                 startup_rival_sync,
@@ -531,6 +537,7 @@ impl WinitApp {
                 maintenance_select_tx,
             },
             integrations: IntegrationRuntimeState {
+                playback: None,
                 oraja_helper: Default::default(),
                 obs_config_deferred: false,
                 obs_controller,
@@ -639,8 +646,6 @@ impl WinitApp {
         app.sync_discord_presence_config();
         if !app.viewer_mode {
             app.record_launched_version();
-            #[cfg(target_os = "linux")]
-            app.show_linux_tar_update_notice();
         }
         phase.complete();
         tracing::info!(

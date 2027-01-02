@@ -1,9 +1,8 @@
-//! 旧AppDataからexe横の`data`へのファイル移動。
+//! 旧AppDataからexe横の`data`へのファイル移行。
 //!
-//! 同じドライブなら`rename`で移し、ドライブが異なるなどで`rename`できないときだけ
-//! コピーしてから元を削除する。移動先は`<install>/.bmz-data-migration/data`で、
-//! 移動元ごとに配置が決まっているため、途中で止まっても移動済みの物は移動先にあり、
-//! 未移動の物は移動元に残る。再開と巻き戻しはこの対応を使う。
+//! 同じドライブでも元のファイルを残し、`<install>/.bmz-data-migration/data`へコピーする。
+//! 再開時はコピー済みのファイルを元と照合する。旧版が移動したファイルを戻せるよう、
+//! 巻き戻しでは作業用ディレクトリから移動元への`rename`も使う。
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -21,7 +20,8 @@ use crate::paths::SQLITE_COMPANION_SUFFIXES;
 pub(super) const STAGING_DIR_NAME: &str = bmz_updater::installer::DATA_MIGRATION_STAGING_DIR;
 const STAGING_DATA_DIR: &str = "data";
 const STATE_FILE: &str = "state.toml";
-const STATE_VERSION: u32 = 1;
+// Version 1 may have moved the only copy of a file into staging.
+const STATE_VERSION: u32 = 2;
 /// コピー途中の一時ファイル名の先頭。後ろに移行IDを付け、この移行が作った物だけを見分ける。
 ///
 /// 一時ファイルはコピー先と同じディレクトリに、元の名前を含まない固定長の名前で作る。元の名前に
@@ -39,7 +39,7 @@ const SQLITE_EXTENSIONS: [&str; 4] = ["db", "sqlite", "sqlite3", "db3"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Phase {
-    /// 移動中。移動済みの物はステージング側、未移動の物は移動元にある。
+    /// コピー中。旧形式では移動済みの物がステージング側だけにある場合がある。
     Moving,
     /// ステージングを`data`へ切り替える途中、または切り替え後の後片付け中。
     Committing,
@@ -62,6 +62,10 @@ pub(super) struct MigrationState {
 }
 
 impl MigrationState {
+    pub(super) fn copy_only(&self) -> bool {
+        self.version == 2
+    }
+
     pub(super) fn partial_name(&self) -> String {
         format!("{PARTIAL_NAME_PREFIX}{}", self.id)
     }
@@ -113,7 +117,7 @@ impl Layout {
         let state: MigrationState = toml::from_str(&text)
             .with_context(|| format!("failed to parse {}", self.state_path.display()))?;
         ensure!(
-            state.version == STATE_VERSION,
+            matches!(state.version, 1 | STATE_VERSION),
             "unsupported data migration state version {} in {}",
             state.version,
             self.state_path.display()
@@ -491,21 +495,20 @@ impl ProgressSink for () {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct TransferOptions {
     /// 同じドライブでも`rename`を使わず、コピーしてから削除する。
+    #[cfg(test)]
     pub force_copy: bool,
     /// 指定した件数のファイルを移した後で失敗させる。
+    #[cfg(test)]
     pub fail_after_files: Option<u64>,
     /// `fail_after_files`で失敗させたとき、巻き戻さずに止まった状態を残す。
+    #[cfg(test)]
     pub simulate_interruption: bool,
     /// 切り替えを記録した後、`data`への`rename`の前で止まった状態を残す。
+    #[cfg(test)]
     pub interrupt_before_switch: bool,
     /// 切り替え後の後片付けで、作業用ディレクトリを消す前に失敗させる。
+    #[cfg(test)]
     pub fail_cleanup: bool,
-    /// 空の作業用ディレクトリを消すためのロックを取った直後に呼ぶ。確かめてからロックを取るまでに
-    /// 別の起動が移行を始めた状態を作る。
-    pub after_leftover_staging_lock: Option<fn(&Layout, &Path)>,
-    /// 新しい移行で作業用ディレクトリを作る直前に呼ぶ。別のユーザーの起動などが同じインストール先で
-    /// 先に作った状態を作る。
-    pub before_create_staging: Option<fn(&Layout, &Path)>,
 }
 
 pub(super) struct Mover<'a> {
@@ -515,6 +518,7 @@ pub(super) struct Mover<'a> {
     done: Totals,
     dir_totals: HashMap<PathBuf, Totals>,
     direction: Direction,
+    #[cfg(test)]
     options: TransferOptions,
     cross_device: bool,
 }
@@ -524,7 +528,7 @@ impl<'a> Mover<'a> {
         sink: &'a mut dyn ProgressSink,
         scan: Scan,
         direction: Direction,
-        options: TransferOptions,
+        _options: TransferOptions,
     ) -> Self {
         let stage = match direction {
             Direction::Forward => ProgressStage::Moving,
@@ -537,7 +541,8 @@ impl<'a> Mover<'a> {
             done: Totals::default(),
             dir_totals: scan.dir_totals,
             direction,
-            options,
+            #[cfg(test)]
+            options: _options,
             cross_device: false,
         };
         mover.report();
@@ -584,7 +589,7 @@ impl<'a> Mover<'a> {
         fs::create_dir_all(&root.dst)
             .with_context(|| format!("failed to create {}", root.dst.display()))?;
         self.move_dir_contents(&root.src, &root.dst, root, &mut Vec::new())?;
-        if root.kind == RootKind::Auxiliary {
+        if self.direction == Direction::Rollback && root.kind == RootKind::Auxiliary {
             // 空になった移動元だけを消す。中身が残っていれば消えない。
             let _ = fs::remove_dir(&root.src);
         }
@@ -622,6 +627,7 @@ impl<'a> Mover<'a> {
                         .with_context(|| format!("failed to remove {}", src.display()))?;
                 }
                 EntryRole::Transfer if meta.is_dir() => {
+                    #[cfg(test)]
                     self.check_injected_failure()?;
                     reject_link(&dst)?;
                     let renamed = whole_dir_rename_allowed(root.kind, rel)
@@ -635,10 +641,13 @@ impl<'a> Mover<'a> {
                             .with_context(|| format!("failed to create {}", dst.display()))?;
                         self.move_dir_contents(&src, &dst, root, rel)?;
                         // 空になった物だけが消える。`profiles`のように付け替え対象の元が残る物は残る。
-                        let _ = fs::remove_dir(&src);
+                        if self.direction == Direction::Rollback {
+                            let _ = fs::remove_dir(&src);
+                        }
                     }
                 }
                 EntryRole::Transfer if meta.is_file() => {
+                    #[cfg(test)]
                     self.check_injected_failure()?;
                     self.move_file(&src, &dst, meta.len(), &partial)?;
                 }
@@ -656,7 +665,11 @@ impl<'a> Mover<'a> {
 
     /// `rename`を試す。別ドライブなどで`rename`できなければ`false`を返し、以後はコピーする。
     fn try_rename(&mut self, src: &Path, dst: &Path, is_dir: bool) -> Result<bool> {
-        if self.options.force_copy || self.cross_device {
+        #[cfg(test)]
+        if self.options.force_copy {
+            return Ok(false);
+        }
+        if self.direction == Direction::Forward || self.cross_device {
             return Ok(false);
         }
         let mut attempt = 0;
@@ -682,6 +695,7 @@ impl<'a> Mover<'a> {
         }
     }
 
+    #[cfg(test)]
     fn check_injected_failure(&self) -> Result<()> {
         if let Some(limit) = self.options.fail_after_files
             && self.direction == Direction::Forward
@@ -696,7 +710,7 @@ impl<'a> Mover<'a> {
         reject_link(dst)?;
         match fs::symlink_metadata(dst) {
             Ok(meta) => {
-                // コピーと検証を終え、元の削除だけが残っているはず。大きさが同じでも内容が
+                // 中断前にコピーしたファイルと照合する。大きさが同じでも内容が
                 // 違う別のファイルを消さないよう、中身まで比べる。違えば両方を残して止める。
                 ensure!(
                     meta.is_file() && meta.len() == len && files_identical(src, dst)?,
@@ -704,8 +718,11 @@ impl<'a> Mover<'a> {
                     dst.display(),
                     src.display()
                 );
-                fs::remove_file(src)
-                    .with_context(|| format!("failed to remove moved source {}", src.display()))?;
+                if self.direction == Direction::Rollback {
+                    fs::remove_file(src).with_context(|| {
+                        format!("failed to remove moved source {}", src.display())
+                    })?;
+                }
                 self.advance(Totals { bytes: len, files: 1 });
                 return Ok(());
             }
@@ -718,12 +735,12 @@ impl<'a> Mover<'a> {
             self.advance(Totals { bytes: len, files: 1 });
             return Ok(());
         }
-        self.copy_then_remove(src, dst, len, partial)
+        self.copy_file(src, dst, len, partial)
     }
 
     /// `partial`（コピー先と同じディレクトリの一時ファイル）へコピーして確かめてから、
-    /// `dst`へ名前を変えて元を消す。
-    fn copy_then_remove(&mut self, src: &Path, dst: &Path, len: u64, partial: &Path) -> Result<()> {
+    /// `dst`へ名前を変える。旧版が移動したファイルを戻すときだけ、作業用ファイルを消す。
+    fn copy_file(&mut self, src: &Path, dst: &Path, len: u64, partial: &Path) -> Result<()> {
         let copied = (|| -> Result<u64> {
             let mut input =
                 File::open(src).with_context(|| format!("failed to open {}", src.display()))?;
@@ -774,8 +791,10 @@ impl<'a> Mover<'a> {
         fs::rename(partial, dst).with_context(|| {
             format!("failed to rename {} to {}", partial.display(), dst.display())
         })?;
-        fs::remove_file(src)
-            .with_context(|| format!("failed to remove copied source {}", src.display()))?;
+        if self.direction == Direction::Rollback {
+            fs::remove_file(src)
+                .with_context(|| format!("failed to remove copied source {}", src.display()))?;
+        }
         self.done.files += 1;
         self.report();
         Ok(())

@@ -26,6 +26,9 @@ pub(super) fn parse_ir_command(rest: &[String]) -> Result<Command> {
             Ok(Command::Ir(IrCommand::Login { email, password, base_url, provider }))
         }
         Some("logout") => {
+            if rest.len() > 3 {
+                bail!("ir logout accepts at most one --provider KEY");
+            }
             let provider = match rest.get(1).map(|s| s.as_str()) {
                 Some("--provider") => rest
                     .get(2)

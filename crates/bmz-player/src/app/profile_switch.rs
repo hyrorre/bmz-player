@@ -91,6 +91,7 @@ fn queue_profile_select_skin(
     runtime_mode: bmz_skin::LuaSkinRuntimeMode,
     app_config: &AppConfig,
     player_stats: &PlayerStatsSnapshot,
+    mixer_supported: bool,
 ) -> Result<u64> {
     let skin = &profile.skin;
     let trimmed = skin.select.trim();
@@ -118,8 +119,13 @@ fn queue_profile_select_skin(
             if trimmed.is_empty() { BTreeMap::new() } else { skin.select_files.clone() },
             lua_runtime_state_with_mode(
                 lua_runtime_state_with_skin_settings(
-                    FrontendLuaLoadInputs::from_profile(profile, player_stats, app_config)
-                        .select_lua_runtime_state(None),
+                    FrontendLuaLoadInputs::from_profile(
+                        profile,
+                        player_stats,
+                        app_config,
+                        mixer_supported,
+                    )
+                    .select_lua_runtime_state(None),
                     &skin.select_offsets,
                     skin.numeric(SkinSlot::Select),
                 ),
@@ -426,6 +432,7 @@ impl WinitApp {
             self.skin.lua_runtime_mode,
             &self.boot.app_config,
             player_stats,
+            self.audio.audio_runtime.is_some(),
         )
     }
 
@@ -530,6 +537,8 @@ impl WinitApp {
         self.result.result_ir = None;
         self.result.result_skin_audio = None;
         self.result.last_play_session_mode = SessionMode::Normal;
+        self.select.reset_autoplay_on_return = false;
+        self.select.autoplay_from_cli = false;
         self.result.last_play_freq_semitones = 0;
         self.select.autoplay_folder = None;
         self.select.delete_score_dialog = None;

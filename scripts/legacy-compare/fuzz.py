@@ -23,6 +23,11 @@ Failing cases keep their chart, replay and both outputs in the output folder.
 With `--parity <set>` nothing is compared: one shard of the cases of the LR2 IR submission
 comparison is written (charts, `cases.jsonl` for BMZ's export test, `manifest.csv` with the
 conditions of every case). `submission_vs_oracle.py` compares them. The sets are in the README.
+
+With `--course`, every play is a stage of a grade or other course: half start
+with random carried HP, and after that each pair is chained, so that the second
+chart starts from the HP the oracle left after the first one (`play_differs`
+covers both).
 """
 
 import argparse
@@ -33,6 +38,7 @@ import json
 import math
 import random
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -243,17 +249,50 @@ def lr2_scan_keymode(data: bytes, pms: bool = False) -> int:
     return mode
 
 
-def gen_edges(rng: random.Random, notes: list[tuple], lanes: list[int]) -> list[tuple[int, int, int]]:
-    """notes: (lane, realTiming, realTiming_ln, mine) from the oracle."""
+def gentle_chart(rng: random.Random, text: str) -> str:
+    """A chart that HARD can finish: usually without mines and with a high TOTAL."""
+    lines = text.split("\r\n")
+    if rng.random() < 0.7:
+        lines = [x for x in lines if not re.match(r"#\d{3}[DE]\d:", x, re.IGNORECASE)]
+    if rng.random() < 0.7:
+        lines = [x for x in lines if not x.upper().startswith("#TOTAL")]
+        lines.insert(1, f"#TOTAL {rng.choice([300, 600, 1000])}")
+    return "\r\n".join(lines)
+
+
+def completed_counts(stages) -> dict:
+    names = ("GROOVE", "HARD", "HAZARD", "EASY")
+    counts: dict = {}
+    for c in stages:
+        if c.get("status") == "equal" and c.get("closed") is False:
+            key = f"{c['course']} {names[c['gauge']]}"
+            counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def gen_edges(rng: random.Random, notes: list[tuple], lanes: list[int],
+              clean: bool = False) -> list[tuple[int, int, int]]:
+    """notes: (lane, realTiming, realTiming_ln, mine) from the oracle.
+    `clean` plays well, so that the play finishes: nearly every note is hit
+    close to its time, with no mine presses and hardly any stray press."""
     style = rng.random()  # overall accuracy of this play
+    miss = rng.choice([0.0, 0.0, 0.02, 0.1])
+    spread = rng.choice([3, 10, 25])
     spans: dict[int, list[tuple[int, int]]] = {}
     for lane, rt, ln, mine in notes:
         if lane not in lanes:
             continue  # a key the key mode has no input for (e.g. 6/7 in a 10-key chart)
         if mine > 0:
-            if rng.random() < 0.3:
+            if not clean and rng.random() < 0.3:
                 start = max(int(rt) + rng.randint(-30, 30), 0)
                 spans.setdefault(lane, []).append((start, start + rng.randint(1, 120)))
+            continue
+        if clean:
+            if rng.random() < miss:
+                continue
+            start = max(int(rt) + round(rng.gauss(0, spread)), 0)
+            end = int(ln) + round(rng.gauss(0, spread)) if ln > rt else start + rng.randint(1, 20)
+            spans.setdefault(lane, []).append((start, max(end, start + 1)))
             continue
         r = rng.random()
         if r < 0.1 * (1 + style):
@@ -270,7 +309,7 @@ def gen_edges(rng: random.Random, notes: list[tuple], lanes: list[int]) -> list[
         start = max(start, 0)
         spans.setdefault(lane, []).append((start, max(end, start + 1)))
     last = int(max((max(rt, ln) for _, rt, ln, _ in notes), default=2000))
-    for _ in range(rng.randint(0, 40)):  # stray presses
+    for _ in range(rng.randint(0, 2 if clean else 40)):  # stray presses
         start = rng.randint(0, last + 500)
         spans.setdefault(rng.choice(lanes), []).append((start, start + rng.randint(1, 300)))
     edges = []
@@ -341,6 +380,32 @@ def run_runner(runner: str, requests: list[dict]) -> list[dict]:
         raise RuntimeError(f"runner exit {proc.returncode}, {len(results)}/{len(requests)} responses: "
                            f"{proc.stderr.decode('utf-8', 'replace')[:200]}")
     return results
+
+
+def random_course_hp(rng: random.Random, selected: int) -> list[float]:
+    """Carried HP, mostly near the 0.6 threshold (32) and the closing HP (2).
+    The selected gauge is alive, as the course would have ended otherwise."""
+    near = [0.0, 1.9999999999999998, 2.0, 2.5, 3.2, 4.0, 30.0, 31.9, 32.0, 33.0, 80.0, 99.95, 100.0]
+    hp = [rng.choice(near) if rng.random() < 0.7 else rng.uniform(0.0, 100.0) for _ in range(6)]
+    hp[selected] = max(hp[selected], rng.choice([2.0, 2.04, 3.0, 31.9, 32.0]))
+    return hp
+
+
+def course_request(c: dict) -> dict:
+    request = {"course": c["course"]} if "course" in c else {}
+    if "start_hp" in c:
+        # Strings, so that the runner reads each double exactly.
+        request["start_hp"] = [repr(hp) for hp in c["start_hp"]]
+    return request
+
+
+def course_lines(c: dict) -> str:
+    if "course" not in c:
+        return ""
+    lines = f"course {2 if c['course'] == 'grade' else 0}\n"
+    if "start_hp" in c:
+        lines += "hp " + " ".join(map(repr, c["start_hp"])) + "\n"
+    return lines
 
 
 def dp_matrix(seeds: list[int]):
@@ -697,6 +762,9 @@ def main() -> int:
     parser.add_argument("--jobs", type=int, default=8)
     parser.add_argument("--hang-timeout", type=float, default=30.0,
                         help="seconds after which an S-RANDOM load of the oracle counts as a hang")
+    parser.add_argument("--course", action="store_true", help="play every chart as a course stage")
+    parser.add_argument("--completed", action="store_true",
+                        help="play well, so that course stages finish (implies --course)")
     parser.add_argument("--s-random-share", type=float, default=0.5,
                         help="share of the cases that get an S-RANDOM side")
     group = parser.add_mutually_exclusive_group()
@@ -704,6 +772,7 @@ def main() -> int:
     group.add_argument("--dp-matrix", type=int, nargs="+", metavar="LR2_SEED",
                        help="replace random charts and options with all 100 DP configurations per seed")
     args = parser.parse_args()
+    args.course = args.course or args.completed
     if args.dp_matrix and not all(1 <= seed <= 0x7ffe for seed in args.dp_matrix):
         parser.error("--dp-matrix needs LR2 seeds from 1 to 32766")
     if args.parity:
@@ -729,7 +798,10 @@ def main() -> int:
             text = (Path(__file__).with_name("cases") / f"dp_flip_{keymode}k" / "chart.bms").read_bytes()
         else:
             keymode = rng.choice(args.keymodes)
-            text = gen_chart(rng, keymode).encode("ascii")
+            text = gen_chart(rng, keymode)
+            if args.completed:
+                text = gentle_chart(rng, text)
+            text = text.encode("ascii")
         suffix = ".pms" if keymode == 9 else ".bms"
         path = work / f"{i:05d}{suffix}"
         path.write_bytes(text)
@@ -803,6 +875,10 @@ def main() -> int:
         else:
             arrange = rng.choice([0, 1, 2])
             arrange_2p = rng.choice([0, 1, 2]) if two_sides else arrange
+        if args.course:
+            # OpenLR2 registers no keysound IDs for a course, so its S-RANDOM places
+            # notes differently. That is chart loading, not the gauges under test.
+            arrange, arrange_2p = min(arrange, 2), min(arrange_2p, 2)
         # randSC only means something for S-RANDOM (a replay with it set otherwise is not a valid LR2 one).
         randsc = rng.choice([0, 1]) if arrange == 3 else 0
         randsc_2p = rng.choice([0, 1]) if two_sides and arrange_2p == 3 else 0
@@ -876,6 +952,12 @@ def main() -> int:
         if c["keymode"] == 9:
             lanes = list(range(1, 10))
         c["gauge"] = rng.choice([0, 1, 2, 3])
+        if args.course:
+            c["course"] = rng.choice(["grade", "other"])
+            if c["course"] == "grade" and c["gauge"] == 3:
+                c["gauge"] = 0
+            if rng.random() < (0.3 if args.completed else 0.5):
+                c["start_hp"] = random_course_hp(rng, c["gauge"])
         # DP comparisons use the same fixed key (none) as both loader dumps.
         can_fix = not (args.dp_matrix or c["dpflip"]) and c["keymode"] != 9
         fixed = rng.choice([0] * 3 + list(range(1, keys + 1))) if can_fix and 2 in (c["arrange"], c["arrange_2p"]) else 0
@@ -895,10 +977,11 @@ def main() -> int:
             by_lane.setdefault(lane, []).append(mine > 0)
         # OpenLR2 judges the empty buffer slots after a lane of only mines (see README).
         c["mine_only_lanes"] = sorted(k for k, v in by_lane.items() if all(v))
-        edges = gen_edges(rng, notes, lanes)
+        edges = gen_edges(rng, notes, lanes, args.completed)
         c["replay"] = c["path"][:-4] + ".lr2rep"
         Path(c["replay"]).write_bytes(replay_bytes(edges, *arranged))
         c["edges"] = len(edges)
+        c["edge_list"], c["arranged"] = edges, arranged
     playable = [c for c in playable if "replay" in c]
     chunks = [playable[j::args.jobs] for j in range(args.jobs)]
 
@@ -907,16 +990,53 @@ def main() -> int:
         for c in chunk:
             c["bmz_play"] = c["path"][:-4] + ".bmz-play.csv"
             reqs.append({"chart_path": c["path"], "replay_path": c["replay"], "md5": c["md5"],
-                         "oracle_output_path": c["bmz_play"]})
+                         "oracle_output_path": c["bmz_play"], **course_request(c)})
         for c, r in zip(chunk, run_runner(runner, reqs)):
             c["play_status"] = r
 
     with ThreadPoolExecutor(args.jobs) as pool:
         list(pool.map(play_bmz, chunks))
 
-    def play(c):
+    def course_load_differs(c):
+        """OpenLR2 does not load a course stage exactly as a single song: the
+        order of nearby objects in a lane and the note count can differ. BMZ loads
+        both as a single song."""
+        base = oracle_input(c["path"], Path(c["replay"]).read_bytes(), c["keymode"])
+        loads = []
+        for extra in ("", course_lines({"course": c["course"]})):
+            lines = run_oracle(oracle, base + extra + "objects 1\nend 0\n")
+            loads.append([line for line in lines if line.startswith(("N,", "T,", "H,totalnotes,"))])
+        return loads[0] != loads[1]
+
+    def compare_on_single_load(c, course_diff):
+        """The loads differ, so compare the gauges on the notes BMZ plays: the
+        oracle loads the single song and uses the course's damage table. HARD
+        damage comes from the course's note count, so BMZ gets that count."""
+        c["play_diff"] = course_diff
         try:
             text = oracle_input(c["path"], Path(c["replay"]).read_bytes(), c["keymode"])
+            lines = run_oracle(oracle, text + course_lines(c) + "single_load 1\n")
+            header = dict(line.split(",")[1:3] for line in lines if line.startswith("H,"))
+            bmz = c["bmz_play"]
+            if header["coursenotes"] != header["totalnotes"]:
+                bmz = c["path"][:-4] + ".bmz-notes.csv"
+                run_runner(runner, [{"chart_path": c["path"], "replay_path": c["replay"], "md5": c["md5"],
+                                     "oracle_output_path": bmz, "gauge_notes": int(header["coursenotes"]),
+                                     **course_request(c)}])
+            diff = compare_play(parse(lines), parse(Path(bmz).read_text(encoding="utf-8").splitlines()),
+                                0.0, (0, 1, 2) if c["course"] == "grade" else (0, 1, 2, 3))
+        except Exception as error:  # noqa: BLE001
+            c["status"], c["reason"] = "course_load_unjudged", str(error)
+            return
+        if diff["equal"]:
+            c["status"] = "course_load_differs"
+        else:
+            c["status"] = "play_differs"
+            c["play_diff"] = {k: v for k, v in diff.items() if v}
+
+    def play(c):
+        try:
+            text = oracle_input(c["path"], Path(c["replay"]).read_bytes(), c["keymode"]) + course_lines(c)
             lines = run_oracle(oracle, text)
         except Exception as error:  # noqa: BLE001
             # Reading past a lane buffer can also crash OpenLR2 (heap corruption).
@@ -939,7 +1059,8 @@ def main() -> int:
             c["reason"] = f"unreadable oracle output: {error}"
             return
         b = parse(Path(c["bmz_play"]).read_text(encoding="utf-8").splitlines())
-        diff = compare_play(o, b, 0.0)
+        diff = compare_play(o, b, 0.0, (0, 1, 2) if c.get("course") == "grade" else (0, 1, 2, 3))
+        c["final_hp"] = o["R"].get("R.hp")
         c["judgements"] = len(o["J"])
         c["closed"] = bool(o["E"]) and o["E"][1] == "closed"
         if c["play_status"].get("lr2_undefined"):
@@ -947,6 +1068,8 @@ def main() -> int:
             c["status"] = "oracle_undefined"
             if not diff["equal"]:
                 c["play_diff"] = {k: v for k, v in diff.items() if v}
+        elif not diff["equal"] and "course" in c and course_load_differs(c):
+            compare_on_single_load(c, {k: v for k, v in diff.items() if v})
         elif not diff["equal"]:
             c["status"] = "play_differs_mine_only_lane" if c["mine_only_lanes"] else "play_differs"
             c["play_diff"] = {k: v for k, v in diff.items() if v}
@@ -956,6 +1079,27 @@ def main() -> int:
     with ThreadPoolExecutor(args.jobs) as pool:
         list(pool.map(play, playable))
 
+    # 3. Chain course stages: the second chart of a pair continues the first
+    # one's course, gauge and HP.
+    chained = []
+    if args.course:
+        for first, second in zip(playable[::2], playable[1::2]):
+            hp = first.get("final_hp")
+            if first["status"] != "equal" or second["status"] != "equal" or not hp or hp[first["gauge"]] < 2.0:
+                continue
+            arranged = (*second["arranged"][:2], first["gauge"], *second["arranged"][3:])
+            stage = {**second, "course": first["course"], "gauge": first["gauge"], "start_hp": hp}
+            stage["replay"] = second["path"][:-4] + ".stage2.lr2rep"
+            Path(stage["replay"]).write_bytes(replay_bytes(second["edge_list"], *arranged))
+            chained.append((second, stage))
+        stages = [stage for _, stage in chained]
+        play_bmz(stages)
+        with ThreadPoolExecutor(args.jobs) as pool:
+            list(pool.map(play, stages))
+        for second, stage in chained:
+            if stage["status"] != "equal":
+                second["status"], second["play_diff"] = stage["status"], stage.get("play_diff")
+
     rows, counts = [], {}
     for c in cases:
         if c["status"] == "loaded":
@@ -963,7 +1107,8 @@ def main() -> int:
         counts[c["status"]] = counts.get(c["status"], 0) + 1
         row = {k: c.get(k) for k in ("id", "keymode", "md5", "lr2_seed", "status", "reason", "load_diffs",
                                      "gauge", "arrange", "arrange_2p", "randsc", "randsc_2p", "dpflip",
-                                     "mine_only_lanes", "edges", "judgements", "closed", "play_diff")}
+                                     "mine_only_lanes", "edges", "judgements", "closed", "play_diff",
+                                     "course", "start_hp")}
         rows.append({k: v for k, v in row.items() if v not in (None, [])})
     for c in cases:  # keep only failing cases' files
         if c["status"] in ("equal", "equal_no_notes", "wont_terminate", "not_placed"):
@@ -976,6 +1121,15 @@ def main() -> int:
                "s_random_cases": len(s_cases),
                "s_random_loads_compared": sum(1 for c in s_cases if "sdump_status" in c),
                "judgements": sum(c.get("judgements", 0) for c in cases),
+               **({"course_plays": {name: sum(c.get("course") == name and "replay" in c for c in cases)
+                                    for name in ("grade", "other")},
+                   # Stages that matched and played to the end without closing.
+                   "completed_stages": completed_counts(c for c in cases if "replay" in c),
+                   "completed_second_stages": completed_counts(stage for _, stage in chained),
+                   "chained_stages": len(chained),
+                   "chained_judgements": sum(stage.get("judgements", 0) for _, stage in chained),
+                   "chained_closed": sum(bool(stage.get("closed")) for _, stage in chained)}
+                  if args.course else {}),
                "closed_plays": sum(bool(c.get("closed")) for c in cases),
                "mines_loaded": sum(sum(1 for n in c.get("notes", []) if n[3] > 0) for c in cases),
                "lns_loaded": sum(sum(1 for n in c.get("notes", []) if n[2] > n[1]) for c in cases)}

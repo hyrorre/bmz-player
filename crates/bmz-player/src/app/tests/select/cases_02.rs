@@ -18,15 +18,51 @@ fn video_export_snapshot_copies_select_options_without_changing_the_active_profi
         Some(InputKeyMode::K14),
         options,
     );
-    let snapshot: crate::config::profile_config::ProfileConfig =
-        toml::from_str(&toml::to_string(&snapshot).unwrap()).unwrap();
-    assert_eq!(select_play_options_from_profile(&snapshot.play), options);
-    assert_eq!(snapshot.play_mode_config(bmz_core::key_mode::InputKeyMode::K14).hispeed, 3.5);
+    let queued =
+        crate::ui::chart_tools::VideoExportPanel::snapshot(snapshot, [0; 32], None).unwrap();
+    let mut snapshot: crate::config::profile_config::ProfileConfig =
+        toml::from_str(&queued.profile_toml).unwrap();
     assert_eq!(
-        snapshot.play_mode_config(bmz_core::key_mode::InputKeyMode::K14).hs_fix,
-        snapshot.play.hs_fix
+        snapshot.play_mode_config(InputKeyMode::K7).hs_fix,
+        profile.play_mode_config(InputKeyMode::K7).hs_fix
     );
+    snapshot.activate_chart_modes(SourceKeyMode::K7, InputKeyMode::K14);
+    assert_eq!(select_play_options_from_profile(&snapshot.play), options);
+    assert_eq!(snapshot.play_mode_config(InputKeyMode::K14).hispeed, 3.5);
+    assert_eq!(snapshot.play.hs_fix, crate::config::profile_config::HsFixConfig::MainBpm);
     assert_ne!(select_play_options_from_profile(&profile.play), options);
+}
+
+#[test]
+fn queued_replay_keeps_native_hs_fix_when_the_selected_conversion_is_disabled() {
+    use crate::config::profile_config::{
+        HsFixConfig, KeyModeConversionConfig, ProfileConfig, SevenToNineRuleMode,
+    };
+    use crate::ui::chart_tools::VideoExportPanel;
+
+    let mut profile = ProfileConfig::new_default("test", "Test", 0);
+    profile.play.key_mode_conversion = KeyModeConversionConfig::SevenToNine;
+    profile.play.seven_to_nine_rule_mode = SevenToNineRuleMode::Keys9;
+    profile.play.hs_fix = HsFixConfig::StartBpm;
+    profile.lane.hispeed = 3.0;
+    profile.activate_chart_modes(SourceKeyMode::K7, InputKeyMode::K9);
+    profile.play.hs_fix = HsFixConfig::MainBpm;
+    let mut options = select_play_options_from_profile(&profile.play);
+    options.hs_fix = HsFixOption::MaxBpm;
+    let snapshot = select_video_export_profile(
+        &profile,
+        Some(SourceKeyMode::K7),
+        Some(InputKeyMode::K9),
+        options,
+    );
+    let queued = VideoExportPanel::snapshot(snapshot, [0; 32], None).unwrap();
+    let restored: ProfileConfig = toml::from_str(&queued.profile_toml).unwrap();
+    // A native replay disables the selected 9K-rule conversion. Both the
+    // original slot and the 9K edit must reach the worker independently.
+    assert_eq!(restored.play_mode_config(InputKeyMode::K7).hs_fix, HsFixConfig::StartBpm);
+    assert_eq!(restored.play_mode_config(InputKeyMode::K7).hispeed, 3.0);
+    assert_eq!(restored.play_mode_config(InputKeyMode::K9).hs_fix, HsFixConfig::MaxBpm);
+    assert_eq!(profile.play.hs_fix, HsFixConfig::MainBpm);
 }
 
 #[test]
