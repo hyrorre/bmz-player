@@ -647,7 +647,7 @@ fn unfinished_migration(data_dir: &Path) -> Option<UnfinishedMigration> {
 /// 4. ステージングに移行IDを書いて data へ切り替え、印だけを消す。元のファイルは残す。
 ///
 /// 段階は`.bmz-data-migration/state.toml`に記録する。途中で止まった場合は次回の起動で
-/// 続きから再開し、失敗した場合は移した物を元へ戻してから失敗を記録する。
+/// 複製を作り直すか、切り替え後の後片付けを再開する。
 fn migrate_appdata_with(
     install_root: &Path,
     appdata_dir: &Path,
@@ -666,7 +666,14 @@ fn migrate_appdata_with(
         // ロックを取って確かめる間に状態が書かれていた（別の起動が始めた）物は消していない。
         // 新しい移行は始めず、続きから扱う。
         if path_exists(&layout.staging).map_err(MigrationError::Incomplete)? {
-            return resume_migration(&layout, appdata_dir, sink, options);
+            return resume_migration(
+                &layout,
+                appdata_dir,
+                legacy_cache_dir,
+                legacy_logs_dir,
+                sink,
+                options,
+            );
         }
     }
 
@@ -742,9 +749,20 @@ fn migrate_appdata_with(
 /// この起動が作り、まだ何も移していない作業用ディレクトリを消す。印は作業用ディレクトリを
 /// 消せたときだけ消し、消せなければ両方を残す。
 fn discard_new_staging(layout: &Layout, state: &MigrationState) -> Result<()> {
+    // Keep state.toml until all copied data has been removed, even after a crash.
+    discard_copied_data(layout)?;
     std::fs::remove_dir_all(&layout.staging)
         .with_context(|| format!("failed to remove {}", layout.staging.display()))?;
     remove_own_marker(state)
+}
+
+fn discard_copied_data(layout: &Layout) -> Result<()> {
+    reject_link(&layout.staging_data)?;
+    if path_exists(&layout.staging_data)? {
+        std::fs::remove_dir_all(&layout.staging_data)
+            .with_context(|| format!("failed to discard {}", layout.staging_data.display()))?;
+    }
+    Ok(())
 }
 
 /// 状態の記録もファイルも無い作業用ディレクトリか。状態を書く前、または切り替え後に
@@ -825,15 +843,26 @@ fn preflight(layout: &Layout, state: &MigrationState) -> Result<Scan> {
 fn resume_migration(
     layout: &Layout,
     appdata_dir: &Path,
+    legacy_cache_dir: Option<&Path>,
+    legacy_logs_dir: Option<&Path>,
     sink: &mut dyn ProgressSink,
     options: TransferOptions,
 ) -> std::result::Result<MigrationOutcome, MigrationError> {
-    let state = layout.read_state().map_err(MigrationError::Incomplete)?;
+    let mut state = layout.read_state().map_err(MigrationError::Incomplete)?;
     if !same_path(&state.appdata, appdata_dir) {
         return Err(MigrationError::Incomplete(anyhow::anyhow!(
             "unfinished data migration in {} belongs to {}, not {}",
             layout.staging.display(),
             state.appdata.display(),
+            appdata_dir.display()
+        )));
+    }
+    if state.copy_only()
+        && !has_existing_user_data(appdata_dir)
+        && !path_exists(&layout.adjacent).map_err(MigrationError::Incomplete)?
+    {
+        return Err(MigrationError::Incomplete(anyhow::anyhow!(
+            "migration source data missing at {}; keeping staged files",
             appdata_dir.display()
         )));
     }
@@ -867,6 +896,13 @@ fn resume_migration(
         Err(error) => return Err(MigrationError::Incomplete(error)),
     }
 
+    // A failed switch can also have stopped halfway through discarding a copy.
+    if state.copy_only()
+        && state.phase == Phase::Committing
+        && !path_exists(&layout.adjacent).map_err(MigrationError::Incomplete)?
+    {
+        state.phase = Phase::Moving;
+    }
     match state.phase {
         Phase::Committing => finish_commit(layout, &state, lock, options),
         Phase::RollingBack => {
@@ -883,12 +919,22 @@ fn resume_migration(
             }
         }
         Phase::Moving => {
-            // 元の設定・DBは移動元に残っているので、複製は作り直す。
-            let prepared = preflight(layout, &state).and_then(|scan| {
-                discard_staged_snapshots(layout)?;
+            // A resumed copy must not publish stale files or mix old WALs with new databases.
+            let prepared = (|| -> Result<Scan> {
+                if state.copy_only() {
+                    state.cache_source = auxiliary_source(appdata_dir, legacy_cache_dir, "cache")?;
+                    state.logs_source = auxiliary_source(appdata_dir, legacy_logs_dir, "logs")?;
+                }
+                let scan = preflight(layout, &state)?;
+                if state.copy_only() {
+                    discard_copied_data(layout)?;
+                    std::fs::create_dir(&layout.staging_data)?;
+                } else {
+                    discard_staged_snapshots(layout)?;
+                }
                 prepare_snapshots(layout, &state, sink)?;
                 Ok(scan)
-            });
+            })();
             match prepared {
                 Ok(scan) => run_moves_and_commit(layout, state, Some(scan), sink, options, lock),
                 Err(error) => roll_back_after_error(layout, state, sink, error),
@@ -926,34 +972,21 @@ fn run_moves_and_commit(
     }
 
     // `data`がこの移行で切り替えた物だと後で確かめられるよう、移行IDを書いてから切り替える。
-    let switched = std::fs::write(layout.staging_data.join(MIGRATION_ID_FILE), &state.id)
+    let prepared = std::fs::write(layout.staging_data.join(MIGRATION_ID_FILE), &state.id)
         .with_context(|| {
             format!("failed to write migration id into {}", layout.staging_data.display())
         })
         .and_then(|()| {
             state.phase = Phase::Committing;
             layout.write_state(&state)
-        })
-        .and_then(|()| {
-            #[cfg(test)]
-            if options.interrupt_before_switch {
-                bail!("injected interruption before switching to data/");
-            }
-            std::fs::rename(&layout.staging_data, &layout.adjacent).with_context(|| {
-                format!(
-                    "failed to move {} to {}",
-                    layout.staging_data.display(),
-                    layout.adjacent.display()
-                )
-            })
         });
-    if let Err(error) = switched {
-        #[cfg(test)]
-        if options.interrupt_before_switch {
-            return Err(MigrationError::Incomplete(error));
-        }
-        state.phase = Phase::Moving;
+    if let Err(error) = prepared {
         return roll_back_after_error(layout, state, sink, error);
+    }
+    // Once Committing is durable, always use the same switch path on first run and retry.
+    #[cfg(test)]
+    if options.interrupt_before_switch {
+        return Err(MigrationError::Incomplete(anyhow::anyhow!("interrupted before switch")));
     }
     finish_commit(layout, &state, lock, options)
 }
@@ -975,6 +1008,10 @@ fn roll_back_after_error(
 
 /// ステージングへ移した物を移動元へ戻し、ステージングと移行中の印を消す。
 fn rollback(layout: &Layout, mut state: MigrationState, sink: &mut dyn ProgressSink) -> Result<()> {
+    // A full destination may not even have room to write a rollback state.
+    if state.copy_only() {
+        return discard_new_staging(layout, &state);
+    }
     state.phase = Phase::RollingBack;
     layout.write_state(&state)?;
     remove_file_if_exists(&layout.staging_data.join(MIGRATION_ID_FILE))?;
@@ -1035,15 +1072,20 @@ fn finish_commit(
             )));
         }
         (true, false) => {
-            std::fs::rename(&layout.staging_data, &layout.adjacent)
-                .with_context(|| {
-                    format!(
-                        "failed to move {} to {}",
-                        layout.staging_data.display(),
-                        layout.adjacent.display()
-                    )
-                })
-                .map_err(MigrationError::Incomplete)?;
+            if let Err(error) = std::fs::rename(&layout.staging_data, &layout.adjacent) {
+                let error = anyhow::Error::from(error).context(format!(
+                    "failed to move {} to {}",
+                    layout.staging_data.display(),
+                    layout.adjacent.display()
+                ));
+                if state.copy_only()
+                    && !path_exists(&layout.adjacent).map_err(MigrationError::Incomplete)?
+                {
+                    discard_new_staging(layout, state).map_err(MigrationError::Incomplete)?;
+                    return Err(classify_and_record(&state.appdata, error));
+                }
+                return Err(MigrationError::Incomplete(error));
+            }
         }
         (false, true) => {
             let id_path = layout.adjacent.join(MIGRATION_ID_FILE);
@@ -2448,9 +2490,9 @@ roots = ["{external_norm}/ext-skin"]
             )
             .unwrap_err();
             assert!(matches!(error, MigrationError::Failed(_)), "unexpected: {error:?}");
-            assert!(sink.updates.iter().any(|u| u.stage == ProgressStage::RollingBack));
+            assert!(!sink.updates.iter().any(|u| u.stage == ProgressStage::RollingBack));
 
-            // 移した物はすべて元へ戻り、作業用ディレクトリは残らない。
+            // 元データはそのまま残り、作業用ディレクトリは残らない。
             assert!(!install_root.join("data").exists());
             assert!(std::fs::read_dir(&install_root).unwrap().next().is_none());
             assert_bulk_data_in(&appdata);
@@ -2532,6 +2574,78 @@ roots = ["{external_norm}/ext-skin"]
     }
 
     #[test]
+    fn interrupted_copy_restarts_from_current_appdata() {
+        let (_temp, root) = temporary_path_root("resume-edited-copy");
+        let install = root.join("installed");
+        let appdata = root.join("appdata");
+        std::fs::create_dir_all(&install).unwrap();
+        populate_bulk_appdata(&appdata);
+        let layout = Layout::new(&install);
+        let cache = root.join("removed-cache");
+        let state = MigrationState::new(&appdata, Some(cache.clone()), None);
+        std::fs::create_dir_all(appdata.join("cache")).unwrap();
+        std::fs::write(appdata.join("cache/current"), b"new").unwrap();
+        let profile = "profiles/default";
+        let score = "profiles/default/score.db";
+        std::fs::create_dir_all(layout.staging_data.join(profile)).unwrap();
+        layout.write_state(&state).unwrap();
+        std::fs::copy(appdata.join(score), layout.staging_data.join(score)).unwrap();
+        std::fs::write(layout.staging_data.join("deleted.bin"), b"obsolete").unwrap();
+        let db = Connection::open(appdata.join(score)).unwrap();
+        db.execute("UPDATE scores SET v='2'", []).unwrap();
+        drop(db);
+
+        assert!(migrate_appdata_to_adjacent_data(&install, &appdata, Some(&cache), None).unwrap());
+        for base in [&appdata, &layout.adjacent] {
+            assert!(base.join("cache/current").is_file());
+            let db = Connection::open(base.join(score)).unwrap();
+            let value: String = db.query_row("SELECT v FROM scores", [], |r| r.get(0)).unwrap();
+            assert_eq!(value, "2");
+            assert!(!base.join("deleted.bin").exists());
+        }
+        assert!(!layout.staging.exists());
+    }
+
+    #[test]
+    fn missing_source_preserves_the_interrupted_copy() {
+        let (_temp, root) = temporary_path_root("missing-source");
+        let install = root.join("installed");
+        let appdata = root.join("appdata");
+        let layout = Layout::new(&install);
+        std::fs::create_dir_all(&layout.staging_data).unwrap();
+        layout.write_state(&MigrationState::new(&appdata, None, None)).unwrap();
+        let staged = layout.staging_data.join("score.db");
+        std::fs::write(&staged, b"only copy").unwrap();
+        assert!(matches!(resume(&install, &appdata), Err(MigrationError::Incomplete(_))));
+        assert_eq!(std::fs::read(staged).unwrap(), b"only copy");
+        assert!(!layout.adjacent.exists());
+    }
+
+    #[test]
+    fn full_destination_does_not_require_another_state_write_to_roll_back() {
+        let (_temp, root) = temporary_path_root("copy-full");
+        let appdata = root.join("appdata");
+        populate_bulk_appdata(&appdata);
+        let layout = Layout::new(&root.join("installed"));
+        let state = MigrationState::new(&appdata, None, None);
+        std::fs::create_dir_all(&layout.staging_data).unwrap();
+        layout.write_state(&state).unwrap();
+        write_marker(&appdata, &marker_for(&layout, &state)).unwrap();
+        std::fs::write(layout.staging_data.join(state.partial_name()), b"partial").unwrap();
+        // Make a second atomic state write impossible, even on a disk with free space.
+        std::fs::create_dir(layout.staging.join("state.toml.tmp")).unwrap();
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        let error = roll_back_after_error(&layout, state, &mut (), full.into()).unwrap_err();
+        assert!(matches!(error, MigrationError::Failed(_)));
+        assert!(!layout.staging.exists());
+        assert!(!appdata.join(MARKER_FILE).exists());
+        assert_bulk_data_in(&appdata);
+        assert!(
+            !migrate_appdata_to_adjacent_data(&layout.install_root, &appdata, None, None).unwrap()
+        );
+    }
+
+    #[test]
     fn migrate_appdata_finishes_interrupted_rollback() {
         let (_temp, root) = temporary_path_root("move-resume-rollback");
         let install_root = root.join("installed");
@@ -2545,9 +2659,12 @@ roots = ["{external_norm}/ext-skin"]
             ..Default::default()
         };
         migrate_appdata_with(&install_root, &appdata, None, None, &mut (), options).unwrap_err();
-        let state_path = install_root.join(transfer::STAGING_DIR_NAME).join("state.toml");
-        let state = std::fs::read_to_string(&state_path).unwrap();
-        std::fs::write(&state_path, state.replace("\"moving\"", "\"rolling_back\"")).unwrap();
+        let layout = Layout::new(&install_root);
+        let mut state = layout.read_state().unwrap();
+        state.version = 1;
+        state.phase = Phase::RollingBack;
+        layout.write_state(&state).unwrap();
+        std::fs::rename(appdata.join("skins"), layout.staging_data.join("skins")).unwrap();
 
         let error = migrate_appdata_with(
             &install_root,
@@ -2591,10 +2708,12 @@ roots = ["{external_norm}/ext-skin"]
 
         interrupt_before_switch(&install_root, &appdata);
         assert!(!install_root.join("data").exists());
+        std::fs::write(appdata.join("latest.txt"), b"latest").unwrap();
         assert!(appdata.join(MARKER_FILE).is_file());
 
         assert_eq!(resume(&install_root, &appdata).unwrap(), MigrationOutcome::Migrated);
         let data = install_root.join("data");
+        assert!(data.join("latest.txt").is_file());
         assert_bulk_data_in(&data);
         assert!(!data.join(MIGRATION_ID_FILE).exists());
         assert!(!install_root.join(transfer::STAGING_DIR_NAME).exists());
@@ -2816,7 +2935,7 @@ roots = ["{external_norm}/ext-skin"]
     }
 
     #[test]
-    fn migrate_appdata_keeps_both_files_when_same_size_contents_differ() {
+    fn legacy_migration_keeps_both_files_when_same_size_contents_differ() {
         for force_copy in [false, true] {
             let (_temp, root) = temporary_path_root("same-size-conflict");
             let install_root = root.join("installed");
@@ -2833,6 +2952,9 @@ roots = ["{external_norm}/ext-skin"]
             migrate_appdata_with(&install_root, &appdata, None, None, &mut (), options)
                 .unwrap_err();
             let layout = Layout::new(&install_root);
+            let mut legacy = layout.read_state().unwrap();
+            legacy.version = 1;
+            layout.write_state(&legacy).unwrap();
             let staged = layout.staging_data.join("songs/ipfs/pack");
             std::fs::create_dir_all(&staged).unwrap();
             // 移動元と同じ12バイトで内容が違うファイル。
@@ -3057,7 +3179,9 @@ roots = ["{external_norm}/ext-skin"]
 
         // 確かめてからロックを取るまでの間に、別の起動が同じAppDataの移行を始め、少し移して止まった。
         fn start_other_migration(layout: &Layout, appdata: &Path) {
-            layout.write_state(&MigrationState::new(appdata, None, None)).unwrap();
+            let mut legacy = MigrationState::new(appdata, None, None);
+            legacy.version = 1; // Only the move-based format has staging-only files.
+            layout.write_state(&legacy).unwrap();
             std::fs::create_dir_all(layout.staging_data.join("songs")).unwrap();
             std::fs::write(layout.staging_data.join("songs/moved.bms"), b"moved").unwrap();
         }
