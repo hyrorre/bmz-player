@@ -93,7 +93,9 @@ pub(super) const CHART_LIST_ITEM_COLUMNS: &str = "
     has_bms_random,
     has_defined_hln,
     defined_hln_pairs,
-    kaleid_json, judge_rank_kind, lr2_rank, lr2_dsc";
+    kaleid_json, judge_rank_kind, lr2_rank, lr2_dsc,
+    (SELECT MIN(f.path COLLATE NOCASE) FROM chart_file_links l
+     JOIN chart_files f ON f.id = l.chart_file_id WHERE l.chart_id = charts.id)";
 
 pub(super) const CHART_LIST_ITEM_COLUMNS_C: &str = "
     c.id,
@@ -134,7 +136,9 @@ pub(super) const CHART_LIST_ITEM_COLUMNS_C: &str = "
     c.has_bms_random,
     c.has_defined_hln,
     c.defined_hln_pairs,
-    c.kaleid_json, c.judge_rank_kind, c.lr2_rank, c.lr2_dsc";
+    c.kaleid_json, c.judge_rank_kind, c.lr2_rank, c.lr2_dsc,
+    (SELECT MIN(f.path COLLATE NOCASE) FROM chart_file_links l
+     JOIN chart_files f ON f.id = l.chart_file_id WHERE l.chart_id = c.id)";
 
 pub(super) fn chart_list_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChartListItem> {
     let md5_hex: String = row.get(1)?;
@@ -144,6 +148,7 @@ pub(super) fn chart_list_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Res
 
     Ok(ChartListItem {
         chart_id: row.get(0)?,
+        source_path: row.get::<_, Option<String>>(42)?.map(Into::into),
         md5,
         sha256,
         title: row.get(3)?,

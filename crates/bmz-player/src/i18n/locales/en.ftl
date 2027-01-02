@@ -1065,6 +1065,7 @@ toast-select-replay-slot = Selected replay { $slot }
 toast-select-detail-menu-fallback = Using legacy Assist ({ $reason }).
 toast-select-detail-menu-unknown-field = Using legacy Assist ({ $path }, unknown field “{ $field }”).
 toast-select-replay-unavailable = No replay is available for this item
+toast-result-course-score-save-failed = Could not save the course score
 toast-result-replay-save-failed = Score saved, but some replay data could not be saved
 toast-result-replay-slot-saved = Saved the replay to slot { $slot }
 toast-result-replay-slot-save-failed = Could not save the replay to the slot
@@ -1661,13 +1662,14 @@ delete-score-nothing-to-delete = There are no local records to delete for this s
 delete-score-preview-counts = Buckets: { $buckets } / Plays: { $plays } / Normal history: { $history } / Replay slots: { $replays } / Unsent IR jobs: { $unsent_ir }
 delete-score-preview-best = Current BEST: { $clear } / EX { $ex }
 delete-score-course-stage-note = { $count } course stage history entries exist; course results, stage history, and shared replays will be preserved.
-delete-score-preserved-note = Cumulative stats, course results, other charts, other profiles, and already-submitted IR scores are preserved.
+delete-score-preserved-note = BMZ play totals, course results, other charts and profiles, and submitted IR scores are preserved. Deleting imported history may reduce total play and judgment counts.
 delete-score-irreversible-note = This action cannot be undone. Unsent IR jobs for deleted plays will be cancelled.
 delete-score-confirm-delete = Delete
 toast-delete-score-chart-required = Select a chart before running /deletescore
 toast-delete-score-succeeded = Deleted local score for the selected chart
 toast-delete-score-ir-sync-warning = Deleted local score, but failed to cancel some unsent IR jobs; they will be cancelled before the next IR sync
 toast-delete-score-failed = Failed to delete local score
+toast-delete-score-changed = Scores changed. Nothing was deleted. Review the selection again.
 
 # 旧AppDataからの保存データ移動（起動前に表示）
 data-migration-title = BMZ Player

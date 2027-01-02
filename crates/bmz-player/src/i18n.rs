@@ -303,6 +303,21 @@ mod tests {
     }
 
     #[test]
+    fn score_deletion_distinguishes_bmz_totals_from_imported_history_in_every_catalog() {
+        for (locale, imported) in [
+            (AppLocale::Ja, "取り込んだ履歴"),
+            (AppLocale::En, "imported history"),
+            (AppLocale::Ko, "가져온 기록"),
+            (AppLocale::ZhCn, "导入的历史记录"),
+            (AppLocale::ZhTw, "匯入的紀錄"),
+            (AppLocale::ZhHk, "匯入的紀錄"),
+        ] {
+            let note = text(locale, "delete-score-preserved-note");
+            assert!(note.contains("BMZ") && note.contains(imported), "{}: {note}", locale.code());
+        }
+    }
+
+    #[test]
     fn locales_map_to_region_appropriate_font_coverage() {
         use bmz_render::FontCoverage;
 

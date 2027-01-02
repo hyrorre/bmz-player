@@ -1062,6 +1062,7 @@ toast-select-replay-slot = 리플레이 { $slot }을 선택했습니다
 toast-select-detail-menu-fallback = 기존 Assist를 사용합니다({ $reason }).
 toast-select-detail-menu-unknown-field = 기존 Assist를 사용합니다({ $path }의 알 수 없는 필드 “{ $field }”).
 toast-select-replay-unavailable = 이 항목에는 리플레이가 없습니다
+toast-result-course-score-save-failed = 코스 스코어를 저장하지 못했습니다
 toast-result-replay-save-failed = 스코어는 저장했지만 일부 리플레이 데이터를 저장하지 못했습니다
 toast-result-replay-slot-saved = 슬롯 { $slot }에 리플레이를 저장했습니다
 toast-result-replay-slot-save-failed = 리플레이를 슬롯에 저장하지 못했습니다
@@ -1649,13 +1650,14 @@ delete-score-nothing-to-delete = 삭제할 로컬 기록이 없습니다.
 delete-score-preview-counts = 대상 구분: { $buckets } / 플레이 횟수: { $plays } / 일반 기록: { $history }건 / 리플레이 슬롯: { $replays }건 / 미전송 IR 작업: { $unsent_ir }건
 delete-score-preview-best = 현재 BEST: { $clear } / EX { $ex }
 delete-score-course-stage-note = 코스 스테이지 기록이 { $count }건 있지만 코스 성적, 스테이지 기록 및 공유 리플레이는 유지됩니다.
-delete-score-preserved-note = 누적 플레이 통계, 코스 성적, 다른 채보, 다른 프로필, 이미 전송된 IR 스코어는 유지됩니다.
+delete-score-preserved-note = BMZ 누적 통계, 코스 성적, 다른 채보 및 프로필, 전송한 IR 스코어는 유지됩니다. 가져온 기록을 삭제하면 총 플레이 횟수와 판정 수가 줄어들 수 있습니다.
 delete-score-irreversible-note = 이 작업은 되돌릴 수 없습니다. 미전송 IR 작업은 취소됩니다.
 delete-score-confirm-delete = 삭제
 toast-delete-score-chart-required = 채보를 선택한 뒤 /deletescore 를 실행하세요
 toast-delete-score-succeeded = 선택한 채보의 로컬 스코어를 삭제했습니다
 toast-delete-score-ir-sync-warning = 로컬 스코어는 삭제했지만 일부 미전송 IR 작업 취소에 실패했습니다(다음 IR 동기화 전에 자동으로 취소됩니다)
 toast-delete-score-failed = 로컬 스코어 삭제에 실패했습니다
+toast-delete-score-changed = 스코어가 변경되어 삭제를 중단했습니다. 삭제 범위를 다시 확인하세요.
 
 # 旧AppDataからの保存データ移動（起動前に表示）
 data-migration-title = BMZ Player

@@ -1062,6 +1062,7 @@ toast-select-replay-slot = リプレイ { $slot } を選択しました
 toast-select-detail-menu-fallback = 旧Assistに切り替えました（{ $reason }）
 toast-select-detail-menu-unknown-field = 旧Assistに切り替えました（{ $path } の「{ $field }」は未定義です）
 toast-select-replay-unavailable = この項目にはリプレイがありません
+toast-result-course-score-save-failed = コーススコアを保存できませんでした
 toast-result-replay-save-failed = スコアは保存しましたが、一部のリプレイを保存できませんでした
 toast-result-replay-slot-saved = リプレイをスロット { $slot } に保存しました
 toast-result-replay-slot-save-failed = リプレイをスロットに保存できませんでした
@@ -1649,13 +1650,14 @@ delete-score-nothing-to-delete = 削除対象のローカル記録はありま�
 delete-score-preview-counts = 対象区分: { $buckets } / プレイ回数: { $plays } / 通常履歴: { $history }件 / リプレイスロット: { $replays }件 / 未送信IRジョブ: { $unsent_ir }件
 delete-score-preview-best = 現在のBEST: { $clear } / EX { $ex }
 delete-score-course-stage-note = コースステージ履歴が { $count }件ありますが、コースの成績とステージ履歴・共有リプレイは維持されます。
-delete-score-preserved-note = 累計プレイ統計・コース成績・他譜面・他プロファイル・送信済みIRスコアは維持されます。
+delete-score-preserved-note = BMZでの累計・コース成績・他譜面・他プロファイル・送信済みIRスコアは維持されます。取り込んだ履歴を削除すると、プレイ回数や判定数の合計が減る場合があります。
 delete-score-irreversible-note = この操作は取り消せません。未送信のIRジョブは取り消されます。
 delete-score-confirm-delete = 削除する
 toast-delete-score-chart-required = 譜面を選択してから /deletescore を実行してください
 toast-delete-score-succeeded = 選択中の譜面のローカルスコアを削除しました
 toast-delete-score-ir-sync-warning = ローカルスコアは削除しましたが、一部の未送信IRジョブの取り消しに失敗しました（次回IR同期前に自動で取り消されます）
 toast-delete-score-failed = ローカルスコアの削除に失敗しました
+toast-delete-score-changed = スコアが更新されたため、削除を中止しました。もう一度、削除範囲を確認してください。
 
 # 旧AppDataからの保存データ移動（起動前に表示）
 data-migration-title = BMZ Player

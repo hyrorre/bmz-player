@@ -7,7 +7,8 @@ use anyhow::{Context, Result};
 use bmz_core::clear::ClearType;
 use rusqlite::{Connection, TransactionBehavior, params, params_from_iter};
 
-use super::{HISTORY_RULE_SQL, ScoreDatabase, ScoreKey, hash_to_hex};
+use super::{HISTORY_RULE_SQL, ScoreDatabase, ScoreKey, data_version, hash_to_hex};
+use crate::paths::ProfilePaths;
 use crate::storage::network_db::NetworkDatabase;
 
 pub(crate) const LOCAL_SCORE_DELETE_LOCK_FILE: &str = ".local-score-delete.lock";
@@ -28,6 +29,13 @@ pub enum ChartScoreDeleteScope {
 }
 
 impl ChartScoreDeleteScope {
+    fn bucket(self) -> Option<ScoreKey> {
+        match self {
+            Self::CurrentBucket(key) => Some(key),
+            Self::AllBuckets { .. } => None,
+        }
+    }
+
     pub fn chart_sha256(self) -> [u8; 32] {
         match self {
             Self::CurrentBucket(key) => key.chart_sha256,
@@ -58,6 +66,61 @@ impl ChartScoreDeletePreview {
     }
 }
 
+/// Both choices are read in the same snapshot. Keep the connection, but no read lock,
+/// while the dialog is open. Even writes from the player's usual connection invalidate it.
+pub(crate) struct ChartScoreDeletion {
+    db: ScoreDatabase,
+    version: i64,
+    key: ScoreKey,
+    pub current: ChartScoreDeletePreview,
+    pub all: ChartScoreDeletePreview,
+}
+
+#[derive(Debug)]
+pub(crate) struct ChartScoreDeletionChanged;
+
+impl std::fmt::Display for ChartScoreDeletionChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("score database changed since preview")
+    }
+}
+
+impl ChartScoreDeletion {
+    pub fn preview(paths: &ProfilePaths, key: ScoreKey) -> Result<Self> {
+        let db = ScoreDatabase::open(&paths.score_db)?;
+        let tx = db.conn.unchecked_transaction()?;
+        let version = data_version(&tx)?;
+        let current = db.preview_chart_score_deletion(ChartScoreDeleteScope::CurrentBucket(key))?;
+        let all = db.preview_chart_score_deletion(ChartScoreDeleteScope::AllBuckets {
+            chart_sha256: key.chart_sha256,
+        })?;
+        tx.commit()?;
+        Ok(Self { db, version, key, current, all })
+    }
+
+    pub fn execute(
+        &mut self,
+        network: &mut NetworkDatabase,
+        scope: ChartScoreDeleteScope,
+    ) -> Result<LocalChartScoreDeletionOutcome> {
+        let preview = match scope {
+            ChartScoreDeleteScope::CurrentBucket(key) if key == self.key => &self.current,
+            ChartScoreDeleteScope::AllBuckets { chart_sha256 }
+                if chart_sha256 == self.key.chart_sha256 =>
+            {
+                &self.all
+            }
+            _ => anyhow::bail!("score deletion scope does not match the preview"),
+        };
+        execute_local_chart_score_deletion_inner(
+            &mut self.db,
+            network,
+            scope,
+            Some((self.version, &preview.normal_history_ids)),
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChartScoreDeleteResult {
     pub deleted_best_buckets: u32,
@@ -77,6 +140,7 @@ pub struct LocalChartScoreDeletionOutcome {
     pub ir_sync_error: Option<String>,
 }
 
+/// Delete immediately. Interactive callers keep a `ChartScoreDeletion` from preview to confirmation.
 /// Delete local chart scores and cancel corresponding unsent/in-flight IR jobs safely across
 /// `score.db` and `network.db` using a recoverable two-phase commit protocol coordinated by a
 /// per-profile exclusive lock (`.local-score-delete.lock` + in-process path lock):
@@ -100,24 +164,30 @@ pub fn execute_local_chart_score_deletion(
     network_db: &mut NetworkDatabase,
     scope: ChartScoreDeleteScope,
 ) -> Result<LocalChartScoreDeletionOutcome> {
-    execute_local_chart_score_deletion_inner(score_db, network_db, scope, || {}, || {})
+    execute_local_chart_score_deletion_inner(score_db, network_db, scope, None)
 }
 
 fn execute_local_chart_score_deletion_inner(
     score_db: &mut ScoreDatabase,
     network_db: &mut NetworkDatabase,
     scope: ChartScoreDeleteScope,
-    after_phase1: impl FnOnce(),
-    before_phase2_commit: impl FnOnce(),
+    confirmation: Option<(i64, &[i64])>,
 ) -> Result<LocalChartScoreDeletionOutcome> {
+    let version = match confirmation {
+        Some((version, _)) => version,
+        None => data_version(&score_db.conn)?,
+    };
     with_ir_deletion(
         score_db,
         network_db,
-        |db| Ok(db.preview_chart_score_deletion(scope)?.normal_history_ids),
         |db| {
-            after_phase1();
-            db.delete_chart_scores_with_before_commit(scope, before_phase2_commit)
+            anyhow::ensure!(data_version(&db.conn)? == version, ChartScoreDeletionChanged);
+            match confirmation {
+                Some((_, ids)) => Ok(ids.to_vec()),
+                None => Ok(db.preview_chart_score_deletion(scope)?.normal_history_ids),
+            }
         },
+        |db| db.delete_chart_scores_checked(scope, Some(version)),
     )
 }
 
@@ -402,7 +472,7 @@ impl LocalScoreDeleteLockGuard {
 
 impl ScoreDatabase {
     pub(crate) fn replay_path_is_referenced(&self, path: &str) -> Result<bool> {
-        replay_path_is_referenced(&self.conn, path)
+        Ok(unreferenced_replay_paths(&self.conn, HashSet::from([path.to_owned()]))?.is_empty())
     }
 
     /// Summarize what would be removed by [`Self::delete_chart_scores`] for the confirmation UI.
@@ -413,135 +483,72 @@ impl ScoreDatabase {
         let mut preview = ChartScoreDeletePreview::default();
         let sha_hex = hash_to_hex(&scope.chart_sha256());
 
-        match scope {
-            ChartScoreDeleteScope::CurrentBucket(key) => {
-                let ln = key.ln_policy.as_str();
-                let dbl = key.double_option.as_str();
-                let rule = key.rule_mode.as_str();
+        let bucket = scope.bucket();
+        let key = params![
+            sha_hex,
+            bucket.map(|k| k.ln_policy.as_str()),
+            bucket.map(|k| k.double_option.as_str()),
+            bucket.map(|k| k.rule_mode.as_str())
+        ];
+        const FILTER: &str = "chart_sha256=?1 AND
+            (?2 IS NULL OR (ln_policy=?2 AND double_option=?3 AND rule_mode=?4))";
 
-                let mut stmt = self.conn.prepare(
-                    "SELECT clear_type, ex_score, play_count
-                     FROM score_best
-                     WHERE chart_sha256 = ?1
-                       AND ln_policy = ?2
-                       AND double_option = ?3
-                       AND rule_mode = ?4",
-                )?;
-                let best_rows = stmt.query_map(params![sha_hex, ln, dbl, rule], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
-                })?;
-                for row in best_rows {
-                    let (clear_str, ex_score, play_count) = row?;
-                    preview.best_bucket_count = preview.best_bucket_count.saturating_add(1);
-                    let ex = ex_score.max(0) as u32;
-                    preview.best_ex_score =
-                        Some(preview.best_ex_score.map_or(ex, |current| current.max(ex)));
-                    if let Some(clear) = ClearType::from_label(&clear_str) {
-                        preview.best_clear_type = Some(match preview.best_clear_type {
-                            Some(current) if (current as u8) >= (clear as u8) => current,
-                            _ => clear,
-                        });
-                    }
-                    preview.total_play_count =
-                        preview.total_play_count.saturating_add(play_count.max(0) as u32);
-                }
-
-                let mut hist_stmt = self.conn.prepare(&format!(
-                    "SELECT id, course_score_id FROM score_history WHERE {} ORDER BY id",
-                    chart_history_filter()
-                ))?;
-                let hist_rows = hist_stmt.query_map(params![sha_hex, ln, dbl, rule], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
-                })?;
-                for row in hist_rows {
-                    let (id, course_score_id) = row?;
-                    if course_score_id.is_some() {
-                        preview.course_stage_history_count =
-                            preview.course_stage_history_count.saturating_add(1);
-                    } else {
-                        preview.normal_history_ids.push(id);
-                    }
-                }
-                preview.normal_history_count = preview.normal_history_ids.len() as u32;
-
-                preview.replay_slot_count = self.conn.query_row(
-                    "SELECT COUNT(*) FROM replay_slots
-                     WHERE chart_sha256 = ?1
-                       AND ln_policy = ?2
-                       AND double_option = ?3
-                       AND rule_mode = ?4",
-                    params![sha_hex, ln, dbl, rule],
-                    |row| row.get::<_, i64>(0),
-                )? as u32;
-
-                preview.unrecorded_play_count = self.conn.query_row(
-                    "SELECT COUNT(*) FROM score_unrecorded_plays
-                     WHERE chart_sha256 = ?1
-                       AND ln_policy = ?2
-                       AND double_option = ?3
-                       AND rule_mode = ?4",
-                    params![sha_hex, ln, dbl, rule],
-                    |row| row.get::<_, i64>(0),
-                )? as u32;
+        // One imported history row may represent multiple plays. Match select's
+        // totals without losing the best if its count cache entry is missing.
+        let counts = super::database_query::count_table(&self.conn)?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT b.clear_type, b.ex_score, COALESCE(c.play_count, b.play_count)
+             FROM score_best b LEFT JOIN {counts} c
+             USING (chart_sha256, ln_policy, double_option, rule_mode)
+             WHERE {FILTER}"
+        ))?;
+        let best_rows = stmt.query_map(key, |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+        })?;
+        for row in best_rows {
+            let (clear_str, ex_score, play_count) = row?;
+            preview.best_bucket_count = preview.best_bucket_count.saturating_add(1);
+            let ex = ex_score.max(0) as u32;
+            preview.best_ex_score =
+                Some(preview.best_ex_score.map_or(ex, |current| current.max(ex)));
+            if let Some(clear) = ClearType::from_label(&clear_str) {
+                preview.best_clear_type = Some(match preview.best_clear_type {
+                    Some(current) if (current as u8) >= (clear as u8) => current,
+                    _ => clear,
+                });
             }
-            ChartScoreDeleteScope::AllBuckets { .. } => {
-                let mut stmt = self.conn.prepare(
-                    "SELECT clear_type, ex_score, play_count
-                     FROM score_best
-                     WHERE chart_sha256 = ?1",
-                )?;
-                let best_rows = stmt.query_map(params![sha_hex], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
-                })?;
-                for row in best_rows {
-                    let (clear_str, ex_score, play_count) = row?;
-                    preview.best_bucket_count = preview.best_bucket_count.saturating_add(1);
-                    let ex = ex_score.max(0) as u32;
-                    preview.best_ex_score =
-                        Some(preview.best_ex_score.map_or(ex, |current| current.max(ex)));
-                    if let Some(clear) = ClearType::from_label(&clear_str) {
-                        preview.best_clear_type = Some(match preview.best_clear_type {
-                            Some(current) if (current as u8) >= (clear as u8) => current,
-                            _ => clear,
-                        });
-                    }
-                    preview.total_play_count =
-                        preview.total_play_count.saturating_add(play_count.max(0) as u32);
-                }
+            preview.total_play_count = preview
+                .total_play_count
+                .saturating_add(play_count.clamp(0, u32::MAX as i64) as u32);
+        }
 
-                let mut hist_stmt = self.conn.prepare(
-                    "SELECT id, course_score_id
-                     FROM score_history
-                     WHERE chart_sha256 = ?1
-                     ORDER BY id",
-                )?;
-                let hist_rows = hist_stmt.query_map(params![sha_hex], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
-                })?;
-                for row in hist_rows {
-                    let (id, course_score_id) = row?;
-                    if course_score_id.is_some() {
-                        preview.course_stage_history_count =
-                            preview.course_stage_history_count.saturating_add(1);
-                    } else {
-                        preview.normal_history_ids.push(id);
-                    }
-                }
-                preview.normal_history_count = preview.normal_history_ids.len() as u32;
-
-                preview.replay_slot_count = self.conn.query_row(
-                    "SELECT COUNT(*) FROM replay_slots WHERE chart_sha256 = ?1",
-                    params![sha_hex],
-                    |row| row.get::<_, i64>(0),
-                )? as u32;
-
-                preview.unrecorded_play_count = self.conn.query_row(
-                    "SELECT COUNT(*) FROM score_unrecorded_plays WHERE chart_sha256 = ?1",
-                    params![sha_hex],
-                    |row| row.get::<_, i64>(0),
-                )? as u32;
+        let mut hist_stmt = self.conn.prepare(&format!(
+            "SELECT id, course_score_id FROM score_history WHERE {} ORDER BY id",
+            chart_history_filter()
+        ))?;
+        let hist_rows = hist_stmt
+            .query_map(key, |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)))?;
+        for row in hist_rows {
+            let (id, course_score_id) = row?;
+            if course_score_id.is_some() {
+                preview.course_stage_history_count =
+                    preview.course_stage_history_count.saturating_add(1);
+            } else {
+                preview.normal_history_ids.push(id);
             }
         }
+        preview.normal_history_count = preview.normal_history_ids.len() as u32;
+
+        preview.replay_slot_count = self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM replay_slots WHERE {FILTER}"),
+            key,
+            |row| row.get(0),
+        )?;
+        preview.unrecorded_play_count = self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM score_unrecorded_plays WHERE {FILTER}"),
+            key,
+            |row| row.get(0),
+        )?;
 
         Ok(preview)
     }
@@ -555,26 +562,28 @@ impl ScoreDatabase {
         &mut self,
         scope: ChartScoreDeleteScope,
     ) -> Result<ChartScoreDeleteResult> {
-        self.delete_chart_scores_with_before_commit(scope, || {})
+        self.delete_chart_scores_checked(scope, None)
     }
 
-    fn delete_chart_scores_with_before_commit(
+    fn delete_chart_scores_checked(
         &mut self,
         scope: ChartScoreDeleteScope,
-        before_commit: impl FnOnce(),
+        expected_version: Option<i64>,
     ) -> Result<ChartScoreDeleteResult> {
         let sha_hex = hash_to_hex(&scope.chart_sha256());
         let deleted_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_secs() as i64);
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // A writer can commit between the IR pause and BEGIN IMMEDIATE. Abort before the
+        // first change so with_ir_deletion can release the original jobs unchanged.
+        if let Some(version) = expected_version {
+            anyhow::ensure!(data_version(&tx)? == version, ChartScoreDeletionChanged);
+        }
         let mut replay_candidates = HashSet::new();
         let mut deleted_history_ids = Vec::new();
 
-        let bucket = match scope {
-            ChartScoreDeleteScope::CurrentBucket(key) => Some(key),
-            ChartScoreDeleteScope::AllBuckets { .. } => None,
-        };
+        let bucket = scope.bucket();
         let history_filter = chart_history_filter();
         let key = params![
             sha_hex,
@@ -763,12 +772,7 @@ impl ScoreDatabase {
         };
 
         super::refresh_player_max(&tx)?;
-        let mut unreferenced_replay_paths = Vec::new();
-        for path in replay_candidates {
-            if !replay_path_is_referenced(&tx, &path)? {
-                unreferenced_replay_paths.push(path);
-            }
-        }
+        let mut unreferenced_replay_paths = unreferenced_replay_paths(&tx, replay_candidates)?;
         unreferenced_replay_paths.sort();
 
         if !deleted_history_ids.is_empty() {
@@ -781,7 +785,6 @@ impl ScoreDatabase {
             }
         }
 
-        before_commit();
         tx.commit()?;
         Ok(ChartScoreDeleteResult {
             deleted_best_buckets,
@@ -862,17 +865,29 @@ fn collect_replay_paths<P: rusqlite::Params>(
     Ok(())
 }
 
-fn replay_path_is_referenced(conn: &Connection, replay_path: &str) -> Result<bool> {
-    let referenced: i64 = conn.query_row(
-        "SELECT
-            EXISTS(SELECT 1 FROM score_history WHERE replay_path = ?1)
-            OR EXISTS(SELECT 1 FROM score_best WHERE replay_path = ?1)
-            OR EXISTS(SELECT 1 FROM replay_slots WHERE replay_path = ?1)
-            OR EXISTS(SELECT 1 FROM course_replays WHERE replay_path = ?1)",
-        params![replay_path],
-        |row| row.get(0),
-    )?;
-    Ok(referenced != 0)
+// Scan each referencing table at most once per batch, including on older
+// profiles without an index on replay_path. UNION bounds the result by the
+// number of candidate paths even if many rows share the same replay.
+const REFERENCED_REPLAYS: &str = "
+    WITH candidates(path) AS MATERIALIZED (SELECT value FROM json_each(?1))
+    SELECT replay_path FROM score_history WHERE replay_path IN candidates
+    UNION SELECT replay_path FROM score_best WHERE replay_path IN candidates
+    UNION SELECT replay_path FROM replay_slots WHERE replay_path IN candidates
+    UNION SELECT replay_path FROM course_replays WHERE replay_path IN candidates";
+
+fn unreferenced_replay_paths(
+    conn: &Connection,
+    mut candidates: HashSet<String>,
+) -> Result<Vec<String>> {
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare_cached(REFERENCED_REPLAYS)?;
+    let mut rows = stmt.query([serde_json::to_string(&candidates)?])?;
+    while let Some(row) = rows.next()? {
+        candidates.remove(&row.get::<_, String>(0)?);
+    }
+    Ok(candidates.into_iter().collect())
 }
 
 #[cfg(test)]
@@ -883,6 +898,124 @@ mod tests {
     use crate::storage::migration::{NETWORK_MIGRATIONS, SCORE_MIGRATIONS, run_migrations};
     use crate::storage::network_db::NetworkDatabase;
     use bmz_gameplay::rule::RuleMode;
+
+    #[test]
+    fn replay_cleanup_checks_all_references_without_rescanning_history_for_each_path() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE score_history(replay_path TEXT);
+             CREATE TABLE score_best(replay_path TEXT);
+             CREATE TABLE replay_slots(replay_path TEXT);
+             CREATE TABLE course_replays(replay_path TEXT);
+             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4096)
+                INSERT INTO score_history SELECT 'slot-0' FROM n;
+             INSERT INTO score_best VALUES('slot-1');
+             INSERT INTO replay_slots VALUES('slot-2');
+             INSERT INTO course_replays VALUES('slot-3');",
+        )
+        .unwrap();
+        let paths = (0..256).map(|i| format!("slot-{i}")).collect();
+        let unused = unreferenced_replay_paths(&conn, paths).unwrap();
+        assert_eq!(unused.len(), 252);
+        for i in 0..4 {
+            assert!(!unused.contains(&format!("slot-{i}")));
+        }
+        // SQLite retains statement counters across resets of a cached query.
+        let stmt = conn.prepare_cached(REFERENCED_REPLAYS).unwrap();
+        let steps = stmt.get_status(rusqlite::StatementStatus::FullscanStep);
+        assert!((4095..8192).contains(&steps), "{steps} full scan steps");
+    }
+
+    #[test]
+    fn confirmation_does_not_delete_plays_added_after_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::from_root(dir.path().to_owned());
+        let mut writer = open_score_db_at(&paths.score_db);
+        let mut net = open_network_db_at(&dir.path().join("network.db"));
+        let play = crate::storage::score_db::fixture_score_record(120, ClearType::Normal);
+        let key = ScoreKey::new(play.chart_sha256, play.ln_policy);
+        let scope = ChartScoreDeleteScope::AllBuckets { chart_sha256: play.chart_sha256 };
+        let first = writer.insert_score(&play).unwrap();
+        let mut plan = ChartScoreDeletion::preview(&paths, key).unwrap();
+        assert_eq!(plan.all.normal_history_ids, [first]);
+        let second = writer.insert_score(&play).unwrap();
+
+        assert!(plan.execute(&mut net, scope).unwrap_err().is::<ChartScoreDeletionChanged>());
+        assert_eq!(
+            writer.preview_chart_score_deletion(scope).unwrap().normal_history_ids,
+            [first, second]
+        );
+        assert!(!net.is_local_score_deleted(first).unwrap());
+        assert!(!net.is_local_score_deleted(second).unwrap());
+        assert!(net.pending_delete_local_score_ids().unwrap().is_empty());
+
+        let mut refreshed = ChartScoreDeletion::preview(&paths, key).unwrap();
+        let outcome = refreshed.execute(&mut net, scope).unwrap();
+        assert_eq!(outcome.result.deleted_history_ids, [first, second]);
+        assert!(net.is_local_score_deleted(second).unwrap());
+    }
+
+    #[test]
+    fn confirmation_rejects_a_replaced_slot_even_when_the_summary_is_identical() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::from_root(dir.path().to_owned());
+        let mut writer = open_score_db_at(&paths.score_db);
+        let mut net = open_network_db();
+        let mut slot = crate::storage::score_db::fixture_replay_slot(0, 120);
+        let key = ScoreKey::new(slot.chart_sha256, slot.ln_policy);
+        let scope = ChartScoreDeleteScope::CurrentBucket(key);
+        writer.upsert_replay_slot(&slot).unwrap();
+        let mut plan = ChartScoreDeletion::preview(&paths, key).unwrap();
+        assert_eq!(plan.current.replay_slot_count, 1);
+        slot.replay_path = "replay/new.bmzreplay".to_owned();
+        writer.upsert_replay_slot(&slot).unwrap();
+        assert_eq!(plan.current, writer.preview_chart_score_deletion(scope).unwrap());
+
+        assert!(plan.execute(&mut net, scope).unwrap_err().is::<ChartScoreDeletionChanged>());
+        assert_eq!(writer.replay_slot(key, 0).unwrap(), Some(slot));
+    }
+
+    #[test]
+    fn change_after_ir_pause_aborts_deletion_and_releases_the_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ProfilePaths::from_root(dir.path().to_owned());
+        let mut writer = open_score_db_at(&paths.score_db);
+        let net_path = dir.path().join("network.db");
+        let mut net = open_network_db_at(&net_path);
+        let observer = open_network_db_at(&net_path);
+        let play = crate::storage::score_db::fixture_score_record(120, ClearType::Normal);
+        let first = writer.insert_score(&play).unwrap();
+        let key = ScoreKey::new(play.chart_sha256, play.ln_policy);
+        let scope = ChartScoreDeleteScope::CurrentBucket(key);
+        let mut plan = ChartScoreDeletion::preview(&paths, key).unwrap();
+        assert_eq!(plan.current.normal_history_ids, [first]);
+        net.conn().execute(
+            "INSERT INTO ir_score_jobs (
+                provider, account_id, kind, local_score_id, chart_sha256, ln_policy,
+                payload_json, status, attempt_count, next_attempt_at, created_at, updated_at, submission_key
+             ) VALUES ('bmz', 'acc1', 'score', ?1, ?2, ?3, '{}', 'pending', 2, 0, 1, 1, 'retry')",
+            params![first, hash_to_hex(&play.chart_sha256), play.ln_policy.as_str()],
+        ).unwrap();
+        let error = with_ir_deletion(
+            &mut plan.db,
+            &mut net,
+            |_| Ok(vec![first]),
+            |db| {
+                assert!(observer.is_local_score_delete_pending(first).unwrap());
+                writer.insert_score(&play).unwrap();
+                db.delete_chart_scores_checked(scope, Some(plan.version))
+            },
+        )
+        .unwrap_err();
+
+        assert!(error.is::<ChartScoreDeletionChanged>());
+        assert_eq!(writer.preview_chart_score_deletion(scope).unwrap().normal_history_count, 2);
+        assert!(net.pending_delete_local_score_ids().unwrap().is_empty());
+        assert!(!net.is_local_score_deleted(first).unwrap());
+        let jobs = net.claim_pending_ir_score_jobs(10_000, 10, true).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].local_score_id, first);
+    }
 
     fn open_score_db() -> ScoreDatabase {
         let mut conn = Connection::open_in_memory().unwrap();
@@ -1739,32 +1872,20 @@ mod tests {
                 .unwrap();
             };
 
-        let p1_score = score_db_path.clone();
-        let p1_net = network_db_path.clone();
-        let p2_score = score_db_path.clone();
-        let p2_net = network_db_path.clone();
-
-        let outcome = execute_local_chart_score_deletion_inner(
+        let scope = ChartScoreDeleteScope::CurrentBucket(target_key);
+        let outcome = with_ir_deletion(
             &mut score_db,
             &mut net,
-            ChartScoreDeleteScope::CurrentBucket(target_key),
-            move || {
+            |db| Ok(db.preview_chart_score_deletion(scope)?.normal_history_ids),
+            |db| {
                 probe_concurrent_sync(
                     "after_phase1",
-                    p1_score,
-                    p1_net,
+                    score_db_path.clone(),
+                    network_db_path.clone(),
                     target_history_id,
                     other_history_id,
                 );
-            },
-            move || {
-                probe_concurrent_sync(
-                    "before_phase2_commit",
-                    p2_score,
-                    p2_net,
-                    target_history_id,
-                    other_history_id,
-                );
+                db.delete_chart_scores(scope)
             },
         )
         .unwrap();

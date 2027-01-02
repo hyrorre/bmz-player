@@ -3,7 +3,10 @@ use bmz_core::course::{
     CourseClassConstraint, CourseConstraints, CourseDefinition, CourseEntry, CourseKind,
     CourseTrophy,
 };
+#[cfg(target_os = "windows")]
 use winit::platform::windows::EventLoopBuilderExtWindows;
+#[cfg(target_os = "linux")]
+use winit::platform::x11::EventLoopBuilderExtX11;
 
 pub(super) fn active_course(
     course_id: i64,
@@ -13,6 +16,9 @@ pub(super) fn active_course(
     let entry_results = (0..completed)
         .map(|index| {
             let mut finished = debug_boot_finished_play_session();
+            if let Some(hash) = &definition.entries[index].sha256 {
+                finished.result.chart_sha256 = crate::storage::common::hex_to_hash(hash).unwrap();
+            }
             finished.result.clear_type = ClearType::Max;
             finished.result.total_notes = 1;
             finished.result.score = Default::default();
@@ -30,6 +36,7 @@ pub(super) fn active_course(
     ActiveCourseSession {
         folder_ir_disabled: false,
         ir_charts: Vec::new(),
+        course_source: "test".into(),
         course_id,
         definition: definition.clone(),
         ln_policy_setting: crate::ln_policy::LnPolicySetting::ForceLn,

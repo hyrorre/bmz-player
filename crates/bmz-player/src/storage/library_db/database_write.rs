@@ -276,10 +276,16 @@ impl LibraryDatabase {
         if let Some((old_sha256, old_md5)) = previous_hashes
             && (old_sha256 != prepared.sha256 || old_md5 != prepared.md5)
         {
-            super::super::course_db::refresh_course_entries_for_chart(conn, &old_sha256, &old_md5)?;
+            super::super::course_db::refresh_course_entries_for_chart(
+                conn,
+                chart_id,
+                &old_sha256,
+                &old_md5,
+            )?;
         }
         super::super::course_db::refresh_course_entries_for_chart(
             conn,
+            chart_id,
             &prepared.sha256,
             &prepared.md5,
         )?;

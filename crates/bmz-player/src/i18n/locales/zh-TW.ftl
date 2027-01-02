@@ -1063,6 +1063,7 @@ toast-select-replay-slot = 已選擇重播 { $slot }
 toast-select-detail-menu-fallback = 已切換至舊版 Assist（{ $reason }）。
 toast-select-detail-menu-unknown-field = 已切換至舊版 Assist（{ $path } 有未知欄位「{ $field }」）。
 toast-select-replay-unavailable = 此項目沒有可用的重播
+toast-result-course-score-save-failed = 無法儲存課程成績
 toast-result-replay-save-failed = 成績已儲存，但部分重播資料儲存失敗
 toast-result-replay-slot-saved = 已將重播儲存到槽位 { $slot }
 toast-result-replay-slot-save-failed = 無法將重播儲存到槽位
@@ -1650,13 +1651,14 @@ delete-score-nothing-to-delete = 此範圍內沒有可刪除的本地紀錄。
 delete-score-preview-counts = 區分數: { $buckets } / 遊玩次數: { $plays } / 一般紀錄: { $history }筆 / 重播槽位: { $replays }個 / 未傳送IR工作: { $unsent_ir }個
 delete-score-preview-best = 目前BEST: { $clear } / EX { $ex }
 delete-score-course-stage-note = 存在 { $count } 筆組曲關卡紀錄，組曲成績、關卡紀錄及共用重播將會保留。
-delete-score-preserved-note = 累計遊玩統計、組曲成績、其他譜面、其他設定檔及已傳送的IR成績將會保留。
+delete-score-preserved-note = BMZ 累計遊玩統計、組曲成績、其他譜面、其他設定檔及已傳送的 IR 成績將會保留。刪除匯入的紀錄後，累計遊玩次數和判定數可能會減少。
 delete-score-irreversible-note = 此操作無法復原。對應紀錄的未傳送IR工作將會取消。
 delete-score-confirm-delete = 刪除
 toast-delete-score-chart-required = 請先選擇譜面再執行 /deletescore
 toast-delete-score-succeeded = 已刪除目前譜面的本地成績
 toast-delete-score-ir-sync-warning = 已刪除本地成績，但部分未傳送的 IR 工作取消失敗（將在下次 IR 同步前自動取消）
 toast-delete-score-failed = 刪除本地成績失敗
+toast-delete-score-changed = 成績已更新，已取消刪除。請重新確認刪除範圍。
 
 # 旧AppDataからの保存データ移動（起動前に表示）
 data-migration-title = BMZ Player

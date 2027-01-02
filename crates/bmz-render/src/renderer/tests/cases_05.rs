@@ -1,5 +1,31 @@
 use super::*;
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an OpenGL adapter"]
+fn offscreen_video_uses_opengl_when_no_vulkan_driver_is_available() {
+    // Limit the Vulkan loader to the child so other GPU tests can still use it.
+    let missing = std::ffi::OsStr::new("/dev/null");
+    if std::env::var_os("VK_DRIVER_FILES").as_deref() != Some(missing) {
+        let module = module_path!().split_once("::").unwrap().1;
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact"])
+            .arg(format!(
+                "{module}::offscreen_video_uses_opengl_when_no_vulkan_driver_is_available"
+            ))
+            .env("VK_DRIVER_FILES", missing)
+            .env("VK_ICD_FILENAMES", missing)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let mut renderer = Renderer::default();
+    renderer.attach_offscreen_for_video(SurfaceSize { width: 8, height: 2 }, false).unwrap();
+    assert_eq!(renderer.effective_backend(), Some(WgpuBackend::Gl));
+    assert_eq!(renderer.read_offscreen_rgba().unwrap().len(), 8 * 2 * 4);
+}
+
 #[test]
 #[ignore = "requires an offscreen GPU adapter"]
 fn lr2_blends_match_dxlib_pixels_and_keep_black_additive_texels_neutral() {

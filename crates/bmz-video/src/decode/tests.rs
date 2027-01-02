@@ -855,7 +855,7 @@ fn clocked_poll_accepts_received_frame_without_pts_gate() {
         decode_thread: None,
         retirement: None,
     };
-    publish_clocked_frame(&frames, frame(50_000)).unwrap();
+    publish_clocked_frame(&frames, &decoder.restart_clocked_decode, frame(50_000)).unwrap();
 
     let frame = decoder.poll_frame(10_000).unwrap();
 
@@ -867,12 +867,27 @@ fn clocked_poll_accepts_received_frame_without_pts_gate() {
 fn clocked_publish_keeps_latest_frame_when_consumer_lags() {
     let frames = Arc::new(Mutex::new(ClockedFrameState::default()));
 
-    publish_clocked_frame(&frames, frame(10)).unwrap();
-    publish_clocked_frame(&frames, frame(20)).unwrap();
+    let restart = AtomicBool::new(false);
+    publish_clocked_frame(&frames, &restart, frame(10)).unwrap();
+    publish_clocked_frame(&frames, &restart, frame(20)).unwrap();
 
     let mut state = frames.lock().unwrap();
     assert_eq!(state.frame.take().unwrap().pts_us, 20);
     assert_eq!(state.recycled_rgba.len(), 1);
+}
+
+#[test]
+fn clocked_restart_discards_a_picture_still_converting_during_the_seek() {
+    let frames = Arc::new(Mutex::new(ClockedFrameState::default()));
+    let mut decoder = decoder_with_pending([]);
+    decoder.follow_playback_time = true;
+    decoder.clocked_frames = Some(Arc::clone(&frames));
+    decoder.restart();
+    publish_clocked_frame(&frames, &decoder.restart_clocked_decode, frame(200_000)).unwrap();
+    assert!(decoder.poll_frame(0).is_none());
+    assert!(decoder.restart_clocked_decode.swap(false, Ordering::AcqRel));
+    publish_clocked_frame(&frames, &decoder.restart_clocked_decode, frame(0)).unwrap();
+    assert_eq!(decoder.poll_frame(0).unwrap().pts_us, 0);
 }
 
 #[test]
@@ -883,7 +898,7 @@ fn clocked_completion_preserves_last_frame_and_failure_status() {
         decoder.follow_playback_time = true;
         decoder.receiver = None;
         decoder.clocked_frames = Some(Arc::clone(&frames));
-        publish_clocked_frame(&frames, frame(10)).unwrap();
+        publish_clocked_frame(&frames, &decoder.restart_clocked_decode, frame(10)).unwrap();
         finish_clocked_frames(&frames, status);
         for time in [10, 20] {
             assert_eq!(decoder.poll_frame(time).unwrap().pts_us, 10);

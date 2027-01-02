@@ -1,6 +1,33 @@
 use super::course_flow_ir::EnqueueIrCourseJobRequest;
 use super::*;
 
+fn played_course_identity(
+    library: &LibraryDatabase,
+    stored: &mut crate::storage::library_db::StoredCourse,
+    course: &ActiveCourseSession,
+) -> Option<crate::ir::course_payload::IrCourseIdentity> {
+    // Complete MD5-only entries using the matching chart at launch, including
+    // unplayed stages after an early failure. Never fall back to a later scan.
+    for (index, entry) in stored.definition.entries.iter_mut().enumerate() {
+        if entry.sha256.is_none() {
+            let chart = course.ir_charts.get(index)?;
+            if !course_chart_matches_entry(entry, chart) {
+                return None;
+            }
+            entry.sha256 = Some(chart.sha256.clone()?);
+        }
+    }
+    let identity = crate::ir::course_payload::course_identity_from_stored(library, stored)?;
+    course
+        .entry_results
+        .iter()
+        .enumerate()
+        .all(|(index, entry)| {
+            identity.chart_sha256s.get(index) == Some(&entry.finished.result.chart_sha256)
+        })
+        .then_some(identity)
+}
+
 fn should_prepare_terminal_course_finish(
     current_chart_matches: bool,
     failed: bool,
@@ -157,7 +184,16 @@ impl WinitApp {
 
     fn prepare_course_finish(&mut self, course: ActiveCourseSession) -> PreparedCourseFinish {
         let course_id = course.course_id;
-        let course_identity = self.course_identity_with_stored(course_id);
+        // A course import can reuse this ID while Play is open. Keep the
+        // definition and the chart resolutions from this attempt, including
+        // any unplayed stages after an early failure.
+        let mut stored_course = crate::storage::library_db::StoredCourse {
+            id: course_id,
+            source: course.course_source.clone(),
+            definition: course.definition.clone(),
+        };
+        let course_identity =
+            played_course_identity(&self.boot.library_db, &mut stored_course, &course);
         let folder_ir_disabled = course.folder_ir_disabled
             || course.entry_results.iter().any(|entry| entry.finished.summary.folder_ir_disabled)
             || self.course_folder_ir_disabled(&course.ir_charts);
@@ -174,16 +210,13 @@ impl WinitApp {
             .entry_results
             .iter()
             .enumerate()
-            .filter_map(|(index, entry)| {
-                let chart_sha256 = course_identity.as_ref()?.1.chart_sha256s.get(index).copied()?;
-                Some(crate::storage::score_db::CourseScoreChartRecord {
-                    position: index as i64,
-                    chart_sha256,
-                    ex_score: if any_assist { 0 } else { entry.finished.result.score.ex_score() },
-                    max_combo: if any_assist { 0 } else { entry.finished.result.score.max_combo },
-                    clear_type: entry.finished.result.clear_type.as_str().to_string(),
-                    gauge_value: entry.finished.result.gauge_value,
-                })
+            .map(|(index, entry)| crate::storage::score_db::CourseScoreChartRecord {
+                position: index as i64,
+                chart_sha256: entry.finished.result.chart_sha256,
+                ex_score: if any_assist { 0 } else { entry.finished.result.score.ex_score() },
+                max_combo: if any_assist { 0 } else { entry.finished.result.score.max_combo },
+                clear_type: entry.finished.result.clear_type.as_str().to_string(),
+                gauge_value: entry.finished.result.gauge_value,
             })
             .collect();
         let mut stage_replays = Vec::new();
@@ -195,11 +228,10 @@ impl WinitApp {
                 if any_assist {
                     return None;
                 }
-                let chart_sha256 = course_identity.as_ref()?.1.chart_sha256s.get(index).copied()?;
                 stage_replays.push(entry.finished.stored.clone());
                 Some(crate::storage::score_db::CourseReplayRecord {
                     position: index as i64,
-                    chart_sha256,
+                    chart_sha256: entry.finished.result.chart_sha256,
                     replay_path: entry.finished.stored.replay_path.clone(),
                 })
             })
@@ -223,7 +255,13 @@ impl WinitApp {
             .map(|entry| entry.finished.arrange.to_persistent_str().to_string())
             .unwrap_or_else(|| "Normal".to_string());
 
+        // A later assisted stage can make the course ineligible for slot updates
+        // even though an earlier stage already failed to save its replay.
+        let stage_save_failed =
+            course.entry_results.iter().any(|entry| entry.finished.stored.replay_save_failed);
         let mut course_result = course.into_result();
+        let mut course_save_failed = false;
+        let mut score_save_failed = false;
         course_result.folder_ir_disabled = folder_ir_disabled;
         tracing::info!(
             title = %course_result.title,
@@ -245,7 +283,7 @@ impl WinitApp {
         // クリアランプと回数だけを残し、数値・リプレイ・IR・トロフィーは更新しない。
         if course_result_persistence_enabled(any_autoplay, any_replay_playback, score_save_disabled)
         {
-            if let Some((stored_course, identity)) = &course_identity {
+            if let Some(identity) = &course_identity {
                 let course_ln_policy = course_result.ln_policy;
                 let course_rule_mode = course_result.rule_mode;
                 course_result.previous_best_score = self
@@ -317,7 +355,8 @@ impl WinitApp {
                         if !any_assist && !folder_ir_disabled {
                             course_result.ir_ineligible =
                                 self.enqueue_ir_course_job(EnqueueIrCourseJobRequest {
-                                    course_id,
+                                    stored: &stored_course,
+                                    identity,
                                     course_score_id,
                                     course_result: &course_result,
                                     device_type: last_finished
@@ -352,6 +391,7 @@ impl WinitApp {
                                     false
                                 });
                         if auto_save && !replay_complete {
+                            course_save_failed = true;
                             tracing::warn!(
                                 course_id,
                                 course_score_id,
@@ -359,17 +399,13 @@ impl WinitApp {
                             );
                         }
                         if replay_complete {
-                            course_result.saved_replay_slots = self.update_course_replay_slots(
-                                &identity.course_hash,
-                                course_ln_policy,
-                                course_rule_mode,
-                                course_score_id,
-                                played_at,
-                                course_result.total_ex_score,
-                                course_result.bp,
-                                max_combo,
-                                final_clear_type as u8,
-                            );
+                            (course_result.saved_replay_slots, course_save_failed) = self
+                                .update_course_replay_slots(
+                                    &insert,
+                                    course_score_id,
+                                    &course_result.stage_replays,
+                                    final_clear_type as u8,
+                                );
                         }
                         course_result.replay_slots = self
                             .boot
@@ -396,6 +432,7 @@ impl WinitApp {
                         }
                     }
                     Err(error) => {
+                        score_save_failed = true;
                         tracing::error!(%error, course_id, "failed to persist course score");
                     }
                 }
@@ -415,6 +452,7 @@ impl WinitApp {
                         None
                     });
             } else {
+                score_save_failed = true;
                 tracing::warn!(
                     course_id,
                     "course identity unavailable; skipping course score save"
@@ -425,18 +463,28 @@ impl WinitApp {
         PreparedCourseFinish {
             course_id,
             course_result,
-            course_hash: course_identity.as_ref().map(|(_, identity)| identity.course_hash.clone()),
+            score_save_failed,
+            replay_save_failed: stage_save_failed || course_save_failed,
+            course_hash: course_identity.as_ref().map(|identity| identity.course_hash.clone()),
             rian_course_hash_v1: course_identity
                 .as_ref()
-                .map(|(_, identity)| identity.rian_course_hash_v1.clone()),
+                .map(|identity| identity.rian_course_hash_v1.clone()),
             bms_ir_course_key: course_identity
                 .as_ref()
-                .and_then(|(_, identity)| identity.bms_ir_course_key.clone()),
+                .and_then(|identity| identity.bms_ir_course_key.clone()),
             last_finished,
         }
     }
 
     fn present_prepared_course_finish(&mut self, prepared: PreparedCourseFinish) {
+        // Preparation can run while the last song is still on screen. Show a
+        // single course-level error when the result is actually presented.
+        if prepared.score_save_failed {
+            let text = Localizer::new(self.boot.profile_config.ui.locale());
+            self.show_left_overlay_toast(text.text("toast-result-course-score-save-failed"));
+        } else {
+            self.notify_replay_save_failure(prepared.replay_save_failed);
+        }
         if prepared.course_result.saved_replay_slots.iter().any(|saved| *saved) {
             self.notify_obs_save_recording(crate::obs::ObsRecordingSaveReason::OnReplay);
         }

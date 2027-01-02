@@ -93,6 +93,8 @@ pub(super) struct ChartImportSource<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChartListItem {
     pub chart_id: i64,
+    /// Primary file in the same database snapshot as the displayed chart.
+    pub source_path: Option<std::sync::Arc<str>>,
     pub md5: [u8; 16],
     pub sha256: [u8; 32],
     pub title: String,
