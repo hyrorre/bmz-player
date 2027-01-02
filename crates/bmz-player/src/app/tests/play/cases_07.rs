@@ -799,11 +799,22 @@ fn local_battle_late_pad_resolution_keeps_both_sides_on_the_dp_bindings() {
             Default::default(),
         );
         let slots = GamepadSlotMap::from_device_ids([Some(DeviceId(11)), Some(DeviceId(22))]);
+        pending.options.local_battle.as_mut().unwrap().invert_e2_key_green_number = true;
         let input = pending.refresh_input_bindings(&host.input, slots);
         assert_eq!(input.key_mode, modes.bindings());
         let button = PhysicalControl::GamepadButton("Button1".into());
         assert!(!input.player2(DeviceId(11), &button));
         assert!(input.player2(DeviceId(22), &button));
+        for (device, direction) in [(11, GreenNumberChange::Down), (22, GreenNumberChange::Up)] {
+            assert_eq!(
+                play_option_for(DeviceId(device), &button, false, true, Some(&input), &host.input),
+                Some(PlayOptionControl::GreenNumber(direction))
+            );
+            assert_eq!(
+                play_option_for(DeviceId(device), &button, true, false, Some(&input), &host.input),
+                Some(PlayOptionControl::Hispeed(HispeedChange::Down))
+            );
+        }
         assert_eq!(
             pending.visual_input.binding.resolve_entry(DeviceId(22), &button).unwrap().lane,
             Lane::Key8

@@ -56,8 +56,13 @@ pub(in crate::app) fn play_option_control_for_input(
             }));
         }
         // beatoraja 0.8.9 は E1 と同じ向き、0.8.7 以前は逆向き。設定で後者を選べる。
-        let lowers =
-            (direction == HispeedDirectionConfig::Down) != profile_input.invert_e2_key_green_number;
+        let invert =
+            if play_input.local_battle && play_input.key_mode.is_second_player(resolved.lane) {
+                play_input.player2_invert_e2
+            } else {
+                profile_input.invert_e2_key_green_number
+            };
+        let lowers = (direction == HispeedDirectionConfig::Down) != invert;
         return Some(PlayOptionControl::GreenNumber(if lowers {
             GreenNumberChange::Down
         } else {

@@ -242,6 +242,11 @@ impl PendingPlayStart {
             slots,
         );
         input.local_battle = self.options.local_battle.is_some();
+        input.player2_invert_e2 = self
+            .options
+            .local_battle
+            .as_ref()
+            .is_some_and(|player| player.invert_e2_key_green_number);
         input
     }
 
@@ -758,6 +763,7 @@ pub(super) struct PlayOptionInput {
     pub(super) analog_rotation: [(f64, f64); 2],
     pub(super) key_mode: InputKeyMode,
     pub(super) local_battle: bool,
+    pub(super) player2_invert_e2: bool,
     pub(super) binding: LaneBinding,
     pub(super) scratch_binding: LaneBinding,
     actions: super::input_resolve::ActionTable,
@@ -782,6 +788,7 @@ impl PlayOptionInput {
         Self {
             key_mode,
             local_battle: false,
+            player2_invert_e2: false,
             binding,
             scratch_binding,
             actions,
@@ -805,6 +812,7 @@ impl PlayOptionInput {
             actions: super::input_resolve::ActionTable::for_play(&profile_input, key_mode),
             analog_rotation: Default::default(),
             local_battle: false,
+            player2_invert_e2: false,
             gamepad_slots: Default::default(),
         }
     }

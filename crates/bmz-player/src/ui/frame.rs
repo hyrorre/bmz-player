@@ -18,6 +18,7 @@ pub struct EguiRunContext<'a> {
 }
 
 pub struct EguiSettingsInput<'a> {
+    pub player2: Option<&'a mut crate::local_battle::Player2Options>,
     pub app_config: &'a mut AppConfig,
     pub profile_config: &'a mut ProfileConfig,
     pub app_paths: &'a AppPaths,

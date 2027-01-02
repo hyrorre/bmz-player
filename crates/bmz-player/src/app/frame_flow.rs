@@ -368,12 +368,16 @@ impl WinitApp {
             settings: ProfileSettingsSnapshot::capture(&self.boot.profile_config),
         };
         egui.sync_midi(&mut self.midi);
+        let before_player2 = (egui.menu_or_modal_open()
+            && self.local_battle.matches(&self.boot.profile_config))
+        .then(|| self.local_battle.player.clone());
         let mut output = egui.run(
             &window,
             EguiRunContext {
                 info: &info,
                 log_buffer: &self.ui.log_buffer,
                 settings: EguiSettingsInput {
+                    player2: before_player2.as_ref().map(|_| &mut self.local_battle.player),
                     app_config: &mut self.boot.app_config,
                     profile_config: &mut self.boot.profile_config,
                     app_paths: &self.boot.app_paths,
@@ -442,6 +446,9 @@ impl WinitApp {
                 },
             },
         );
+        if before_player2.is_some_and(|before| before != self.local_battle.player) {
+            self.invalidate_play_preload();
+        }
         if self.finish_egui_profile_edits(&profile_before.settings, |profile, paths, flush| {
             egui.finish_ir_auth(profile, paths, flush)
         }) {

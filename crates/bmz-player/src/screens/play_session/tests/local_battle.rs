@@ -661,12 +661,24 @@ fn local_battle_random_branch_uses_registered_gauge_and_resolved_lane_options() 
         let shift = player.shift_mut(registered).unwrap();
         shift.gauge_auto_shift = GaugeAutoShiftConfig::HardToGroove;
         shift.bottom_shiftable_gauge = BottomShiftableGaugeConfig::Easy;
-        player.mode_mut(source.metadata.key_modes.input()).visual_offset_us = 11_000;
+        let mode = player.mode_mut(source.metadata.key_modes.input());
+        mode.visual_offset_us = 11_000;
+        mode.judge.as_mut().unwrap().input_offset_us = -13_000;
+        mode.hispeed_auto_adjust = false;
+        mode.lift_enabled = true;
+        mode.lift = 120;
+        mode.lane_effect = mode.lane_effect.with_hidden_enabled(true).with_sudden_enabled(true);
+        mode.sudden = 220;
+        mode.hidden = 160;
         let game = build_game_session(Arc::new(source), &host, options);
         let other = game.local_player().unwrap();
         assert_eq!(other.gauge.auto_shift_mode, GaugeAutoShiftMode::HardToGroove);
         assert_eq!(other.gauge.bottom_shiftable_gauge, GaugeType::Easy);
         assert_eq!(other.offsets.visual_offset_us, 11_000);
+        assert_eq!(other.offsets.input_offset_us, -13_000);
+        assert!(!other.hispeed_auto_adjust);
+        assert!(other.lift_enabled && other.hidden_enabled && other.lanecover_enabled);
+        assert_eq!((other.lift, other.lane_cover, other.hidden_cover), (0.12, 0.22, 0.16));
     }
 }
 

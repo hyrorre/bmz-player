@@ -27,6 +27,7 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
     ui: &mut egui::Ui,
     paths: &AppPaths,
     section: &mut ProfileSectionContext<'_>,
+    player2: Option<&mut crate::local_battle::Player2Options>,
 ) {
     let profile = &mut *section.profile;
     let unrestricted = section.unrestricted;
@@ -79,6 +80,18 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                 section.save_clicked = true;
             }
             ui.small(tr!(text, "local-battle-hint"));
+            if let Some(player) = player2
+                && unrestricted
+                && old == settings.player2_profile_id
+            {
+                egui::CollapsingHeader::new(format!(
+                    "2P  {}  ·  {}",
+                    tr!(text, "profile-mode-title"),
+                    player.name
+                ))
+                .id_salt("battle_player_settings")
+                .show(ui, |ui| super::mode::player2_editor(ui, profile, player, text));
+            }
             ui.separator();
             egui::ComboBox::new("profile_gauge", tr!(text, "profile-play-gauge"))
                 .selected_text(gauge_label(profile.play.gauge))

@@ -26,6 +26,7 @@ pub struct Player2Options {
     pub mode5: PlayModeConfig,
     pub mode7: PlayModeConfig,
     pub hispeed_transition_ms: u32,
+    pub invert_e2_key_green_number: bool,
 }
 
 impl Player2Options {
@@ -76,6 +77,7 @@ impl Player2Options {
             mode5: mode(InputKeyMode::K5),
             mode7: mode(InputKeyMode::K7),
             hispeed_transition_ms: profile.lane.hispeed_transition_ms,
+            invert_e2_key_green_number: profile.input.invert_e2_key_green_number,
         }
     }
 
@@ -194,6 +196,7 @@ impl Player2Options {
         profile.play.random = self.random;
         profile.play.assist.auto_scratch = self.auto_scratch;
         profile.lane.hispeed_transition_ms = self.hispeed_transition_ms;
+        profile.input.invert_e2_key_green_number = self.invert_e2_key_green_number;
         profile
     }
 }
@@ -275,6 +278,16 @@ impl LocalBattleState {
     /// Recheck on entry, not per frame. Keep temporary edits only while the
     /// same participant is still available at the configured path.
     pub fn can_rejoin(&self, paths: &AppPaths, host: &ProfileConfig) -> bool {
+        if self.requested_id.is_none() {
+            // A guest may have been configured in the menu before entering LOCAL BATTLE.
+            return self.matches(host)
+                && self.baseline.lock().is_ok_and(|before| {
+                    before.mode5 != self.player.mode5
+                        || before.mode7 != self.player.mode7
+                        || before.invert_e2_key_green_number
+                            != self.player.invert_e2_key_green_number
+                });
+        }
         self.matches(host)
             // With no temporary edits, join afresh to pick up external changes
             // since startup or the last successful save.
@@ -346,6 +359,7 @@ impl Player2Save {
         update!(random, "play");
         update!(gauge, "play");
         update!(auto_scratch, "play", "assist");
+        update!(invert_e2_key_green_number, "input");
         let migrate_shift = config.play.gauge == GaugeTypeConfig::AutoShift
             && (before.gauge != after.gauge
                 || before.shift5.gauge_auto_shift != after.shift5.gauge_auto_shift
@@ -420,19 +434,24 @@ impl Player2Save {
                 if old.get(&key) == Some(&value) {
                     continue;
                 }
-                if key == "judge" {
-                    // Only the automatic visual offset switch can be edited here.
-                    let flag =
-                        |p: &Player2Options| p.mode(mode).judge.unwrap().visual_offset_auto_adjust;
-                    if flag(before) == flag(after) {
-                        continue;
-                    }
-                    table
-                        .entry("judge")
-                        .or_insert_with(|| latest["judge"].clone())
+                if matches!(key.as_str(), "judge" | "adjustments") {
+                    let nested = table
+                        .entry(key.clone())
+                        .or_insert_with(|| latest[&key].clone())
                         .as_table_mut()
-                        .context("invalid 2P judge settings")?
-                        .insert("visual_offset_auto_adjust".into(), flag(after).into());
+                        .context("invalid 2P mode settings")?;
+                    for (field, next) in value.as_table().context("invalid 2P settings")? {
+                        let previous = old[&key].get(field);
+                        if previous == Some(next) {
+                            continue;
+                        }
+                        let current = latest[&key].get(field);
+                        ensure!(
+                            current == previous || current == Some(next),
+                            "2P setting {key}.{field} changed on disk"
+                        );
+                        nested.insert(field.clone(), next.clone());
+                    }
                     continue;
                 }
                 ensure!(
@@ -648,6 +667,54 @@ mod tests {
         assert_eq!(guest.player_for_start(&host).random, before.random);
         assert_eq!(guest.player.gauge, before.gauge);
         assert_eq!(battle.player_for_start(&host).random, RandomOptionConfig::Mirror);
+    }
+
+    #[test]
+    fn local_battle_guest_keeps_menu_edits_on_entry_without_writing_a_profile() {
+        let (_dir, paths, mut host, _) = pair();
+        host.local_battle.player2_profile_id = None;
+        let mut state = LocalBattleState::new(&paths, &host);
+        assert!(!state.can_rejoin(&paths, &host));
+        state.player.invert_e2_key_green_number = true;
+        state.player.mode5.lift = 145;
+        assert!(state.can_rejoin(&paths, &host));
+        assert!(state.save_request(&paths).is_none());
+        assert!(!host.input.invert_e2_key_green_number);
+    }
+
+    #[test]
+    fn local_battle_menu_saves_only_edited_mode_fields_and_rejects_conflicts() {
+        let (_dir, paths, mut host, path) = pair();
+        host.local_battle.save_player2_options = true;
+        let mut state = LocalBattleState::new(&paths, &host);
+        let mut external = load_profile_config(&path).unwrap();
+        external.judge.fast_slow_display_threshold_ms = 23;
+        external.input.lane_cover_step = 7;
+        save_profile_config(&path, &external).unwrap();
+        state.player.invert_e2_key_green_number = true;
+        let mode = &mut state.player.mode7;
+        mode.adjustments.as_mut().unwrap().classic_hispeed_step = 0.15;
+        mode.judge.as_mut().unwrap().input_offset_us = -12_000;
+        mode.visual_offset_us = 9_000;
+        mode.hispeed_auto_adjust = false;
+        mode.lift_enabled = true;
+        mode.lift = 90;
+        state.save_request(&paths).unwrap().write().unwrap();
+        let saved = load_profile_config(&path).unwrap();
+        assert!(saved.input.invert_e2_key_green_number);
+        assert_eq!(saved.input.lane_cover_step, 7);
+        assert_eq!(saved.judge.fast_slow_display_threshold_ms, 23);
+        assert_eq!(saved.judge.input_offset_us, -12_000);
+        assert_eq!(saved.judge.visual_offset_us, 9_000);
+        assert_eq!(saved.lane.classic_hispeed_step, 0.15);
+        assert!(!saved.lane.hispeed_auto_adjust);
+        assert_eq!(saved.lane.lift, 90);
+        assert_eq!(
+            saved.play_mode_config(InputKeyMode::K5),
+            external.play_mode_config(InputKeyMode::K5)
+        );
+        state.player.mode7.judge.as_mut().unwrap().fast_slow_display_threshold_ms = 19;
+        assert!(state.save_request(&paths).unwrap().write().is_err());
     }
 
     #[test]

@@ -306,7 +306,7 @@ impl ProfileConfig {
             .unwrap_or_else(|| self.editable_mode_adjustments())
     }
 
-    fn editable_play_mode_config(&self) -> PlayModeConfig {
+    pub(crate) fn editable_play_mode_config(&self) -> PlayModeConfig {
         PlayModeConfig {
             judge: Some((&self.judge).into()),
             adjustments: Some(self.editable_mode_adjustments()),
