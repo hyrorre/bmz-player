@@ -69,81 +69,22 @@ async function save() {
 </script>
 
 <template>
-  <form v-if="editing && user" class="mt-4 space-y-3" @submit.prevent="save">
-    <p class="text-sm text-muted">{{ t('chart.info.hint') }}</p>
-    <UFormField :label="t('chart.info.body')">
-      <UTextarea
-        v-model="draft.body"
-        :rows="2"
-        class="w-full"
-        placeholder="https://"
-        :disabled="saving"
-      />
-    </UFormField>
-    <UFormField :label="t('chart.info.diff')">
-      <UCheckbox
-        v-model="bundled"
-        class="mb-1"
-        :label="t('chart.info.bundled')"
-        :disabled="saving"
-      />
-      <UTextarea
-        v-model="draft.diff"
-        :rows="2"
-        class="w-full"
-        placeholder="https://"
-        :disabled="saving || bundled"
-      />
-    </UFormField>
-    <UFormField :label="t('chart.info.video')">
-      <UTextarea
-        v-model="draft.video"
-        :rows="2"
-        class="w-full"
-        placeholder="https://"
-        :disabled="saving"
-      />
-    </UFormField>
-    <UFormField :label="t('chart.info.description')">
-      <UTextarea
-        v-model="draft.description"
-        :rows="3"
-        :maxlength="2000"
-        class="w-full"
-        :disabled="saving"
-      />
-    </UFormField>
-    <p v-if="error" role="alert" class="text-error">{{ error }}</p>
-    <div class="flex gap-2">
-      <UButton type="submit" :loading="saving">{{ t('chart.info.save') }}</UButton>
-      <UButton
-        type="button"
-        variant="ghost"
-        color="neutral"
-        :disabled="saving"
-        @click="editing = false"
-        >{{ t('chart.info.cancel') }}</UButton
-      >
-    </div>
-  </form>
-  <div v-else class="mt-3 space-y-2 text-sm empty:hidden">
-    <div
-      v-if="info && (visibleKinds.length || info.description)"
-      class="overflow-hidden rounded-lg border border-default"
-    >
+  <div class="mt-3 space-y-2 text-sm">
+    <div class="overflow-hidden rounded-lg border border-default">
+      <slot name="summary" />
       <table class="w-full text-left">
-        <tbody class="divide-y divide-default align-top">
+        <tbody
+          class="divide-y divide-default align-top [&_td]:px-3 [&_td]:py-2 [&_th]:w-px [&_th]:border-r [&_th]:border-default [&_th]:px-3 [&_th]:py-2 [&_th]:font-medium [&_th]:whitespace-nowrap"
+        >
+          <slot name="difficulty" />
           <tr v-for="kind in visibleKinds" :key="kind">
-            <th
-              scope="row"
-              class="w-px border-r border-default px-3 py-2 font-medium whitespace-nowrap"
-            >
-              {{ t('chart.info.' + kind) }}
+            <th scope="row">
+              {{ t(`chart.info.${kind}`) }}
             </th>
-            <td class="space-y-1 px-3 py-2">
+            <td class="space-y-1">
               <span v-if="kind === 'diff' && isBundled">{{ t('chart.info.bundled') }}</span>
               <a
-                v-for="url in info[kind]"
+                v-for="url in info?.[kind]"
                 v-else
                 :key="url"
                 :href="url"
@@ -154,17 +95,15 @@ async function save() {
               >
             </td>
           </tr>
-          <tr v-if="info.description">
-            <th
-              scope="row"
-              class="w-px border-r border-default px-3 py-2 font-medium whitespace-nowrap"
-            >
+          <tr v-if="info?.description">
+            <th scope="row">
               {{ t('chart.info.description') }}
             </th>
-            <td class="px-3 py-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
+            <td class="whitespace-pre-wrap [overflow-wrap:anywhere]">
               {{ info.description }}
             </td>
           </tr>
+          <slot name="references" />
         </tbody>
       </table>
     </div>
@@ -179,8 +118,65 @@ async function save() {
       allow="encrypted-media; picture-in-picture"
       allowfullscreen
     />
+    <form v-if="editing && user" class="mt-4 space-y-3" @submit.prevent="save">
+      <p class="text-sm text-muted">{{ t('chart.info.hint') }}</p>
+      <UFormField :label="t('chart.info.body')">
+        <UTextarea
+          v-model="draft.body"
+          :rows="2"
+          class="w-full"
+          placeholder="https://"
+          :disabled="saving"
+        />
+      </UFormField>
+      <UFormField :label="t('chart.info.diff')">
+        <UCheckbox
+          v-model="bundled"
+          class="mb-1"
+          :label="t('chart.info.bundled')"
+          :disabled="saving"
+        />
+        <UTextarea
+          v-model="draft.diff"
+          :rows="2"
+          class="w-full"
+          placeholder="https://"
+          :disabled="saving || bundled"
+        />
+      </UFormField>
+      <UFormField :label="t('chart.info.video')">
+        <UTextarea
+          v-model="draft.video"
+          :rows="2"
+          class="w-full"
+          placeholder="https://"
+          :disabled="saving"
+        />
+      </UFormField>
+      <UFormField :label="t('chart.info.description')">
+        <UTextarea
+          v-model="draft.description"
+          :rows="3"
+          :maxlength="2000"
+          class="w-full"
+          :disabled="saving"
+        />
+      </UFormField>
+      <p v-if="error" role="alert" class="text-error">{{ error }}</p>
+      <div class="flex gap-2">
+        <UButton type="submit" :loading="saving">{{ t('chart.info.save') }}</UButton>
+        <UButton
+          type="button"
+          variant="ghost"
+          color="neutral"
+          :disabled="saving"
+          @click="editing = false"
+          >{{ t('chart.info.cancel') }}</UButton
+        >
+      </div>
+    </form>
     <UButton
-      v-if="user"
+      v-else-if="user"
       size="sm"
       variant="outline"
       color="neutral"

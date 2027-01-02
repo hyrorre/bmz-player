@@ -109,6 +109,18 @@ function updateChartInfo(info: ChartInfo | null) {
   if (detail.value) detail.value = { ...detail.value, info }
 }
 
+const chartSummary = computed(() => {
+  if (!detail.value) return []
+  const { chart, stats } = detail.value
+  return [
+    { label: t('chart.mode'), value: chart.mode },
+    { label: t('chart.level'), value: chart.level == null ? '—' : '☆' + chart.level },
+    { label: t('listSort.notes'), value: chart.notes },
+    { label: t('chart.plays'), value: stats.global.play_count },
+    { label: t('chart.clears'), value: stats.global.clear_count },
+  ]
+})
+
 const chartHashes = computed(() => {
   if (!detail.value) return []
   const { md5, sha256 } = detail.value.chart
@@ -414,7 +426,7 @@ useSeoMeta({ title: () => detail.value?.chart.title ?? t('chart.title') })
             <NuxtLink :to="listLocation" class="hover:underline">{{ t('charts.title') }}</NuxtLink>
           </p>
           <p>{{ detail.chart.genre }}</p>
-          <h1 class="text-3xl font-semibold">
+          <h1 class="text-xl font-semibold [overflow-wrap:anywhere] sm:text-3xl">
             {{ detail.chart.title }}
             <span v-if="detail.chart.subtitle" class="text-xl text-neutral-400">
               {{ detail.chart.subtitle }}
@@ -426,66 +438,81 @@ useSeoMeta({ title: () => detail.value?.chart.title ?? t('chart.title') })
               {{ ` / ${detail.chart.subartists.join(' / ')}` }}
             </span>
           </p>
-          <p class="mt-1 text-sm text-neutral-400">
-            {{ detail.chart.mode }}
-            <span v-if="detail.chart.level != null"> ☆{{ detail.chart.level }}</span>
-            ・ {{ t('charts.notes', { count: detail.chart.notes }) }} ・
-            {{
-              t('chart.playClearCount', {
-                plays: detail.stats.global.play_count,
-                clears: detail.stats.global.clear_count,
-              })
-            }}
-          </p>
-          <DifficultyTableBadges :labels="detail.chart.difficulty_labels" class="mt-2" />
-          <div class="mt-3 flex flex-wrap items-center gap-2">
-            <UButton
-              v-for="hash in chartHashes"
-              :key="hash.label"
-              type="button"
-              :title="t('chart.copy')"
-              :trailing-icon="copiedHash?.hash === hash.value ? 'i-lucide-check' : 'i-lucide-copy'"
-              :ui="{
-                trailingIcon: copiedHash?.hash === hash.value ? 'text-success' : 'text-muted',
-              }"
-              color="neutral"
-              variant="subtle"
-              size="sm"
-              class="max-w-full min-w-0 cursor-pointer rounded-full text-start"
-              @click="copyHash(hash.value)"
-            >
-              <span class="shrink-0 font-semibold">{{ hash.label }}</span>
-              <span class="min-w-0 font-mono text-xs break-all text-toned">{{ hash.value }}</span>
-            </UButton>
-            <span class="sr-only" role="status">{{ copiedHash ? t('chart.copied') : '' }}</span>
-          </div>
-          <nav
-            aria-labelledby="chart-external-services"
-            class="mt-4 flex flex-wrap items-center gap-2"
-          >
-            <span id="chart-external-services" class="text-sm font-medium text-muted">
-              {{ t('chart.externalServices') }}
-            </span>
-            <UButton
-              v-for="link in externalLinks"
-              :key="link.label"
-              :to="link.to"
-              :label="link.label"
-              target="_blank"
-              rel="noopener noreferrer"
-              trailing-icon="i-lucide-external-link"
-              :ui="{ trailingIcon: 'text-muted' }"
-              color="neutral"
-              variant="subtle"
-              size="sm"
-            />
-          </nav>
           <ChartInfoPanel
             :key="detail.chart.sha256"
             :model-value="detail.info"
             :sha="detail.chart.sha256"
             @update:model-value="updateChartInfo"
-          />
+          >
+            <template #summary>
+              <dl
+                class="grid grid-cols-5 divide-x divide-default border-b border-default text-center"
+              >
+                <div
+                  v-for="item in chartSummary"
+                  :key="item.label"
+                  class="min-w-0 px-1 py-2 [overflow-wrap:anywhere]"
+                >
+                  <dt class="text-xs text-muted">{{ item.label }}</dt>
+                  <dd class="font-semibold tabular-nums">{{ item.value }}</dd>
+                </div>
+              </dl>
+            </template>
+            <template #difficulty>
+              <tr v-if="detail.chart.difficulty_labels.length">
+                <th scope="row">{{ t('analysis.table') }}</th>
+                <td><DifficultyTableBadges :labels="detail.chart.difficulty_labels" /></td>
+              </tr>
+            </template>
+            <template #references>
+              <tr>
+                <th id="chart-external-services" scope="row">{{ t('chart.externalServices') }}</th>
+                <td>
+                  <nav aria-labelledby="chart-external-services" class="flex flex-wrap gap-1.5">
+                    <UButton
+                      v-for="link in externalLinks"
+                      :key="link.label"
+                      :to="link.to"
+                      :label="link.label"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      trailing-icon="i-lucide-external-link"
+                      :ui="{ trailingIcon: 'text-muted' }"
+                      color="neutral"
+                      variant="subtle"
+                      size="sm"
+                    />
+                  </nav>
+                </td>
+              </tr>
+              <tr v-for="hash in chartHashes" :key="hash.label">
+                <th scope="row">{{ hash.label }}</th>
+                <td>
+                  <UButton
+                    type="button"
+                    :aria-label="hash.label + ' ' + t('chart.copy')"
+                    :title="t('chart.copy')"
+                    :trailing-icon="
+                      copiedHash?.hash === hash.value ? 'i-lucide-check' : 'i-lucide-copy'
+                    "
+                    :ui="{
+                      trailingIcon: copiedHash?.hash === hash.value ? 'text-success' : 'text-muted',
+                    }"
+                    color="neutral"
+                    variant="link"
+                    size="sm"
+                    class="max-w-full cursor-pointer p-0 text-start"
+                    @click="copyHash(hash.value)"
+                  >
+                    <span class="min-w-0 font-mono text-xs break-all text-toned">{{
+                      hash.value
+                    }}</span>
+                  </UButton>
+                </td>
+              </tr>
+            </template>
+          </ChartInfoPanel>
+          <span class="sr-only" role="status">{{ copiedHash ? t('chart.copied') : '' }}</span>
         </div>
 
         <div class="mb-4 flex flex-wrap items-center gap-3">
