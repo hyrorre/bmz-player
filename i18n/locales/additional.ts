@@ -207,6 +207,7 @@ const ja = {
       info: {
         body: '本体',
         diff: '差分',
+        bundled: '同梱',
         video: '動画',
         description: '説明',
         edit: '譜面情報を編集',
@@ -504,6 +505,7 @@ const en = {
       info: {
         body: 'BMS package',
         diff: 'Additional chart',
+        bundled: 'Included in the package',
         video: 'Video',
         description: 'Description',
         edit: 'Edit chart info',
@@ -802,6 +804,7 @@ const ko = {
       info: {
         body: '본체',
         diff: '차분',
+        bundled: '동봉',
         video: '동영상',
         description: '설명',
         edit: '채보 정보 편집',
@@ -1091,6 +1094,7 @@ const zhCN = {
       info: {
         body: '本体',
         diff: '差分',
+        bundled: '随本体附带',
         video: '视频',
         description: '说明',
         edit: '编辑谱面信息',
@@ -1380,6 +1384,7 @@ const zhTW = {
       info: {
         body: '本體',
         diff: '差分',
+        bundled: '隨本體附帶',
         video: '影片',
         description: '說明',
         edit: '編輯譜面資訊',

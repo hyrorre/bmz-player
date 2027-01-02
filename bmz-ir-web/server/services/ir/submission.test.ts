@@ -654,6 +654,28 @@ function sizedJson(size: number, options = false): Record<string, string> {
   return value
 }
 
+test('chart videos embed only supported YouTube links using the video ID', async () => {
+  const { youtubeEmbedUrl } = await import('../../../shared/chartInfo')
+  const id = 'Abc-123_xyz'
+  for (const link of [
+    'https://www.youtube.com/watch?v=' + id + '&list=test',
+    'https://youtu.be/' + id + '?si=test',
+    'https://m.youtube.com/shorts/' + id,
+    'https://youtube.com/live/' + id,
+    'https://youtube.com/embed/' + id,
+  ]) {
+    expect(youtubeEmbedUrl(link)).toBe('https://www.youtube-nocookie.com/embed/' + id)
+  }
+  for (const link of [
+    'https://youtube.com.example.org/watch?v=' + id,
+    'https://youtu.be/' + id + '/other',
+    'https://youtube.com/watch?v=bad',
+    'https://example.org/' + id,
+  ]) {
+    expect(youtubeEmbedUrl(link)).toBeNull()
+  }
+})
+
 test('chart info accepts multiple links independently of scores and rejects stale edits', async () => {
   const { default: handler } = await import('../../api/v1/charts/[sha256]/info.put')
   const { latestChartInfo } = await import('../chartInfo')
@@ -685,6 +707,13 @@ test('chart info accepts multiple links independently of scores and rejects stal
     const empty = { revision: 1, description: '', body: [], diff: [], video: [] }
     expect((await put(empty)).status).toBe(200)
     expect(await latestChartInfo(sha256)).toEqual({ ...empty, revision: 2 })
+    const bundled = { ...data, revision: 2, diff: ['同梱'] }
+    expect((await put({ ...bundled, diff: ['同梱', ...links] })).status).toBe(400)
+    expect((await put({ ...bundled, body: ['同梱'] })).status).toBe(400)
+    expect((await put(bundled)).status).toBe(200)
+    expect(await latestChartInfo(sha256)).toEqual({ ...bundled, revision: 3 })
+    expect((await put({ ...data, revision: 3 })).status).toBe(200)
+    expect(await latestChartInfo(sha256)).toEqual({ ...data, revision: 4 })
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()))
   }

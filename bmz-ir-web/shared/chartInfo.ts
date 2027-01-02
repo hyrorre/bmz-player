@@ -1,4 +1,29 @@
 export const linkKinds = ['body', 'diff', 'video'] as const
+export const bundledDiff = '同梱'
+
+export function youtubeEmbedUrl(link: string): string | null {
+  const url = URL.parse(link)
+  if (
+    !url ||
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.port
+  )
+    return null
+  const host = url.hostname.replace(/^www\./, '')
+  let id: string | null | undefined
+  if (host === 'youtu.be') {
+    id = url.pathname.slice(1)
+  } else if (['youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(host)) {
+    id =
+      url.pathname === '/watch'
+        ? url.searchParams.get('v')
+        : url.pathname.match(/^\/(?:shorts|live|embed)\/([^/]+)\/?$/)?.[1]
+  }
+  return id && /^[\w-]{11}$/.test(id) ? 'https://www.youtube-nocookie.com/embed/' + id : null
+}
+
 export interface ChartInfo {
   revision: number
   description: string
@@ -29,6 +54,10 @@ export function parseChartInfo(input: unknown): ChartInfo | null {
   for (const kind of linkKinds) {
     const links = data[kind]
     if (!Array.isArray(links) || links.length > 10) return null
+    if (kind === 'diff' && links.length === 1 && links[0] === bundledDiff) {
+      info.diff.push(bundledDiff)
+      continue
+    }
     for (const link of links) {
       if (typeof link !== 'string' || link.length > 2048 || !/^https?:\/\/[^\s\\]+$/i.test(link))
         return null

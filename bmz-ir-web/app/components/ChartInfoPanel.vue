@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { linkKinds, parseChartInfo, type ChartInfo } from '~~/bmz-ir-web/shared/chartInfo'
+import {
+  bundledDiff,
+  linkKinds,
+  parseChartInfo,
+  youtubeEmbedUrl,
+  type ChartInfo,
+} from '~~/bmz-ir-web/shared/chartInfo'
 
 const props = defineProps<{ sha: string }>()
 const info = defineModel<ChartInfo | null>({ required: true })
@@ -7,6 +13,11 @@ const { user } = useUserSession()
 const { t } = useI18n()
 const editing = ref(false)
 const saving = ref(false)
+const bundled = ref(false)
+const isBundled = computed(() => info.value?.diff[0] === bundledDiff)
+const embeds = computed(() =>
+  Array.from(new Set(info.value?.video.map(youtubeEmbedUrl).filter((url) => url !== null))),
+)
 const error = ref('')
 const draft = ref({ revision: 0, description: '', body: '', diff: '', video: '' })
 
@@ -14,6 +25,8 @@ function edit() {
   draft.value.revision = info.value?.revision ?? 0
   draft.value.description = info.value?.description ?? ''
   for (const kind of linkKinds) draft.value[kind] = info.value?.[kind].join('\n') ?? ''
+  bundled.value = isBundled.value
+  if (bundled.value) draft.value.diff = ''
   error.value = ''
   editing.value = true
 }
@@ -29,6 +42,7 @@ async function save() {
         .filter(Boolean),
     ]),
   )
+  if (bundled.value) links.diff = [bundledDiff]
   const body = parseChartInfo({ ...draft.value, ...links })
   if (!body) {
     error.value = t('chart.info.invalid')
@@ -66,12 +80,18 @@ async function save() {
       />
     </UFormField>
     <UFormField :label="t('chart.info.diff')">
+      <UCheckbox
+        v-model="bundled"
+        class="mb-1"
+        :label="t('chart.info.bundled')"
+        :disabled="saving"
+      />
       <UTextarea
         v-model="draft.diff"
         :rows="2"
         class="w-full"
         placeholder="https://"
-        :disabled="saving"
+        :disabled="saving || bundled"
       />
     </UFormField>
     <UFormField :label="t('chart.info.video')">
@@ -109,8 +129,10 @@ async function save() {
     <template v-for="kind in linkKinds" :key="kind">
       <div v-if="info?.[kind].length" class="flex flex-wrap gap-x-3 gap-y-1">
         <strong>{{ t('chart.info.' + kind) }}</strong>
+        <span v-if="kind === 'diff' && isBundled">{{ t('chart.info.bundled') }}</span>
         <a
           v-for="url in info[kind]"
+          v-else
           :key="url"
           :href="url"
           target="_blank"
@@ -120,6 +142,17 @@ async function save() {
         >
       </div>
     </template>
+    <iframe
+      v-for="(src, index) in embeds"
+      :key="src"
+      :src="src"
+      :title="'YouTube ' + t('chart.info.video') + ' ' + (index + 1)"
+      class="aspect-video w-full max-w-2xl rounded-lg"
+      loading="lazy"
+      referrerpolicy="strict-origin-when-cross-origin"
+      allow="encrypted-media; picture-in-picture"
+      allowfullscreen
+    />
     <p v-if="info?.description" class="break-words whitespace-pre-wrap">{{ info.description }}</p>
     <UButton
       v-if="user"
