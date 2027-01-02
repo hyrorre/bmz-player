@@ -45,35 +45,13 @@ Adjust these in Settings → **Video**.
 
 ## 3. Adjust the timing
 
-Do it in this order. First use the audio sync check to match how the notes look (visual offset) to the sound, then let automatic timing adjustment match the input offset while you play.
+### Automatic timing adjustment (recommended)
 
-### 1. Audio sync check (first)
+Press **0** during play to turn on automatic timing adjustment.
+Play a few songs with it on, and the visual offset (below) is adjusted little by little to match your timing.
+When it feels right, press **0** again to turn it off.
 
-On the normal play screen, a sound plays at a steady interval while notes flow. You match them by eye and ear.
-
-1. On the song select screen press **F1**, press **Audio sync check…** in the **Timing** section of Settings → **Gameplay** or in Settings → **Audio**, then press **Start**. The play screen opens.
-2. Make the sound play at the moment a note reaches the judgement line. If the note reaches the line before the sound, use "Later" (**←** / **↓**); if after, "Earlier" (**→** / **↑**). You can drag the panel.
-3. Press **Use this value** to return to song select, choose the key modes and press **Apply**. Nothing changes until you do.
-
-- Use the speakers or headphones you usually play with.
-- You do not need to press along. If you do, presses are judged as in a normal play and the panel shows how early or late they are. This is for reference only, and nothing is recorded.
-- Green number and lane cover changes made during the check are not saved.
-- There is no play screen for the check in 4K, 6K and 8K. Adjust in another key mode and select them as targets.
-- It is not available while the master or BGM volume is 0, or while you are in an arena room.
-
-### 2. Automatic timing adjustment (recommended)
-
-In the **Timing** section of Settings → **Gameplay**, set **Value moved by automatic timing adjustment** to **Input offset**, then turn automatic timing adjustment on. The button shown after you apply the audio sync check does the same.
-Play a few songs with it on, and the input offset is adjusted little by little to follow your results. Turn it off when it feels right. During play, **0** turns it on and off.
-
-- While it moves the input offset, the judgement timing number on the play screen does not change. See **Input offset** in the settings.
-- The default is **Visual offset**. In that case how the notes look changes little by little.
-
-### 3. Adjusting by hand
-
-Use the two settings below.
-
-#### Visual offset
+### Visual offset
 
 This shifts when notes appear to reach the judgement line, relative to the sound.
 Change **Visual offset** in the **Timing** section of Settings → **Gameplay**. During play, press **3** / **9** to change it by 1 ms.
@@ -83,7 +61,21 @@ Change **Visual offset** in the **Timing** section of Settings → **Gameplay**.
 
 Use this when you want to match your timing to what you see.
 
-#### Input offset
+### Judgement timing checker
+
+Set the visual offset by hand while hitting flowing notes. It works in every key mode from 4K to 48K.
+It does not correct audio delay, so finish "1. Reduce audio delay" first.
+
+1. On the song select screen, press **F1**, open Settings → **Gameplay**, press **Judgement timing checker…** at the bottom of the **Timing** section, then **Start**.
+2. Hit each note as it crosses the judgement line. If you are often early (FAST), move the visual offset with **−1 ms** / **−5 ms**; if you are often late (SLOW), with **+1 ms** / **+5 ms**. The **← / →** and **↓ / ↑** keys work too. The panel shows your last press and the average of the last 16; they start over when you change the value.
+3. Press **Use this value**, choose the key modes, and press **Apply**. Nothing changes until then.
+
+- Turn on **Play click sound** in the panel to hear a click as a tempo guide (off at every start). It follows the master and BGM volume. Pressing by ear mixes the audio delay into the result.
+- The visual offset never moves by itself. Nothing is recorded, and green number or lane cover changes made during the check are not saved.
+- An input offset of 0 ms is recommended. If yours is not 0, the screen before the start says so; it is not changed.
+- Drag the title bar to move the panel. The checker is not available in an arena room.
+
+### Input offset
 
 This shifts when key and button presses are judged, relative to the sound.
 Use it when your input device itself is delayed, such as some controllers.
@@ -91,7 +83,7 @@ If you get many SLOW, adjust it in the minus direction. If you get many FAST, ad
 This is the opposite direction from the visual offset.
 With a plus offset, the sound and light when you press and the judgement display also come later by the same amount.
 
-We recommend setting the visual offset with the audio sync check and the input offset with automatic timing adjustment. If you change both by a lot by hand, it becomes hard to tell which one is causing the problem.
+The visual offset alone is usually enough. If you change both by a lot, it becomes hard to tell which one is causing the problem.
 
 ## FAST / SLOW display
 

@@ -35,6 +35,8 @@ pub(crate) enum BmsonLaneLayout {
     Pms5,
     Pms9,
     Keyboard(KeyMode),
+    /// `generic-nkeys`: keys from left to right, without a scratch.
+    Generic(KeyMode),
 }
 
 #[derive(Debug, Clone, Copy)]

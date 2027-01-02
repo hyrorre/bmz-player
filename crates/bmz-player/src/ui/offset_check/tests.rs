@@ -59,7 +59,7 @@ fn label(key: &str) -> String {
 /// Clicks Start on the intro page and lets the app report the play screen.
 fn start(ctx: &egui::Context, profile: &mut ProfileConfig) -> OffsetCheckUi {
     let mut check = OffsetCheckUi::default();
-    check.open(KeyMode::K7, SettingsPage::Play);
+    check.open(KeyMode::K7);
     set_available(ctx, true);
     click(ctx, &mut check, profile, &label("offset-check-start"));
     assert_eq!(check.starting(), Some(KeyMode::K7));
@@ -96,40 +96,28 @@ fn profile_changes_only_when_applied_and_undo_restores_it() {
     assert!(check.confirming_for_test());
 
     click(&ctx, &mut check, &mut profile, &label("offset-check-apply"));
-    let applied = mode_values(&profile, KeyMode::K7);
-    assert_eq!(applied.visual_offset_us, 9_000);
+    assert_eq!(visual_offset_us(&profile, KeyMode::K7), 9_000);
     assert_eq!(profile.judge.input_offset_us, -12_000, "the input offset stays");
     assert_eq!(
-        mode_values(&profile, KeyMode::K14),
-        mode_values(&original, KeyMode::K14),
+        mode_config(&profile, KeyMode::K14),
+        mode_config(&original, KeyMode::K14),
         "unselected modes stay"
     );
     assert_eq!(profile.active_play_mode, InputKeyMode::K7);
 
-    // Automatic adjustment changes only when its button is pressed.
-    assert!(!applied.auto_adjust && applied.auto_adjust_target == AutoAdjustTarget::Visual);
-    let enable = Localizer::new(AppLocale::En).format("offset-check-enable-auto", &{
-        let mut args = FluentArgs::new();
-        args.set("modes", KeyMode::K7.as_str());
-        args
-    });
-    click(&ctx, &mut check, &mut profile, &enable);
-    assert!(mode_values(&profile, KeyMode::K7).adjusts_input());
-
     click(&ctx, &mut check, &mut profile, &label("offset-check-undo"));
     assert!(check.in_intro_for_test());
-    assert_eq!(mode_values(&profile, KeyMode::K7), mode_values(&original, KeyMode::K7));
     assert!(profile.persisted_eq(&original));
 }
 
 #[test]
 fn every_selected_key_mode_gets_the_same_offset() {
     let mut profile = profile();
-    let other = mode_values(&profile, KeyMode::K5);
+    let other = mode_config(&profile, KeyMode::K5);
     apply_draft(&mut profile, &HashSet::from([KeyMode::K7, KeyMode::K14]), -100_000);
-    assert_eq!(mode_values(&profile, KeyMode::K7).visual_offset_us, -100_000);
-    assert_eq!(mode_values(&profile, KeyMode::K14).visual_offset_us, -100_000);
-    assert_eq!(mode_values(&profile, KeyMode::K5), other);
+    assert_eq!(visual_offset_us(&profile, KeyMode::K7), -100_000);
+    assert_eq!(visual_offset_us(&profile, KeyMode::K14), -100_000);
+    assert_eq!(mode_config(&profile, KeyMode::K5), other);
 }
 
 #[test]
@@ -194,15 +182,44 @@ fn a_skin_without_lanes_is_measured_only_a_few_times() {
 }
 
 #[test]
-fn key_modes_without_a_check_chart_cannot_start() {
+fn the_intro_names_an_input_offset_that_is_not_zero_and_leaves_it() {
     let ctx = egui::Context::default();
     let mut profile = profile();
+    let original = profile.clone();
     let mut check = OffsetCheckUi::default();
-    check.open(KeyMode::K4, SettingsPage::Play);
-    set_available(&ctx, true);
-    click(&ctx, &mut check, &mut profile, &label("offset-check-start"));
-    assert_eq!(check.starting(), None);
-    assert!(check.in_intro_for_test());
+    let note = Localizer::new(AppLocale::En).format("offset-check-input-offset", &{
+        let mut args = FluentArgs::new();
+        args.set("ms", "-12");
+        args
+    });
+    for (mode, shown) in [(KeyMode::K7, true), (KeyMode::K4, false)] {
+        check.open(mode);
+        frame(&ctx, &mut check, &mut profile, vec![]);
+        let output = frame(&ctx, &mut check, &mut profile, vec![]);
+        let found = output.shapes.iter().any(
+            |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == note),
+        );
+        assert_eq!(found, shown, "{mode:?}");
+        check.close();
+    }
+    assert!(profile.persisted_eq(&original));
+}
+
+#[test]
+fn changing_the_offset_starts_the_press_reading_over() {
+    let mut check = OffsetCheckUi::default();
+    check.begin_for_test(KeyMode::K7, 500_000);
+    check.started();
+    check.play_update(None);
+    let mut ring = bmz_render::snapshot::HitErrorRingSnapshot::default();
+    (ring.sequence, ring.index, ring.values[1]) = (1, 1, -12);
+    check.presses(&ring);
+    // At the limit nothing changes, so the reading stays.
+    check.key(KeyCode::ArrowRight);
+    assert_eq!(check.presses_for_test().unwrap().samples(), 1);
+    check.key(KeyCode::ArrowLeft);
+    check.presses(&ring);
+    assert_eq!(check.presses_for_test().unwrap().samples(), 0);
 }
 
 fn panel_frame(
@@ -248,6 +265,7 @@ fn the_panel_starts_beside_the_lanes_and_inside_the_window() {
             (ring.sequence, ring.index, ring.values[1]) = (1, 1, -12);
             check.presses(&ring);
             let (rect, _) = panel_rect(&ctx, &mut check, screen);
+            assert!(!check.click_sound());
             let (left, right) = (lanes.0 * screen.x, lanes.1 * screen.x);
             assert!(rect.right() <= left || rect.left() >= right, "{screen:?} {lanes:?} {rect:?}");
             assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, screen).contains_rect(rect));
@@ -263,7 +281,11 @@ fn the_panel_buttons_work_and_keep_no_focus() {
     check.begin_for_test(KeyMode::K7, 0);
     check.started();
     let press = |ctx: &egui::Context, check: &mut OffsetCheckUi, key: &str| {
-        let label = Localizer::new(AppLocale::Ja).text(key);
+        // The adjust buttons are not translated.
+        let label = match ADJUST_BUTTONS.iter().any(|(label, _)| *label == key) {
+            true => key.to_string(),
+            false => Localizer::new(AppLocale::Ja).text(key),
+        };
         let (_, output) = panel_rect(ctx, check, screen);
         let pos = output
             .shapes
@@ -295,13 +317,24 @@ fn the_panel_buttons_work_and_keep_no_focus() {
     check.begin_for_test(KeyMode::K7, 0);
     check.started();
     check.play_update(None);
-    press(&ctx, &mut check, "offset-check-earlier-5");
+    // The click is off until ticked, and can be switched back.
+    assert!(!check.click_sound());
+    for on in [true, false] {
+        press(&ctx, &mut check, "offset-check-click");
+        assert_eq!(check.click_sound(), on);
+    }
+    for (label, draft) in [("−5 ms", -5_000), ("+1 ms", -4_000), ("−1 ms", -5_000)] {
+        press(&ctx, &mut check, label);
+        assert_eq!(check.draft_for_test(), Some(draft));
+    }
+    press(&ctx, &mut check, "+5 ms");
+    press(&ctx, &mut check, "+5 ms");
     assert_eq!(check.draft_for_test(), Some(5_000));
     assert_eq!(ctx.memory(|memory| memory.focused()), None);
     press(&ctx, &mut check, "offset-check-decide");
     assert_eq!(check.request(), Some(PanelRequest::Decide));
     // The panel stays while the screen fades out, and no longer reacts.
-    press(&ctx, &mut check, "offset-check-earlier-5");
+    press(&ctx, &mut check, "+5 ms");
     press(&ctx, &mut check, "offset-check-cancel");
     assert_eq!(check.request(), Some(PanelRequest::Decide));
     assert_eq!(check.draft_for_test(), Some(5_000));

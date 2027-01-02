@@ -1,20 +1,13 @@
 use super::*;
+use crate::config::profile_config::PLAY_MODE_CONFIG_MODES;
 use bmz_chart::model::NoteKind;
 use bmz_core::time::TimeUs;
 use bmz_gameplay::session::INPUT_OFFSET_AUTO_ADJUST_MAX_US;
 use std::path::{Path, PathBuf};
 
 #[test]
-fn every_key_mode_bmson_can_express_imports_without_diagnostics() {
-    for mode in [
-        KeyMode::K5,
-        KeyMode::K7,
-        KeyMode::K10,
-        KeyMode::K14,
-        KeyMode::K9,
-        KeyMode::K24,
-        KeyMode::K48,
-    ] {
+fn the_check_chart_of_every_key_mode_imports_without_diagnostics() {
+    for mode in PLAY_MODE_CONFIG_MODES {
         let dir = tempfile::tempdir().unwrap();
         let path = write_chart(dir.path(), mode).unwrap();
         let imported = bmz_chart::import::import_chart(&path, Some(1), true).unwrap();
@@ -50,14 +43,10 @@ fn every_key_mode_bmson_can_express_imports_without_diagnostics() {
         clicks.sort_unstable();
         let times: Vec<_> = notes.iter().map(|(time, _)| *time).collect();
         assert_eq!(clicks, times, "{mode:?}");
-    }
-}
-
-#[test]
-fn key_modes_without_a_bmson_hint_have_no_chart() {
-    for mode in [KeyMode::K4, KeyMode::K6, KeyMode::K8] {
-        assert!(!supports(mode));
-        assert!(check_bmson(mode).is_none());
+        // Between two clicks, both may be with the audio engine.
+        let near = clicks_near(&chart.bgm_events, TimeUs(20_200_000));
+        let near: Vec<_> = near.iter().map(|click| click.time.0).collect();
+        assert_eq!(near, [20_000_000, 20_400_000]);
     }
 }
 
@@ -190,4 +179,12 @@ fn the_press_reading_takes_the_judge_errors_and_averages_the_last_16() {
     presses.update(&snapshot(&ring));
     assert_eq!(presses.samples(), 16);
     assert_eq!((presses.last_ms(), presses.average_ms()), (Some(8), Some(8)));
+
+    // After a reset only later presses count, not those still in the ring.
+    presses.reset();
+    presses.update(&snapshot(&ring));
+    assert_eq!((presses.samples(), presses.last_ms()), (0, None));
+    ring.push_judgement(bmz_core::judge::Judge::Great, -30_000);
+    presses.update(&snapshot(&ring));
+    assert_eq!((presses.samples(), presses.average_ms()), (1, Some(-30)));
 }

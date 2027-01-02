@@ -1,4 +1,4 @@
-//! Audio sync check: the chart it plays and the offset arithmetic.
+//! Judge timing checker: the chart it plays and the offset arithmetic.
 //! See `docs/settings.md` for how it is used.
 
 use std::io;
@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use bmz_audio::sample::DecodedSample;
+use bmz_chart::model::SoundEvent;
 use bmz_core::lane::KeyMode;
+use bmz_core::time::TimeUs;
 use bmz_gameplay::hit_error::HIT_ERROR_RING_LEN;
 use bmz_render::snapshot::HitErrorRingSnapshot;
 
@@ -31,8 +33,8 @@ const LAST_BEAT: u64 = 1500;
 /// do not stay in it.
 const PRESS_SAMPLES: usize = 16;
 
-/// How early or late the judged presses of a check were. Only shown: no offset
-/// is worked out from it.
+/// How early or late the judged presses of a check were since the offset was
+/// last changed. Only shown: the player moves the offset.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PressStats {
     /// Positive is late. A ring of the last samples.
@@ -53,6 +55,11 @@ impl PressStats {
             self.counted += 1;
         }
         self.seen = ring.sequence;
+    }
+
+    /// Forgets the presses made so far; they are not taken from the ring again.
+    pub fn reset(&mut self) {
+        self.counted = 0;
     }
 
     pub fn samples(&self) -> usize {
@@ -79,22 +86,20 @@ fn round_ms(us: i64) -> i64 {
 
 const OFFSET_LIMIT_US: i64 = 500_000;
 
-/// The `mode_hint` of the check chart. Key modes BMSON cannot express have none.
-fn mode_hint(mode: KeyMode) -> Option<&'static str> {
-    Some(match mode {
+/// The `mode_hint` of the check chart.
+fn mode_hint(mode: KeyMode) -> &'static str {
+    match mode {
+        KeyMode::K4 => "generic-4keys",
         KeyMode::K5 => "beat-5k",
+        KeyMode::K6 => "generic-6keys",
         KeyMode::K7 => "beat-7k",
+        KeyMode::K8 => "generic-8keys",
+        KeyMode::K9 => "popn-9k",
         KeyMode::K10 => "beat-10k",
         KeyMode::K14 => "beat-14k",
-        KeyMode::K9 => "popn-9k",
         KeyMode::K24 => "keyboard-24k",
         KeyMode::K48 => "keyboard-24k-double",
-        KeyMode::K4 | KeyMode::K6 | KeyMode::K8 => return None,
-    })
-}
-
-pub fn supports(mode: KeyMode) -> bool {
-    mode_hint(mode).is_some()
+    }
 }
 
 /// The BMSON `x` of the four keys the notes go through: the first four that
@@ -116,8 +121,7 @@ pub fn note_columns(mode: KeyMode) -> [u64; 4] {
 
 /// A chart with a background click and a silent note on every beat. The notes
 /// go through [`note_columns`] in turn.
-pub fn check_bmson(mode: KeyMode) -> Option<String> {
-    let hint = mode_hint(mode)?;
+pub fn check_bmson(mode: KeyMode) -> String {
     let columns = note_columns(mode);
     let notes: Vec<_> = (FIRST_BEAT..=LAST_BEAT)
         .map(|beat| {
@@ -131,10 +135,10 @@ pub fn check_bmson(mode: KeyMode) -> Option<String> {
     let chart = serde_json::json!({
         "version": "1.0.0",
         "info": {
-            "title": "Audio sync check",
+            "title": "Judge timing check",
             "artist": "",
             "genre": "",
-            "mode_hint": hint,
+            "mode_hint": mode_hint(mode),
             "level": 0,
             "init_bpm": BPM,
             "resolution": RESOLUTION,
@@ -144,7 +148,17 @@ pub fn check_bmson(mode: KeyMode) -> Option<String> {
             { "name": SILENT_FILE, "notes": notes },
         ],
     });
-    Some(chart.to_string())
+    chart.to_string()
+}
+
+/// The clicks that may sound or wait in the audio engine at `now`. It holds them
+/// for 100 ms ahead; the margin covers the age of the time. Each click is a sound
+/// of its own.
+pub fn clicks_near(clicks: &[SoundEvent], now: TimeUs) -> &[SoundEvent] {
+    const MARGIN_US: i64 = 300_000;
+    let from = clicks.partition_point(|click| click.time.0 < now.0 - MARGIN_US);
+    let to = clicks.partition_point(|click| click.time.0 <= now.0 + MARGIN_US);
+    &clicks[from..to]
 }
 
 /// A 40 ms decaying sine that starts at full attack.
@@ -240,7 +254,7 @@ pub fn remove_stale_dirs(root: &Path, own_pid: u32, is_running: impl Fn(u32) -> 
             && !is_running(pid)
             && let Err(error) = remove_chart_dir(&entry.path())
         {
-            tracing::debug!(%error, pid, "failed to remove old audio offset check files");
+            tracing::debug!(%error, pid, "failed to remove old judge timing check files");
         }
     }
 }
@@ -265,7 +279,7 @@ impl Leftover {
             return Some(self);
         }
         let Err(error) = remove_chart_dir(&self.dir) else { return None };
-        tracing::debug!(%error, "failed to remove the audio offset check files");
+        tracing::debug!(%error, "failed to remove the judge timing check files");
         self.attempts += 1;
         self.next = now + RETRY_AFTER;
         (self.attempts <= RETRIES).then_some(self)
@@ -274,7 +288,6 @@ impl Leftover {
 
 /// Writes the chart and its sound into `dir` and returns the chart path.
 pub fn write_chart(dir: &Path, mode: KeyMode) -> io::Result<PathBuf> {
-    let chart = check_bmson(mode).ok_or(io::ErrorKind::Unsupported)?;
     if metadata_if_present(dir)?.is_some_and(|metadata| is_link(&metadata)) {
         return Err(io::Error::other("the check folder is a link"));
     }
@@ -283,7 +296,7 @@ pub fn write_chart(dir: &Path, mode: KeyMode) -> io::Result<PathBuf> {
     let silence = DecodedSample { channels: 1, sample_rate: CLICK_RATE, frames: vec![0.0] };
     std::fs::write(dir.join(SILENT_FILE), wav_bytes(&silence))?;
     let path = dir.join(CHART_FILE);
-    std::fs::write(&path, chart)?;
+    std::fs::write(&path, check_bmson(mode))?;
     Ok(path)
 }
 

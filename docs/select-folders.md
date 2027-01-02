@@ -21,6 +21,7 @@ FAVORITEと配下のFAVORITE CHART / FAVORITE SONGは、beatoraja系スキンで
 
 BMSONの `keyboard-24k` は24鍵とホイール上下の26レーンです。
 `keyboard-24k-double` は左右それぞれに26レーンあり、選曲画面では48Kと表示します。
+`generic-4keys` / `generic-6keys` / `generic-8keys` はスクラッチのない4K / 6K / 8Kです。`x` の1からキー数までが左からの鍵盤で、範囲外のノーツは読み込みません。
 UTF-8のBOM付き譜面も、元ファイル全体のハッシュで登録します。
 
 ライブラリの更新時に、読み込みに失敗していたBMSONだけを再試行の対象にします。

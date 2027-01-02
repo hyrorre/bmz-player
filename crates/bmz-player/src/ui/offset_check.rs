@@ -1,5 +1,5 @@
-//! Audio sync check: the dialog on the settings pages and the panel shown over
-//! the play screen. The profile changes only on apply.
+//! Judge timing checker: the dialog on the Play settings page and the panel
+//! shown over the play screen. The profile changes only on apply.
 
 use std::collections::HashSet;
 
@@ -8,7 +8,7 @@ use bmz_render::snapshot::HitErrorRingSnapshot;
 use winit::keyboard::KeyCode;
 
 use super::*;
-use crate::config::profile_config::{AutoAdjustTarget, PLAY_MODE_CONFIG_MODES};
+use crate::config::profile_config::PLAY_MODE_CONFIG_MODES;
 use crate::offset_check as check;
 
 /// A skin without lane rectangles is measured only this many times.
@@ -17,9 +17,12 @@ const LANE_TRIES: u8 = 10;
 const PANEL_WIDTH: f32 = 340.0;
 const PANEL_MARGIN: f32 = 16.0;
 
+/// The change of the visual offset each button makes.
+const ADJUST_BUTTONS: [(&str, i64); 4] =
+    [("−5 ms", -5_000), ("−1 ms", -1_000), ("+1 ms", 1_000), ("+5 ms", 5_000)];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StartError {
-    Volume,
     Audio,
     Open,
 }
@@ -44,7 +47,6 @@ pub(crate) struct OffsetCheckUi {
 }
 
 struct Dialog {
-    page: SettingsPage,
     /// The key mode that is played and adjusted.
     mode: KeyMode,
     targets: HashSet<KeyMode>,
@@ -57,10 +59,8 @@ enum Phase {
     InPlay(InPlay),
     /// Holds the decided visual offset.
     Confirm(i64),
-    Applied {
-        before: Vec<(KeyMode, ModeValues)>,
-        auto_enabled: bool,
-    },
+    /// Holds the visual offsets that were replaced.
+    Applied(Vec<(KeyMode, i64)>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -74,35 +74,48 @@ struct InPlay {
     /// The horizontal span of the lanes, 0..1 of the window.
     lanes: Option<(f32, f32)>,
     lane_tries: u8,
+    /// Whether the player wants to hear the clicks.
+    click: bool,
 }
 
-/// Positive moves the notes earlier.
-fn nudged(visual_us: i64, delta_us: i64) -> i64 {
-    check::clamp_offset_us(visual_us + delta_us)
-}
+impl InPlay {
+    fn new(visual_us: i64) -> Self {
+        Self {
+            visual_us,
+            draft: None,
+            presses: Default::default(),
+            request: None,
+            lanes: None,
+            lane_tries: 0,
+            click: false,
+        }
+    }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ModeValues {
-    visual_offset_us: i64,
-    auto_adjust: bool,
-    auto_adjust_target: AutoAdjustTarget,
-}
-
-impl ModeValues {
-    /// Automatic adjustment is on and leaves the visual offset alone.
-    fn adjusts_input(self) -> bool {
-        self.auto_adjust && self.auto_adjust_target == AutoAdjustTarget::Input
+    /// Positive moves the notes earlier. Presses made with another offset say
+    /// nothing about this one, so the reading starts over.
+    fn nudge(&mut self, delta_us: i64) {
+        let Some(draft) = self.draft else { return };
+        let next = check::clamp_offset_us(draft + delta_us);
+        if next != draft {
+            self.draft = Some(next);
+            self.presses.reset();
+        }
     }
 }
 
-fn mode_values(profile: &ProfileConfig, mode: KeyMode) -> ModeValues {
-    let config = profile.play_mode_config(PlayKeyModes::from_import(mode).input());
-    let judge = config.judge.unwrap_or_else(|| (&profile.judge).into());
-    ModeValues {
-        visual_offset_us: config.visual_offset_us,
-        auto_adjust: judge.visual_offset_auto_adjust,
-        auto_adjust_target: judge.auto_adjust_target,
-    }
+fn mode_config(
+    profile: &ProfileConfig,
+    mode: KeyMode,
+) -> crate::config::profile_config::PlayModeConfig {
+    profile.play_mode_config(PlayKeyModes::from_import(mode).input())
+}
+
+fn visual_offset_us(profile: &ProfileConfig, mode: KeyMode) -> i64 {
+    mode_config(profile, mode).visual_offset_us
+}
+
+fn input_offset_us(profile: &ProfileConfig, mode: KeyMode) -> i64 {
+    mode_config(profile, mode).judge_settings(&profile.judge).input_offset_us
 }
 
 fn available_id() -> egui::Id {
@@ -121,18 +134,14 @@ fn available(ctx: &egui::Context) -> bool {
     ctx.data(|data| data.get_temp(available_id()).unwrap_or(false))
 }
 
-/// Entry point shown in the settings pages. `mode` is the initial target.
-pub(super) fn offset_check_button(
-    ui: &mut egui::Ui,
-    mode: KeyMode,
-    page: SettingsPage,
-    text: Localizer,
-) {
+/// Entry point at the end of a key mode's timing settings. `mode` is the key
+/// mode that is played and the initial target.
+pub(super) fn offset_check_button(ui: &mut egui::Ui, mode: KeyMode, text: Localizer) {
     let available = available(ui.ctx());
     ui.horizontal_wrapped(|ui| {
         let button = egui::Button::new(tr!(text, "offset-check-open"));
         if ui.add_enabled(available, button).clicked() {
-            ui.data_mut(|data| data.insert_temp(request_id(), (mode, page)));
+            ui.data_mut(|data| data.insert_temp(request_id(), mode));
         }
     });
     ui.small(if available {
@@ -143,17 +152,13 @@ pub(super) fn offset_check_button(
 }
 
 impl OffsetCheckUi {
-    fn open(&mut self, mode: KeyMode, page: SettingsPage) {
+    fn open(&mut self, mode: KeyMode) {
         self.dialog =
-            Some(Dialog { page, mode, targets: HashSet::from([mode]), phase: Phase::Intro(None) });
+            Some(Dialog { mode, targets: HashSet::from([mode]), phase: Phase::Intro(None) });
     }
 
     pub(crate) fn is_open(&self) -> bool {
         self.dialog.is_some()
-    }
-
-    pub(super) fn page(&self) -> Option<SettingsPage> {
-        self.dialog.as_ref().map(|dialog| dialog.page)
     }
 
     fn phase(&self) -> Option<&Phase> {
@@ -189,6 +194,11 @@ impl OffsetCheckUi {
         if let Some(playing) = self.editing() {
             playing.presses.update(ring);
         }
+    }
+
+    /// Whether the running check is to play its clicks.
+    pub(crate) fn click_sound(&self) -> bool {
+        matches!(self.phase(), Some(Phase::InPlay(InPlay { click: true, .. })))
     }
 
     /// The panel replaces the menu.
@@ -236,8 +246,8 @@ impl OffsetCheckUi {
 
     /// Positive moves the notes earlier.
     pub(crate) fn nudge(&mut self, delta_us: i64) {
-        if let Some(draft) = self.editing().and_then(|playing| playing.draft.as_mut()) {
-            *draft = nudged(*draft, delta_us);
+        if let Some(playing) = self.editing() {
+            playing.nudge(delta_us);
         }
     }
 
@@ -286,11 +296,10 @@ impl OffsetCheckUi {
         profile: &mut ProfileConfig,
         text: Localizer,
     ) {
-        if let Some((mode, page)) =
-            ctx.data_mut(|data| data.remove_temp::<(KeyMode, SettingsPage)>(request_id()))
+        if let Some(mode) = ctx.data_mut(|data| data.remove_temp::<KeyMode>(request_id()))
             && self.dialog.is_none()
         {
-            self.open(mode, page);
+            self.open(mode);
         }
         let Some(dialog) = &mut self.dialog else { return };
         if matches!(dialog.phase, Phase::Starting(_) | Phase::InPlay(_)) {
@@ -298,7 +307,7 @@ impl OffsetCheckUi {
         }
         let can_start = available(ctx);
         let mut close = false;
-        let response = egui::Modal::new(egui::Id::new("audio_offset_check")).show(ctx, |ui| {
+        let response = egui::Modal::new(egui::Id::new("offset_check")).show(ctx, |ui| {
             let screen = ctx.content_rect().size();
             ui.set_width((screen.x - 48.0).clamp(200.0, 480.0));
             ui.heading(tr!(text, "offset-check-title", "mode" => dialog.mode.as_str()));
@@ -320,15 +329,16 @@ impl OffsetCheckUi {
 
     /// The panel over the play screen.
     pub(super) fn show_play_panel(&mut self, ctx: &egui::Context, text: Localizer) {
+        let Some(mode) = self.dialog.as_ref().map(|dialog| dialog.mode) else { return };
         let Some(playing) = self.playing() else { return };
         let screen = ctx.content_rect();
         let (placement, width, position, pivot) = panel_placement(screen, playing.lanes);
-        egui::Window::new("offset_check_play")
+        // A title bar like the BMZ menu's. Closing is left to Cancel.
+        egui::Window::new(tr!(text, "offset-check-title", "mode" => mode.as_str()))
             // A panel dragged aside stays there until the free side changes.
             .id(egui::Id::new(("offset_check_play", placement)))
-            .title_bar(false)
             .resizable(false)
-            .collapsible(false)
+            .collapsible(true)
             .pivot(pivot)
             .default_pos(position)
             .show(ctx, |ui| {
@@ -375,31 +385,27 @@ fn panel_placement(
 
 fn play_panel(ui: &mut egui::Ui, text: Localizer, playing: &mut InPlay) {
     ui.label(tr!(text, "offset-check-play-guide"));
-    if let Some(draft) = &mut playing.draft {
+    if let Some(draft) = playing.draft {
         ui.strong(tr!(
             text,
             "offset-check-value",
-            "now" => (*draft / 1000).to_string(),
+            "now" => (draft / 1000).to_string(),
             "before" => (playing.visual_us / 1000).to_string()
         ));
         ui.horizontal_wrapped(|ui| {
-            for (key, delta_us) in [
-                ("offset-check-later-5", -5_000),
-                ("offset-check-later-1", -1_000),
-                ("offset-check-earlier-1", 1_000),
-                ("offset-check-earlier-5", 5_000),
-            ] {
-                if ui.button(text.text(key)).clicked() {
-                    *draft = nudged(*draft, delta_us);
+            for (label, delta_us) in ADJUST_BUTTONS {
+                if ui.button(label).clicked() {
+                    playing.nudge(delta_us);
                 }
             }
         });
-        if check::at_offset_limit(*draft) {
+        if playing.draft.is_some_and(check::at_offset_limit) {
             warning(ui, tr!(text, "offset-check-limit"));
         }
     }
     ui.small(tr!(text, "offset-check-keys"));
     press_lines(ui, text, &playing.presses);
+    ui.checkbox(&mut playing.click, tr!(text, "offset-check-click"));
     ui.small(tr!(text, "offset-check-not-saved-note"));
     ui.horizontal_wrapped(|ui| {
         let decide = egui::Button::new(tr!(text, "offset-check-decide"));
@@ -453,14 +459,12 @@ impl Dialog {
             Phase::Intro(notice) => {
                 ui.label(tr!(text, "offset-check-intro"));
                 ui.label(tr!(text, "offset-check-intro-note"));
-                let supported = check::supports(self.mode);
-                if !supported {
-                    warning(ui, tr!(text, "offset-check-mode-unsupported"));
+                let input_us = input_offset_us(profile, self.mode);
+                if input_us != 0 {
+                    let ms = (input_us / 1000).to_string();
+                    warning(ui, tr!(text, "offset-check-input-offset", "ms" => ms));
                 }
                 match notice {
-                    Some(Notice::Failed(StartError::Volume)) => {
-                        warning(ui, tr!(text, "offset-check-error-volume"));
-                    }
                     Some(Notice::Failed(StartError::Audio)) => {
                         warning(ui, tr!(text, "offset-check-error-audio"));
                     }
@@ -475,16 +479,9 @@ impl Dialog {
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     let start = egui::Button::new(tr!(text, "offset-check-start"));
-                    if ui.add_enabled(can_start && supported, start).clicked() {
-                        let values = mode_values(profile, self.mode);
-                        next = Some(Phase::Starting(InPlay {
-                            visual_us: values.visual_offset_us,
-                            draft: None,
-                            presses: Default::default(),
-                            request: None,
-                            lanes: None,
-                            lane_tries: 0,
-                        }));
+                    if ui.add_enabled(can_start, start).clicked() {
+                        let visual_us = visual_offset_us(profile, self.mode);
+                        next = Some(Phase::Starting(InPlay::new(visual_us)));
                     }
                     close = ui.button(tr!(text, "common-close")).clicked();
                 });
@@ -502,39 +499,13 @@ impl Dialog {
                 });
                 if apply {
                     let before = apply_draft(profile, &self.targets, *draft);
-                    next = Some(Phase::Applied { before, auto_enabled: false });
+                    next = Some(Phase::Applied(before));
                 }
             }
-            Phase::Applied { before, auto_enabled } => {
+            Phase::Applied(before) => {
                 ui.label(tr!(text, "offset-check-applied"));
-                ui.label(tr!(text, "offset-check-next"));
-                let off: Vec<KeyMode> = before
-                    .iter()
-                    .map(|&(mode, _)| mode)
-                    .filter(|&mode| !mode_values(profile, mode).adjusts_input())
-                    .collect();
-                if !off.is_empty() {
-                    ui.small(tr!(text, "offset-check-enable-auto-note"));
-                }
-                if *auto_enabled {
-                    ui.label(tr!(text, "offset-check-auto-enabled"));
-                }
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    if !off.is_empty() {
-                        let modes =
-                            off.iter().map(|mode| mode.as_str()).collect::<Vec<_>>().join(", ");
-                        if ui
-                            .button(tr!(text, "offset-check-enable-auto", "modes" => modes))
-                            .clicked()
-                        {
-                            profile.edit_mode_settings(off.iter().copied(), |_, profile| {
-                                profile.judge.visual_offset_auto_adjust = true;
-                                profile.judge.auto_adjust_target = AutoAdjustTarget::Input;
-                            });
-                            *auto_enabled = true;
-                        }
-                    }
                     if ui.button(tr!(text, "offset-check-undo")).clicked() {
                         restore(profile, before);
                         next = Some(Phase::Intro(None));
@@ -577,7 +548,7 @@ fn targets(
             text,
             "offset-check-row",
             "mode" => mode.as_str(),
-            "before" => (mode_values(profile, mode).visual_offset_us / 1000).to_string(),
+            "before" => (visual_offset_us(profile, mode) / 1000).to_string(),
             "after" => (visual_us / 1000).to_string()
         ));
     }
@@ -597,20 +568,19 @@ fn apply_draft(
     profile: &mut ProfileConfig,
     targets: &HashSet<KeyMode>,
     visual_us: i64,
-) -> Vec<(KeyMode, ModeValues)> {
-    let before: Vec<_> = selected(targets).map(|mode| (mode, mode_values(profile, mode))).collect();
+) -> Vec<(KeyMode, i64)> {
+    let before: Vec<_> =
+        selected(targets).map(|mode| (mode, visual_offset_us(profile, mode))).collect();
     profile.edit_mode_settings(selected(targets), |_, profile| {
         profile.judge.visual_offset_us = visual_us;
     });
     before
 }
 
-fn restore(profile: &mut ProfileConfig, before: &[(KeyMode, ModeValues)]) {
+fn restore(profile: &mut ProfileConfig, before: &[(KeyMode, i64)]) {
     profile.edit_mode_settings(before.iter().map(|&(mode, _)| mode), |mode, profile| {
-        if let Some((_, values)) = before.iter().find(|(target, _)| *target == mode) {
-            profile.judge.visual_offset_us = values.visual_offset_us;
-            profile.judge.visual_offset_auto_adjust = values.auto_adjust;
-            profile.judge.auto_adjust_target = values.auto_adjust_target;
+        if let Some(&(_, visual_us)) = before.iter().find(|(target, _)| *target == mode) {
+            profile.judge.visual_offset_us = visual_us;
         }
     });
 }
@@ -619,15 +589,15 @@ fn restore(profile: &mut ProfileConfig, before: &[(KeyMode, ModeValues)]) {
 impl OffsetCheckUi {
     /// Opens the check and leaves it waiting for the app to start the play.
     pub(crate) fn begin_for_test(&mut self, mode: KeyMode, visual_us: i64) {
-        self.open(mode, SettingsPage::Play);
-        self.set_phase(Phase::Starting(InPlay {
-            visual_us,
-            draft: None,
-            presses: Default::default(),
-            request: None,
-            lanes: None,
-            lane_tries: 0,
-        }));
+        self.open(mode);
+        self.set_phase(Phase::Starting(InPlay::new(visual_us)));
+    }
+
+    /// Ticks or clears the click checkbox of the running check.
+    pub(crate) fn set_click_sound_for_test(&mut self, click: bool) {
+        if let Some(playing) = self.editing() {
+            playing.click = click;
+        }
     }
 
     /// The edited visual offset.
@@ -659,7 +629,7 @@ impl OffsetCheckUi {
         if let Some(&Phase::Confirm(draft)) = self.phase() {
             let targets = modes.iter().copied().collect();
             let before = apply_draft(profile, &targets, draft);
-            self.set_phase(Phase::Applied { before, auto_enabled: false });
+            self.set_phase(Phase::Applied(before));
         }
     }
 }

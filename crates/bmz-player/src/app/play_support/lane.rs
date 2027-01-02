@@ -154,29 +154,15 @@ fn apply_pending_lane_cover_delta(
     }
 }
 
-/// Writes back the offset that automatic adjustment moves. The other one is
-/// left to the profile, which the player may have edited meanwhile.
-pub(in crate::app) fn sync_active_play_offsets_to_profile(
+pub(in crate::app) fn sync_active_play_visual_offset_to_profile(
     profile: &mut ProfileConfig,
-    offsets: PlayOffsets,
-    target: OffsetAutoAdjustTarget,
+    visual_offset_us: i64,
     auto_adjust_active: bool,
 ) {
-    if !auto_adjust_active {
+    if !auto_adjust_active || profile.judge.visual_offset_us == visual_offset_us {
         return;
     }
-    let (current, value) = match target {
-        OffsetAutoAdjustTarget::Visual => {
-            (&mut profile.judge.visual_offset_us, offsets.visual_offset_us)
-        }
-        OffsetAutoAdjustTarget::Input => {
-            (&mut profile.judge.input_offset_us, offsets.input_offset_us)
-        }
-    };
-    if *current == value {
-        return;
-    }
-    *current = value;
+    profile.judge.visual_offset_us = visual_offset_us;
     profile.updated_at = now_unix_seconds();
 }
 

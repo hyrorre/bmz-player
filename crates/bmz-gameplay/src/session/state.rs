@@ -107,16 +107,6 @@ pub struct PlayOffsets {
 pub const INPUT_OFFSET_AUTO_ADJUST_MIN_US: i64 = -500_000;
 pub const INPUT_OFFSET_AUTO_ADJUST_MAX_US: i64 = 500_000;
 
-/// The offset that automatic timing adjustment moves.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum OffsetAutoAdjustTarget {
-    /// Note drawing only. Judgement stays.
-    #[default]
-    Visual,
-    /// Judgement only. Note drawing stays.
-    Input,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InputOffsetAutoAdjustState {
     pub sum_delta_us: i64,
@@ -356,10 +346,6 @@ pub struct GameSession {
     pub offsets: PlayOffsets,
     pub input_offset_auto_adjust_enabled: bool,
     pub input_offset_auto_adjust: Option<InputOffsetAutoAdjustState>,
-    pub input_offset_auto_adjust_target: OffsetAutoAdjustTarget,
-    /// Input offset step waiting for the next frame, so one update never judges
-    /// with two offsets.
-    pub pending_input_offset_delta_us: i64,
     pub audio_mix: PlayAudioMix,
     pub hispeed: f32,
     /// プレイ開始時の表示上のHS値。比率方式のHS変更で、1回の変化量の基準にする。

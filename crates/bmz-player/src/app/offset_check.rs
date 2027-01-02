@@ -1,6 +1,6 @@
-//! App side of the audio sync check: it plays a generated chart in the Select
-//! viewer, so that notes and clicks take the same way as in any play. The
-//! viewer puts the profile back when it closes, so nothing adjusted here is
+//! App side of the judge timing checker: it plays a generated chart in the
+//! Select viewer, so that notes and presses take the same way as in any play.
+//! The viewer puts the profile back when it closes, so nothing adjusted here is
 //! saved.
 
 use bmz_core::key_mode::PlayKeyModes;
@@ -34,6 +34,8 @@ pub(super) struct OffsetCheckPlay {
     closing: bool,
     /// Whether the session has been told that it is a check.
     session_set: bool,
+    /// The BGM volume of the profile, for the clicks while they are wanted.
+    bgm_volume: u32,
 }
 
 impl WinitApp {
@@ -104,7 +106,7 @@ impl WinitApp {
             match started {
                 Ok(()) => egui.offset_check.started(),
                 Err(error) => {
-                    tracing::warn!(?error, "audio offset check did not start");
+                    tracing::warn!(?error, "judge timing check did not start");
                     egui.offset_check.start_failed(error);
                 }
             }
@@ -121,37 +123,35 @@ impl WinitApp {
         if !self.offset_check_available() {
             return Err(StartError::Open);
         }
-        // The clicks are the music of the chart.
-        let mix = &self.boot.profile_config.audio_mix;
-        if mix.master_volume == 0 || mix.bgm_volume == 0 {
-            return Err(StartError::Volume);
-        }
         let dir = check::temp_dir();
         // A pending retry must not delete the files written now.
         self.offset_check_leftover = None;
         check::remove_stale_dirs(&std::env::temp_dir(), std::process::id(), process_is_running);
         let path = check::write_chart(&dir, mode).map_err(|error| {
-            tracing::warn!(%error, "failed to write the audio offset check chart");
+            tracing::warn!(%error, "failed to write the judge timing check chart");
             StartError::Open
         })?;
         let options = self.offset_check_options();
         // Set before the viewer starts, so that Discord keeps showing Select.
-        self.offset_check_play = Some(OffsetCheckPlay { dir, closing: false, session_set: false });
+        let bgm_volume = self.boot.profile_config.audio_mix.bgm_volume;
+        self.offset_check_play =
+            Some(OffsetCheckPlay { dir, closing: false, session_set: false, bgm_volume });
         if let Err(error) = self.open_select_viewer_with(&path, Some(options)) {
-            tracing::warn!(%error, "failed to open the audio offset check");
+            tracing::warn!(%error, "failed to open the judge timing check");
             self.return_from_select_viewer();
             self.discard_offset_check_files();
             return Err(StartError::Open);
         }
-        // The working copy of the viewer: nothing adjusts an offset by itself
-        // and no guide sound is added while the check plays. Automatic
-        // adjustment is set for each key mode.
+        // The working copy of the viewer: nothing adjusts an offset by itself,
+        // no guide sound is added and the clicks, which are the music of the
+        // chart, are off. Automatic adjustment is set for each key mode.
         let profile = &mut self.boot.profile_config;
         profile.activate_play_mode(PlayKeyModes::from_import(mode).input());
         profile.judge.visual_offset_auto_adjust = false;
         profile.sync_active_play_mode();
         profile.play.guide_se = false;
-        tracing::info!(key_mode = mode.as_str(), "audio offset check started");
+        profile.audio_mix.bgm_volume = 0;
+        tracing::info!(key_mode = mode.as_str(), "judge timing check started");
         Ok(())
     }
 
@@ -186,7 +186,7 @@ impl WinitApp {
         };
         // Fades out like the viewer's Escape; the next frames find it gone.
         if request.is_some() {
-            self.begin_viewer_exit_transition("audio offset check closed");
+            self.begin_viewer_exit_transition("judge timing check closed");
             return;
         }
         let Some(active_play) = &mut self.play.active_play else { return };
@@ -201,6 +201,8 @@ impl WinitApp {
                 session.use_for_offset_check(ignored);
             });
         }
+        self.sync_offset_check_click();
+        let Some(active_play) = &mut self.play.active_play else { return };
         if let Some(snapshot) = &self.play.last_play_snapshot
             && let Some(egui) = self.ui.egui.as_mut()
             && active_play.running.session.state == PlayState::Playing
@@ -232,6 +234,31 @@ impl WinitApp {
         }
     }
 
+    /// Follows the click checkbox through the BGM volume of the viewer's working
+    /// copy.
+    fn sync_offset_check_click(&mut self) {
+        let (Some(play), Some(egui)) = (&self.offset_check_play, self.ui.egui.as_ref()) else {
+            return;
+        };
+        let volume = if egui.offset_check.click_sound() { play.bgm_volume } else { 0 };
+        if self.boot.profile_config.audio_mix.bgm_volume == volume {
+            return;
+        }
+        self.boot.profile_config.audio_mix.bgm_volume = volume;
+        self.sync_realtime_profile_settings();
+        // Clicks are scheduled 100 ms ahead at most, and later ones take the new
+        // volume. Those already with the engine are silenced there.
+        if volume == 0
+            && let Some(active_play) = &self.play.active_play
+            && let Some(snapshot) = &self.play.last_play_snapshot
+        {
+            let clicks = &active_play.running.session.chart.bgm_events;
+            for click in check::clicks_near(clicks, snapshot.time) {
+                active_play.running.audio.engine.set_sound_volume(click.sound, 0.0);
+            }
+        }
+    }
+
     /// Arrows change the value; the viewer's seek, pause and
     /// reload would restart the sound. Escape is left to the viewer.
     pub(super) fn capture_offset_check_key(&mut self, event: &Stroke) -> bool {
@@ -256,8 +283,8 @@ impl WinitApp {
     pub(super) fn abort_offset_check(&mut self) {
         let Some(play) = &mut self.offset_check_play else { return };
         let retrying = std::mem::replace(&mut play.closing, true);
-        tracing::info!(retrying, "audio offset check interrupted");
-        if !self.finish_viewer_exit("audio offset check interrupted") && retrying {
+        tracing::info!(retrying, "judge timing check interrupted");
+        if !self.finish_viewer_exit("judge timing check interrupted") && retrying {
             self.return_from_select_viewer();
         }
         // While the viewer is still there the check stays, and the next frame

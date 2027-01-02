@@ -343,7 +343,6 @@ impl ProfileConfig {
         if let Some(judge) = config.judge {
             self.judge.input_offset_us = judge.input_offset_us;
             self.judge.visual_offset_auto_adjust = judge.visual_offset_auto_adjust;
-            self.judge.auto_adjust_target = judge.auto_adjust_target;
             self.judge.fast_slow_display_scope = judge.fast_slow_display_scope;
             self.judge.fast_slow_display_threshold_ms = judge.fast_slow_display_threshold_ms;
         }

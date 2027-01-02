@@ -39,45 +39,13 @@ fn player_name_and_fps_are_applied_to_every_scene() {
 fn active_play_visual_offset_sync_preserves_auto_adjusted_value() {
     let mut profile = ProfileConfig::new_default("default", "Default", 1);
 
-    sync_active_play_offsets_to_profile(
-        &mut profile,
-        PlayOffsets { input_offset_us: 9_000, visual_offset_us: 1_000 },
-        OffsetAutoAdjustTarget::Visual,
-        true,
-    );
+    sync_active_play_visual_offset_to_profile(&mut profile, 1_000, true);
 
     assert_eq!(profile.judge.visual_offset_us, 1_000);
     assert_eq!(crate::config::play::play_offsets_from_profile(&profile).visual_offset_us, 1_000);
 
-    sync_active_play_offsets_to_profile(
-        &mut profile,
-        PlayOffsets { input_offset_us: 9_000, visual_offset_us: 2_000 },
-        OffsetAutoAdjustTarget::Visual,
-        false,
-    );
+    sync_active_play_visual_offset_to_profile(&mut profile, 2_000, false);
     assert_eq!(profile.judge.visual_offset_us, 1_000);
-    assert_eq!(profile.judge.input_offset_us, 0);
-}
-
-#[test]
-fn active_play_input_offset_is_written_back_to_the_mode_that_was_played() {
-    let mut profile = ProfileConfig::new_default("default", "Default", 1);
-    profile.normalize_play_mode_configs();
-    profile.activate_play_mode(InputKeyMode::K14);
-    profile.judge.visual_offset_us = 3_000;
-
-    sync_active_play_offsets_to_profile(
-        &mut profile,
-        PlayOffsets { input_offset_us: -4_000, visual_offset_us: 9_000 },
-        OffsetAutoAdjustTarget::Input,
-        true,
-    );
-    profile.activate_play_mode(InputKeyMode::K7);
-
-    let played = profile.play_mode_config(InputKeyMode::K14);
-    assert_eq!(played.judge.unwrap().input_offset_us, -4_000);
-    assert_eq!(played.visual_offset_us, 3_000, "only the adjusted offset is written");
-    assert_eq!(profile.judge.input_offset_us, 0);
 }
 
 fn adjust_visual_offset_ms_for_test(profile: &mut ProfileConfig, key_mode: KeyMode, delta: i32) {
@@ -196,34 +164,6 @@ fn realtime_profile_sync_resets_timing_auto_adjust_when_either_offset_changes() 
         assert_eq!(session.input_offset_auto_adjust, Some(expected));
         assert_eq!(session.offsets.input_offset_us, input_offset_us);
     }
-
-    // Switching the adjusted value also starts over.
-    assert!(gameplay.edit(move |session| {
-        session.input_offset_auto_adjust = Some(pending);
-        session.pending_input_offset_delta_us = 1_000;
-    }));
-    profile.judge.auto_adjust_target = crate::config::profile_config::AutoAdjustTarget::Input;
-    sync_play_realtime_profile_settings(
-        Some((&mut gameplay, &applied_arrange)),
-        None,
-        &mut last_play_snapshot,
-        &profile,
-    );
-    let session = gameplay.prepared_session().unwrap();
-    assert_eq!(session.input_offset_auto_adjust_target, OffsetAutoAdjustTarget::Input);
-    assert_eq!(session.input_offset_auto_adjust, Some(empty));
-    assert_eq!(session.pending_input_offset_delta_us, 0);
-
-    // Turning the adjustment off drops a queued step.
-    assert!(gameplay.edit(move |session| session.pending_input_offset_delta_us = 1_000));
-    profile.judge.visual_offset_auto_adjust = false;
-    sync_play_realtime_profile_settings(
-        Some((&mut gameplay, &applied_arrange)),
-        None,
-        &mut last_play_snapshot,
-        &profile,
-    );
-    assert_eq!(gameplay.prepared_session().unwrap().pending_input_offset_delta_us, 0);
 }
 
 #[test]

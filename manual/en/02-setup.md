@@ -113,11 +113,8 @@ If it is too small, the sound crackles, so choose the smallest value that plays 
 ## 7. Adjust the timing
 
 If notes, sound, and your input feel out of sync, adjust the timing.
-Do these two steps in order.
-
-1. **Audio sync check**: on the song select screen, press **Audio sync check…** in the **Timing** section of Settings → **Gameplay** and match the flowing notes to the sound.
-2. **Automatic timing adjustment**: set **Value moved by automatic timing adjustment** to **Input offset**, turn it on and play a few songs.
-
+Press **0** during play to turn on automatic timing adjustment. The offset is corrected as you play a few songs.
+To set the visual offset by hand, you can use the **Judgement timing checker**.
 See [Timing and latency](06-timing.md) for details.
 
 ## 8. Choose skins

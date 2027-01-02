@@ -227,8 +227,6 @@ fn session_with_autoplay_chart(chart: Arc<PlayableChart>) -> GameSession {
         offsets: PlayOffsets { input_offset_us: 0, visual_offset_us: 0 },
         input_offset_auto_adjust_enabled: false,
         input_offset_auto_adjust: None,
-        input_offset_auto_adjust_target: Default::default(),
-        pending_input_offset_delta_us: 0,
         audio_mix: PlayAudioMix {
             master_volume: 1.0,
             chart_normalization_gain: 1.0,
@@ -388,8 +386,6 @@ fn judgement_event(judge: Judge, delta_us: i64) -> JudgementEvent {
 
 #[path = "tests/audio_scheduling.rs"]
 mod audio_scheduling;
-#[path = "tests/auto_adjust_input.rs"]
-mod auto_adjust_input;
 #[path = "tests/bpm_reflection.rs"]
 mod bpm_reflection;
 #[path = "tests/cases_01.rs"]

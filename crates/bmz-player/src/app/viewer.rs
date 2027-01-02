@@ -409,7 +409,7 @@ impl WinitApp {
     }
 
     pub(super) fn route_viewer_mouse_wheel(&mut self, delta: MouseScrollDelta) -> bool {
-        // A seek would restart the sound of a running sync check.
+        // A seek would restart the sound of a running judge timing check.
         if self.offset_check_playing() {
             return true;
         }

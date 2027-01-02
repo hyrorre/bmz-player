@@ -550,17 +550,13 @@ pub(in crate::app) fn sync_play_realtime_profile_settings(
                 .with_chart_normalization_gain(session.audio_mix.chart_normalization_gain);
             let offsets =
                 crate::config::play::play_offsets_from_profile_for_mode(&profile, key_mode);
-            let judge = profile.play_mode_config(key_mode).judge_settings(&profile.judge);
-            let target = crate::screens::play_session::auto_adjust_target(judge.auto_adjust_target);
             let offsets_changed = offsets.input_offset_us != session.offsets.input_offset_us
-                || offsets.visual_offset_us != session.offsets.visual_offset_us
-                || target != session.input_offset_auto_adjust_target;
+                || offsets.visual_offset_us != session.offsets.visual_offset_us;
             session.offsets = offsets;
-            session.input_offset_auto_adjust_enabled = judge.visual_offset_auto_adjust;
-            session.input_offset_auto_adjust_target = target;
-            if offsets_changed {
-                session.pending_input_offset_delta_us = 0;
-            }
+            session.input_offset_auto_adjust_enabled = profile
+                .play_mode_config(key_mode)
+                .judge_settings(&profile.judge)
+                .visual_offset_auto_adjust;
             session.guide_se_enabled = profile.play.guide_se;
             session.show_hidden_notes = profile.play.show_hidden_notes;
             session.show_replay_inputs = profile.play.show_replay_inputs;
@@ -573,7 +569,6 @@ pub(in crate::app) fn sync_play_realtime_profile_settings(
                 }
             } else {
                 session.input_offset_auto_adjust = None;
-                session.pending_input_offset_delta_us = 0;
             }
         });
         update_pre_ready_play_snapshot_options_for_runtime(

@@ -109,7 +109,7 @@ impl EguiLayer {
 
     /// BMZ メニューの表示状態を反転する (F1)。
     pub fn toggle(&mut self) {
-        // The sync check keeps the menu for its return to the settings pages.
+        // The timing check keeps the menu for its return to the settings pages.
         if self.offset_check.in_play() {
             return;
         }
@@ -664,7 +664,7 @@ impl EguiLayer {
             if !*visible_flag && info.scene != "Play" {
                 chart_tools.video_export.progress_overlay(ui.ctx(), text);
             }
-            // Over its play screen the sync check replaces the menu.
+            // Over its play screen the timing check replaces the menu.
             if self.offset_check.in_play() {
                 self.offset_check.show_play_panel(ui.ctx(), text);
                 return;
@@ -921,7 +921,7 @@ impl EguiLayer {
                     && settings_editable
                     && navigation.page == SettingsPage::Play
                     && PlayModeTab::copying(ctx);
-                if !menu_expanded || self.offset_check.page() != Some(navigation.page) {
+                if !menu_expanded || navigation.page != SettingsPage::Play {
                     self.offset_check.close();
                 }
                 self.select_modal_dialog_active |= self.offset_check.is_open();

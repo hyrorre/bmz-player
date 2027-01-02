@@ -1,4 +1,4 @@
-//! A measuring play for the audio offset check: judged, but a note nobody
+//! A measuring play for the judge timing checker: judged, but a note nobody
 //! pressed shows nothing.
 
 use super::*;
@@ -108,10 +108,8 @@ fn a_measuring_play_adjusts_no_offset_and_adds_no_guide_sound() {
     let mut session = measuring_session(RuleMode::Beatoraja, &[]);
     session.input_offset_auto_adjust_enabled = true;
     session.input_offset_auto_adjust = Some(Default::default());
-    session.pending_input_offset_delta_us = 1_000;
     session.guide_se_enabled = true;
     session.use_for_offset_check(Vec::new());
     assert!(!session.input_offset_auto_adjust_enabled && !session.guide_se_enabled);
     assert!(session.input_offset_auto_adjust.is_none());
-    assert_eq!(session.pending_input_offset_delta_us, 0);
 }

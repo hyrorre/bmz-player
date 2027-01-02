@@ -41,8 +41,7 @@ use bmz_gameplay::rule::RuleMode;
 use bmz_gameplay::score::{ScoreState, scored_note_count};
 use bmz_gameplay::session::{
     AssistRuntime, AutoKeysoundScheduler, BgmScheduler, FloatingPolicy, GameSession, HispeedMode,
-    InputOffsetAutoAdjustState, OffsetAutoAdjustTarget, PlaySkinOffset, PlayState,
-    judge_percent_for_play,
+    InputOffsetAutoAdjustState, PlaySkinOffset, PlayState, judge_percent_for_play,
 };
 use std::sync::Arc;
 
@@ -54,10 +53,9 @@ use crate::config::play::{
 #[cfg(test)]
 use crate::config::profile_config::LaneEffectConfig;
 use crate::config::profile_config::{
-    AssistOptionConfig, AutoAdjustTarget, BaseHispeedConfig, BgaExpandConfig, BgaModeConfig,
-    FloatingPolicyConfig, JudgeAlgorithmConfig, KeyModeConversionConfig, PlayModeConfig,
-    ProfileConfig, SRandomCorrectionConfig, SevenToNinePattern, SevenToNineRuleMode,
-    SevenToNineType,
+    AssistOptionConfig, BaseHispeedConfig, BgaExpandConfig, BgaModeConfig, FloatingPolicyConfig,
+    JudgeAlgorithmConfig, KeyModeConversionConfig, PlayModeConfig, ProfileConfig,
+    SRandomCorrectionConfig, SevenToNinePattern, SevenToNineRuleMode, SevenToNineType,
 };
 use crate::input::gamepad::GamepadSlotMap;
 use crate::ln_policy::{
@@ -737,7 +735,6 @@ pub(crate) fn expand_opponent_for_test(chart: &mut PlayableChart) {
 }
 
 pub use arrange_pipeline::{apply_arrange, apply_arrange_pair, generate_arrange_seed};
-pub(crate) use build::auto_adjust_target;
 pub use build::{
     InitialSessionHispeed, apply_placeholder_session_visuals, build_game_session,
     build_game_session_with_input_backend, initial_session_hispeed,

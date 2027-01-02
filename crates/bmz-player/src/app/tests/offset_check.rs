@@ -1,4 +1,4 @@
-//! The sync check plays in the Select viewer and saves nothing by itself.
+//! The timing check plays in the Select viewer and saves nothing by itself.
 
 use bmz_core::key_mode::InputKeyMode;
 use winit::event::ElementState;
@@ -181,6 +181,13 @@ fn finish(app: &mut WinitApp) {
     }
 }
 
+/// The BGM volume the running session schedules with, after its next frame.
+fn session_bgm_volume(app: &mut WinitApp) -> f32 {
+    std::thread::sleep(Duration::from_millis(50));
+    app.consume_active_play();
+    app.play.active_play.as_ref().unwrap().running.session.audio_mix.bgm_volume
+}
+
 /// The offset the running session plays with, after its next frame.
 fn session_visual_us(app: &mut WinitApp) -> i64 {
     std::thread::sleep(Duration::from_millis(50));
@@ -226,6 +233,15 @@ fn the_check_plays_in_the_viewer_and_every_way_out_leaves_nothing() {
     app.boot.profile_config.judge.visual_offset_auto_adjust = true;
     app.boot.profile_config.judge.input_offset_us = 3_000;
     app.boot.profile_config.sync_active_play_mode();
+    // Silent volumes do not stop a check.
+    app.boot.profile_config.audio_mix.master_volume = 0;
+    app.boot.profile_config.audio_mix.bgm_volume = 0;
+    let dir = begin(&mut app);
+    assert!(app.route_viewer_keyboard(&press(KeyCode::Escape)));
+    finish(&mut app);
+    assert!(!dir.exists());
+    app.boot.profile_config.audio_mix.master_volume = 100;
+    app.boot.profile_config.audio_mix.bgm_volume = 70;
     assert!(app.offset_check_available());
     let before = snapshot_state(&app);
 
@@ -271,6 +287,13 @@ fn the_check_plays_in_the_viewer_and_every_way_out_leaves_nothing() {
         sender.send(session.comparisons.len()).unwrap();
     }));
     assert_eq!(compared.recv_timeout(Duration::from_secs(5)), Ok(0));
+    // The clicks are off at first and follow the checkbox, without a save.
+    assert_eq!(session_bgm_volume(&mut app), 0.0);
+    for (on, volume) in [(true, 0.7), (false, 0.0), (true, 0.7)] {
+        check(&mut app).set_click_sound_for_test(on);
+        app.sync_offset_check();
+        assert_eq!(session_bgm_volume(&mut app), volume, "{on}");
+    }
     // The notes of beats 4 and 5: 20 ms late, and 3 ms of input offset.
     press_lane_at(&mut app, Lane::Key1, 1_620_000);
     let presses = wait_for_presses(&mut app, 1);
@@ -279,6 +302,9 @@ fn the_check_plays_in_the_viewer_and_every_way_out_leaves_nothing() {
     app.sync_offset_check();
     assert_eq!(check(&mut app).draft_for_test(), Some(5_000));
     assert_eq!(session_visual_us(&mut app), 5_000);
+    // The reading starts over, and the sound stays on.
+    assert_eq!(check(&mut app).presses_for_test().unwrap().samples(), 0);
+    assert_eq!(session_bgm_volume(&mut app), 0.7);
     // The offset keys of a controller move the same value; the automatic
     // adjustment key does nothing.
     let auto_adjust = app.boot.profile_config.judge.visual_offset_auto_adjust;
@@ -293,8 +319,8 @@ fn the_check_plays_in_the_viewer_and_every_way_out_leaves_nothing() {
     );
     // The visual offset has no part in the reading.
     press_lane_at(&mut app, Lane::Key2, 2_020_000);
-    let presses = wait_for_presses(&mut app, 2);
-    assert_eq!((presses.last_ms(), presses.samples()), (Some(23), 2));
+    let presses = wait_for_presses(&mut app, 1);
+    assert_eq!((presses.last_ms(), presses.samples()), (Some(23), 1));
     // Notes nobody pressed are not judged.
     let active = app.play.active_play.as_mut().unwrap();
     assert!(active.running.gameplay.edit(|session| {
@@ -342,6 +368,15 @@ fn the_check_plays_in_the_viewer_and_every_way_out_leaves_nothing() {
     app.sync_offset_check();
     finish(&mut app);
     assert_restored(&mut app, &before, &dir, "cancel button");
+
+    // A new check starts with the clicks off again.
+    let dir = begin(&mut app);
+    play(&mut app);
+    assert!(!check(&mut app).click_sound());
+    assert_eq!(session_bgm_volume(&mut app), 0.0);
+    assert!(app.route_viewer_keyboard(&press(KeyCode::Escape)));
+    finish(&mut app);
+    assert_restored(&mut app, &before, &dir, "second check");
 
     for way in ["escape", "focus lost", "audio reopen", "chart end", "play failed"] {
         let dir = begin(&mut app);

@@ -172,7 +172,7 @@ impl WinitApp {
             Ok(frame) => {
                 // The end of the check chart only closes the play screen.
                 if self.offset_check_playing() {
-                    self.begin_viewer_exit_transition("audio offset check chart ended");
+                    self.begin_viewer_exit_transition("judge timing check chart ended");
                     return;
                 }
                 // Finish, save and notify only if a queued seek did not replace this play.
@@ -791,7 +791,7 @@ impl WinitApp {
 
     pub(super) fn apply_play_lane_action(&mut self, action: PlayLaneAction) -> bool {
         match action {
-            // The sync check holds its own value and needs the automatic
+            // The timing check holds its own value and needs the automatic
             // adjustment left alone.
             PlayLaneAction::VisualOffsetDelta(delta) if self.offset_check_playing() => {
                 if let Some(egui) = self.ui.egui.as_mut() {

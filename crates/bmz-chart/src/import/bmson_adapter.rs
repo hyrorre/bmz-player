@@ -137,6 +137,7 @@ fn parse_bmson_intermediate(
 
     let mut intermediate = match layout {
         BmsonLaneLayout::Keyboard(_)
+        | BmsonLaneLayout::Generic(_)
         | BmsonLaneLayout::Beat5
         | BmsonLaneLayout::Beat7
         | BmsonLaneLayout::Beat10
@@ -214,6 +215,9 @@ fn bmson_layout_for_mode_hint(mode_hint: &str) -> Result<BmsonLaneLayout, Import
     match normalized.as_str() {
         "keyboard-24k" => return Ok(BmsonLaneLayout::Keyboard(KeyMode::K24)),
         "keyboard-24k-double" => return Ok(BmsonLaneLayout::Keyboard(KeyMode::K48)),
+        "generic-4keys" => return Ok(BmsonLaneLayout::Generic(KeyMode::K4)),
+        "generic-6keys" => return Ok(BmsonLaneLayout::Generic(KeyMode::K6)),
+        "generic-8keys" => return Ok(BmsonLaneLayout::Generic(KeyMode::K8)),
         "beat-5k" => return Ok(BmsonLaneLayout::Beat5),
         "beat-7k" => return Ok(BmsonLaneLayout::Beat7),
         "beat-10k" => return Ok(BmsonLaneLayout::Beat10),
@@ -227,7 +231,7 @@ fn bmson_layout_for_mode_hint(mode_hint: &str) -> Result<BmsonLaneLayout, Import
 
 fn bmson_key_mode(layout: BmsonLaneLayout) -> KeyMode {
     match layout {
-        BmsonLaneLayout::Keyboard(mode) => mode,
+        BmsonLaneLayout::Keyboard(mode) | BmsonLaneLayout::Generic(mode) => mode,
         BmsonLaneLayout::Beat5 => KeyMode::K5,
         BmsonLaneLayout::Beat7 => KeyMode::K7,
         BmsonLaneLayout::Beat10 => KeyMode::K10,
@@ -470,7 +474,7 @@ fn push_bmson_stop_objects(
 
 fn bmson_lane(value: u8, layout: BmsonLaneLayout) -> Option<Lane> {
     match layout {
-        BmsonLaneLayout::Keyboard(mode) => {
+        BmsonLaneLayout::Keyboard(mode) | BmsonLaneLayout::Generic(mode) => {
             mode.active_lanes().get(usize::from(value.checked_sub(1)?)).copied()
         }
         BmsonLaneLayout::Pms5 if value <= 5 => Lane::from_pms_key(value),
@@ -812,5 +816,58 @@ mod tests {
         assert!(
             matches!(error, ImportError::UnsupportedMode { ref mode } if mode == "keyboard-36k")
         );
+    }
+
+    #[test]
+    fn bmson_generic_keys_use_the_lanes_of_the_bms_key_headers() {
+        use crate::import::{BmsRandomSource, import_chart_bytes_with_random_source};
+
+        let import = |name: &str, text: String| {
+            import_chart_bytes_with_random_source(
+                Path::new(name),
+                text.as_bytes(),
+                BmsRandomSource::Seed(None),
+                false,
+            )
+            .unwrap()
+            .chart
+        };
+        let lanes = |chart: &crate::model::PlayableChart| {
+            let mut notes: Vec<_> =
+                chart.lane_notes.iter().flatten().map(|note| (note.time, note.lane)).collect();
+            notes.sort_unstable_by_key(|(time, _)| *time);
+            notes.into_iter().map(|(_, lane)| lane).collect::<Vec<_>>()
+        };
+        // The BMS channels of the keys, from left to right.
+        for (mode, channels) in [
+            (KeyMode::K4, &["11", "12", "14", "15"][..]),
+            (KeyMode::K6, &["11", "12", "13", "15", "18", "19"][..]),
+            (KeyMode::K8, &["16", "11", "12", "13", "14", "15", "18", "19"][..]),
+        ] {
+            let count = channels.len();
+            // x = 1..=N, then one past the keys.
+            let notes: Vec<_> = (1..=count + 1)
+                .map(|x| serde_json::json!({"x":x, "y":x * 240, "l":0, "c":false}))
+                .collect();
+            let bmson = serde_json::json!({
+                "version":"1.0.0",
+                "info":{"title":"t","artist":"a","genre":"g","level":1,"init_bpm":120,
+                    "resolution":240,"mode_hint":format!("generic-{count}keys")},
+                "sound_channels":[{"name":"k.wav","notes":notes}]
+            });
+            let mut bms = format!("#BPM 120\n#{count}K\n#WAV01 k.wav\n");
+            for (index, channel) in channels.iter().enumerate() {
+                bms.push_str(&format!("#{:03}{channel}:01\n", index + 1));
+            }
+            let bmson = import("generic.bmson", bmson.to_string());
+            assert_eq!(
+                bmson.metadata.key_modes,
+                import("keys.bms", bms.clone()).metadata.key_modes
+            );
+            assert_eq!(lanes(&bmson), mode.active_lanes(), "{mode:?}");
+            assert_eq!(lanes(&import("keys.bms", bms)), mode.active_lanes(), "{mode:?}");
+            // Out of range is dropped, as in the beat layouts.
+            assert!(bmson.bgm_events.is_empty(), "{mode:?}");
+        }
     }
 }

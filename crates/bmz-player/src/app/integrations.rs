@@ -115,7 +115,7 @@ impl WinitApp {
     }
 
     pub(super) fn publish_discord_presence_for_scene(&self, scene_kind: AppSceneKind) {
-        // The sync check is a settings step, so Select stays shown.
+        // The timing check is a settings step, so Select stays shown.
         if self.offset_check_playing() {
             return;
         }

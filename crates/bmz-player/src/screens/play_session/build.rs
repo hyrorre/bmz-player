@@ -516,8 +516,6 @@ fn build_rule_session(
     }
     let input_offset_auto_adjust_enabled =
         mode_config.judge_settings(&profile.judge).visual_offset_auto_adjust;
-    let input_offset_auto_adjust_target =
-        auto_adjust_target(mode_config.judge_settings(&profile.judge).auto_adjust_target);
     let input_offset_auto_adjust =
         if input_offset_auto_adjust_enabled && !autoplay_enabled && !is_full_replay {
             Some(InputOffsetAutoAdjustState::default())
@@ -884,8 +882,6 @@ fn build_rule_session(
         hit_error_ring: HitErrorRing::default(),
         input_offset_auto_adjust_enabled,
         input_offset_auto_adjust,
-        input_offset_auto_adjust_target,
-        pending_input_offset_delta_us: 0,
         gauge_increase_started_at: None,
         gauge_max_started_at: None,
         full_combo_started_at: None,
@@ -1383,13 +1379,6 @@ pub(crate) fn judge_algorithm_from_config(value: JudgeAlgorithmConfig) -> JudgeA
         JudgeAlgorithmConfig::Combo => JudgeAlgorithm::Combo,
         JudgeAlgorithmConfig::Duration => JudgeAlgorithm::Duration,
         JudgeAlgorithmConfig::Lowest => JudgeAlgorithm::Lowest,
-    }
-}
-
-pub(crate) fn auto_adjust_target(target: AutoAdjustTarget) -> OffsetAutoAdjustTarget {
-    match target {
-        AutoAdjustTarget::Visual => OffsetAutoAdjustTarget::Visual,
-        AutoAdjustTarget::Input => OffsetAutoAdjustTarget::Input,
     }
 }
 

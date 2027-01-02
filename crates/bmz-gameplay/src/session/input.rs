@@ -12,19 +12,11 @@ pub(super) fn apply_input_offset_auto_adjust(session: &mut GameSession, error: T
     // Compare the mean with the threshold without rounding.
     if state.sum_delta_us.unsigned_abs() >= 2_000 * u64::from(state.count) {
         let offset_delta = state.sum_delta_us.signum() * 1_000;
-        match session.input_offset_auto_adjust_target {
-            OffsetAutoAdjustTarget::Visual => {
-                session.offsets.visual_offset_us = session
-                    .offsets
-                    .visual_offset_us
-                    .saturating_add(offset_delta)
-                    .clamp(INPUT_OFFSET_AUTO_ADJUST_MIN_US, INPUT_OFFSET_AUTO_ADJUST_MAX_US);
-            }
-            // The offset is added to the press time: late hits need less of it.
-            OffsetAutoAdjustTarget::Input => {
-                session.pending_input_offset_delta_us = -offset_delta;
-            }
-        }
+        session.offsets.visual_offset_us = session
+            .offsets
+            .visual_offset_us
+            .saturating_add(offset_delta)
+            .clamp(INPUT_OFFSET_AUTO_ADJUST_MIN_US, INPUT_OFFSET_AUTO_ADJUST_MAX_US);
     }
     *state = InputOffsetAutoAdjustState::default();
 }
@@ -321,7 +313,7 @@ impl Extend<InputEvent> for PendingInputs {
 }
 
 impl GameSession {
-    /// Makes this session a measuring play for the audio offset check: it is
+    /// Makes this session a measuring play for the judge timing checker: it is
     /// judged like any play, except that a note nobody pressed shows nothing.
     /// No offset is adjusted, no guide sound plays, and the controls in
     /// `ignored` do not reach the lanes.
@@ -329,7 +321,6 @@ impl GameSession {
         self.judge.ignore_missed_notes = true;
         self.input_offset_auto_adjust_enabled = false;
         self.input_offset_auto_adjust = None;
-        self.pending_input_offset_delta_us = 0;
         self.guide_se_enabled = false;
         // Nothing is kept, so the play is not judged by the other rules too.
         self.comparisons.clear();
