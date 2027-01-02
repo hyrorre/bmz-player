@@ -413,7 +413,11 @@ pub(super) fn insert_imported_course_replay(
         ],
     )?;
     if let Some((previous_import_id, true)) = previous {
-        tx.execute("DELETE FROM course_scores WHERE id = ?1", params![previous_import_id])?;
+        tx.execute(
+            "DELETE FROM course_scores WHERE id = ?1 AND NOT EXISTS
+            (SELECT 1 FROM course_replay_slots WHERE course_score_id = ?1)",
+            params![previous_import_id],
+        )?;
     }
     tx.commit()?;
     Ok(course_score_id)
