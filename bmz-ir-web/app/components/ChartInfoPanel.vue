@@ -134,7 +134,10 @@ async function save() {
       <table class="w-full text-left">
         <tbody class="divide-y divide-default align-top">
           <tr v-for="kind in visibleKinds" :key="kind">
-            <th scope="row" class="w-1/4 bg-muted px-3 py-2 font-medium">
+            <th
+              scope="row"
+              class="w-px border-r border-default bg-muted px-3 py-2 font-medium whitespace-nowrap"
+            >
               {{ t('chart.info.' + kind) }}
             </th>
             <td class="space-y-1 px-3 py-2">
@@ -152,7 +155,10 @@ async function save() {
             </td>
           </tr>
           <tr v-if="info.description">
-            <th scope="row" class="w-1/4 bg-muted px-3 py-2 font-medium">
+            <th
+              scope="row"
+              class="w-px border-r border-default bg-muted px-3 py-2 font-medium whitespace-nowrap"
+            >
               {{ t('chart.info.description') }}
             </th>
             <td class="px-3 py-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
