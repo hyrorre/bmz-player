@@ -15,6 +15,7 @@ const editing = ref(false)
 const saving = ref(false)
 const bundled = ref(false)
 const isBundled = computed(() => info.value?.diff[0] === bundledDiff)
+const visibleKinds = computed(() => linkKinds.filter((kind) => info.value?.[kind].length))
 const embeds = computed(() =>
   Array.from(new Set(info.value?.video.map(youtubeEmbedUrl).filter((url) => url !== null))),
 )
@@ -126,22 +127,41 @@ async function save() {
     </div>
   </form>
   <div v-else class="mt-3 space-y-2 text-sm empty:hidden">
-    <template v-for="kind in linkKinds" :key="kind">
-      <div v-if="info?.[kind].length" class="flex flex-wrap gap-x-3 gap-y-1">
-        <strong>{{ t('chart.info.' + kind) }}</strong>
-        <span v-if="kind === 'diff' && isBundled">{{ t('chart.info.bundled') }}</span>
-        <a
-          v-for="url in info[kind]"
-          v-else
-          :key="url"
-          :href="url"
-          target="_blank"
-          rel="ugc noopener noreferrer"
-          class="break-all text-primary hover:underline"
-          >{{ url }} ↗</a
-        >
-      </div>
-    </template>
+    <div
+      v-if="info && (visibleKinds.length || info.description)"
+      class="overflow-hidden rounded-lg border border-default"
+    >
+      <table class="w-full text-left">
+        <tbody class="divide-y divide-default align-top">
+          <tr v-for="kind in visibleKinds" :key="kind">
+            <th scope="row" class="w-1/4 bg-muted px-3 py-2 font-medium">
+              {{ t('chart.info.' + kind) }}
+            </th>
+            <td class="space-y-1 px-3 py-2">
+              <span v-if="kind === 'diff' && isBundled">{{ t('chart.info.bundled') }}</span>
+              <a
+                v-for="url in info[kind]"
+                v-else
+                :key="url"
+                :href="url"
+                target="_blank"
+                rel="ugc noopener noreferrer"
+                class="block break-all text-primary hover:underline"
+                >{{ url }} ↗</a
+              >
+            </td>
+          </tr>
+          <tr v-if="info.description">
+            <th scope="row" class="w-1/4 bg-muted px-3 py-2 font-medium">
+              {{ t('chart.info.description') }}
+            </th>
+            <td class="px-3 py-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {{ info.description }}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
     <iframe
       v-for="(src, index) in embeds"
       :key="src"
@@ -153,7 +173,6 @@ async function save() {
       allow="encrypted-media; picture-in-picture"
       allowfullscreen
     />
-    <p v-if="info?.description" class="break-words whitespace-pre-wrap">{{ info.description }}</p>
     <UButton
       v-if="user"
       size="sm"
