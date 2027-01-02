@@ -70,6 +70,7 @@ Popular difficulty tables are registered in BMZ Player from the start.
 Open the **Difficulty Tables** folder on the song select screen to see songs grouped by level.
 
 To use another table, enter its URL in Settings → **Difficulty Tables** and add it.
+You can also pick tables from a BeMusicSeeker-style table list, such as the DARKSABUN list or the brightmeows mirror list, from the list menu in Settings → **Difficulty Tables**.
 
 Difficulty tables also show charts you do not have yet.
 Select one of them and confirm to open its download page in your browser.

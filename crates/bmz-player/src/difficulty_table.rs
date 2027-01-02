@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use bmz_core::course::CourseDefinition;
@@ -205,6 +206,21 @@ fn json_header_url(source_url: &str) -> &str {
     }
 }
 
+/// Whether `url` names a JSON header by its path. The suffix is read from the
+/// parsed path so a fragment or a query does not hide it, as in
+/// `header.json#top` or `header.json?v=1`. A URL that does not parse is
+/// tested as a whole.
+fn is_json_header_url(url: &str) -> bool {
+    match reqwest::Url::parse(url) {
+        Ok(parsed) => has_json_suffix(parsed.path()),
+        Err(_) => has_json_suffix(url),
+    }
+}
+
+fn has_json_suffix(path: &str) -> bool {
+    path.get(path.len().saturating_sub(5)..).is_some_and(|tail| tail.eq_ignore_ascii_case(".json"))
+}
+
 /// Fetches and parses one difficulty table with an existing HTTP client.
 ///
 /// The caller can run multiple independent sources concurrently while keeping
@@ -214,17 +230,29 @@ pub(crate) async fn fetch_difficulty_table_with_client(
     source_url: &str,
     fetched_at: i64,
 ) -> Result<FetchedDifficultyTable> {
-    let head_url = if source_url.ends_with(".json") {
-        json_header_url(source_url).to_string()
+    let (head_url, header) = if is_json_header_url(source_url) {
+        let head_url = json_header_url(source_url).to_string();
+        let response = fetch_table_response(client, &head_url, "header").await?;
+        let header = response.parse_json()?;
+        (head_url, header)
     } else {
         let response = fetch_table_response(client, source_url, "HTML").await?;
-        let rel = find_bmstable_meta(&response.body)
-            .with_context(|| format!("no <meta name=\"bmstable\">: {}", response.diagnostic()))?;
-        resolve_url(source_url, &rel)
+        // A non-`.json` path can still return a header directly, as in
+        // `/dir/get?file=header.json`; only fall back to HTML when it is not.
+        match response.parse_json() {
+            Ok(header) => (source_url.to_string(), header),
+            Err(_) => {
+                let rel = find_bmstable_meta(&response.body).with_context(|| {
+                    format!("no <meta name=\"bmstable\">: {}", response.diagnostic())
+                })?;
+                let head_url = resolve_url(source_url, &rel);
+                let response = fetch_table_response(client, &head_url, "header").await?;
+                let header = response.parse_json()?;
+                (head_url, header)
+            }
+        }
     };
 
-    let response = fetch_table_response(client, &head_url, "header").await?;
-    let header: HeaderJson = response.parse_json()?;
     let symbol = table_level_symbol(&header);
 
     let data_urls: Vec<String> =
@@ -292,7 +320,7 @@ pub(crate) async fn fetch_difficulty_table_with_client(
     })
 }
 
-struct TableResponse {
+pub(crate) struct TableResponse {
     stage: &'static str,
     requested_url: String,
     final_url: String,
@@ -302,7 +330,11 @@ struct TableResponse {
 }
 
 impl TableResponse {
-    fn diagnostic(&self) -> String {
+    pub(crate) fn body(&self) -> &str {
+        &self.body
+    }
+
+    pub(crate) fn diagnostic(&self) -> String {
         let mut chars = self.body.chars();
         let mut preview: String = chars.by_ref().take(256).collect();
         if chars.next().is_some() {
@@ -320,7 +352,7 @@ impl TableResponse {
     }
 }
 
-async fn fetch_table_response(
+pub(crate) async fn fetch_table_response(
     client: &reqwest::Client,
     url: &str,
     stage: &'static str,
@@ -330,31 +362,132 @@ async fn fetch_table_response(
         .send()
         .await
         .with_context(|| format!("difficulty table request failed: stage={stage} url={url}"))?;
-    let status = response.status();
-    let final_url = response.url().to_string();
-    let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("<missing>")
-        .to_string();
-    let body = response.text().await.with_context(|| {
-        format!(
-            "difficulty table response read failed: stage={stage} url={url} final_url={final_url} status={status} content_type={content_type:?}"
+    let meta = TableResponseMeta::capture(&response, url, stage);
+    let body = response
+        .text()
+        .await
+        .with_context(|| format!("difficulty table response read failed: {}", meta.describe()))?;
+    meta.finish(body)
+}
+
+/// [`fetch_table_response`] with one time budget for the whole request and a
+/// hard cap on the body size. The body is read in chunks and decoded as UTF-8.
+pub(crate) async fn fetch_table_response_within(
+    client: &reqwest::Client,
+    url: &str,
+    stage: &'static str,
+    limit: TableResponseLimit,
+) -> Result<TableResponse> {
+    // The timeout wraps the request and the whole body, so a host that keeps
+    // sending cannot stretch the wait past the budget. `answered` outlives the
+    // cancelled future and names the step that ran out of time.
+    let mut answered = None;
+    let fetched = tokio::time::timeout(limit.timeout, async {
+        let response =
+            client.get(url).send().await.with_context(|| {
+                format!("difficulty table request failed: stage={stage} url={url}")
+            })?;
+        let meta = TableResponseMeta::capture(&response, url, stage);
+        answered = Some(meta.describe());
+        let exceeds = || {
+            format!(
+                "difficulty table response exceeds {} bytes: {}",
+                limit.max_body_bytes,
+                meta.describe()
+            )
+        };
+        if response.content_length().is_some_and(|length| length > limit.max_body_bytes as u64) {
+            bail!("{}", exceeds());
+        }
+        let mut response = response;
+        let mut body = Vec::new();
+        loop {
+            let chunk = response.chunk().await.with_context(|| {
+                format!("difficulty table response read failed: {}", meta.describe())
+            })?;
+            match chunk {
+                Some(bytes) => {
+                    if body.len() + bytes.len() > limit.max_body_bytes {
+                        bail!("{}", exceeds());
+                    }
+                    body.extend_from_slice(&bytes);
+                }
+                None => break,
+            }
+        }
+        meta.finish(String::from_utf8_lossy(&body).into_owned())
+    })
+    .await;
+    fetched.unwrap_or_else(|_elapsed| {
+        let (step, detail) = match &answered {
+            // The request itself ran out of time, so there is nothing to describe.
+            None => ("request", String::new()),
+            Some(described) => ("response read", format!(": {described}")),
+        };
+        bail!(
+            "difficulty table {step} timed out after {:?}: stage={stage} url={url}{detail}",
+            limit.timeout
         )
-    })?;
-    let response = TableResponse {
-        stage,
-        requested_url: url.to_string(),
-        final_url,
-        status,
-        content_type,
-        body,
-    };
-    if !status.is_success() {
-        bail!("difficulty table HTTP error: {}", response.diagnostic());
+    })
+}
+
+/// Bounds on one table document request: how long the whole request may take
+/// and how large the body may be.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TableResponseLimit {
+    pub timeout: Duration,
+    pub max_body_bytes: usize,
+}
+
+/// How a table document was answered, before its body is read.
+struct TableResponseMeta {
+    stage: &'static str,
+    requested_url: String,
+    final_url: String,
+    status: reqwest::StatusCode,
+    content_type: String,
+}
+
+impl TableResponseMeta {
+    fn capture(response: &reqwest::Response, url: &str, stage: &'static str) -> Self {
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("<missing>")
+            .to_string();
+        Self {
+            stage,
+            requested_url: url.to_string(),
+            final_url: response.url().to_string(),
+            status: response.status(),
+            content_type,
+        }
     }
-    Ok(response)
+
+    fn describe(&self) -> String {
+        format!(
+            "stage={} url={} final_url={} status={} content_type={:?}",
+            self.stage, self.requested_url, self.final_url, self.status, self.content_type,
+        )
+    }
+
+    /// Builds the response and rejects an error status, which only the body
+    /// can explain.
+    fn finish(self, body: String) -> Result<TableResponse> {
+        let response = TableResponse {
+            stage: self.stage,
+            requested_url: self.requested_url,
+            final_url: self.final_url,
+            status: self.status,
+            content_type: self.content_type,
+            body,
+        };
+        if !response.status.is_success() {
+            bail!("difficulty table HTTP error: {}", response.diagnostic());
+        }
+        Ok(response)
+    }
 }
 
 fn table_level_symbol(header: &HeaderJson) -> String {
@@ -469,8 +602,62 @@ pub fn parse_courses_from_header_for_test(
 ///
 /// Some tables (e.g. genocide insane) serve their header/data JSON with a BOM,
 /// which `serde_json` refuses to parse.
-fn strip_bom(s: &str) -> &str {
+pub(crate) fn strip_bom(s: &str) -> &str {
     s.strip_prefix('\u{feff}').unwrap_or(s)
+}
+
+/// Table URLs in a form that can be compared without parsing again.
+/// Configured URLs are stored as typed while list imports store the parsed
+/// form, and some hosts are listed as `http://` but configured as `https://`,
+/// so http and https URLs compare by host, port, path and query without the
+/// scheme. A URL that does not parse only equals itself.
+#[derive(Debug, Default)]
+pub(crate) struct TableUrlSet {
+    keys: HashSet<String>,
+    unparsed: HashSet<String>,
+}
+
+impl TableUrlSet {
+    pub(crate) fn new<'a>(urls: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut set = Self::default();
+        for url in urls {
+            set.insert(url);
+        }
+        set
+    }
+
+    /// Adds `url` and returns whether it was not in the set yet.
+    pub(crate) fn insert(&mut self, url: &str) -> bool {
+        match table_url_key(url) {
+            Some(key) => self.keys.insert(key),
+            None => self.unparsed.insert(url.to_owned()),
+        }
+    }
+
+    /// Whether `url` names one of the tables in the set.
+    pub(crate) fn contains(&self, url: &str) -> bool {
+        match table_url_key(url) {
+            Some(key) => self.keys.contains(&key),
+            None => self.unparsed.contains(url),
+        }
+    }
+
+    /// The number of distinct tables in the set.
+    pub(crate) fn len(&self) -> usize {
+        self.keys.len() + self.unparsed.len()
+    }
+}
+
+/// The comparison form of a parsed table URL: without its fragment and, for
+/// http and https, without its scheme. `None` when `url` does not parse.
+pub(crate) fn table_url_key(url: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(url).ok()?;
+    url.set_fragment(None);
+    let serialized = url.as_str();
+    match url.scheme() {
+        "http" | "https" => Some(serialized[url.scheme().len() + "://".len()..].to_owned()),
+        _ => Some(serialized.to_owned()),
+    }
 }
 
 fn find_bmstable_meta(html: &str) -> Option<String> {
@@ -497,17 +684,55 @@ fn extract_attr(tag: &str, attr: &str) -> Option<String> {
 }
 
 fn resolve_url(base: &str, path: &str) -> String {
-    if path.starts_with("http://") || path.starts_with("https://") {
+    let Ok(base) = reqwest::Url::parse(base) else {
         return path.to_string();
-    }
-    let path = path.strip_prefix("./").unwrap_or(path);
-    let base_dir = base.rfind('/').map(|i| &base[..=i]).unwrap_or(base);
-    format!("{base_dir}{path}")
+    };
+    base.join(path).map(|url| url.to_string()).unwrap_or_else(|_| path.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_url_set_compares_the_parsed_forms() {
+        let set =
+            TableUrlSet::new(["https://example.com", "HTTPS://Example.com:443/a", "not a url"]);
+
+        assert!(set.contains("https://example.com/"));
+        assert!(set.contains("https://example.com/a"));
+        assert!(!set.contains("http://example.com/a/"));
+        assert!(!set.contains("https://example.com/b"));
+        assert!(set.contains("not a url"));
+        assert!(!set.contains("also not a url"));
+    }
+
+    #[test]
+    fn table_url_set_treats_http_and_https_as_the_same_table() {
+        // The default sources list rattoto10 as https, the darksabun list as http.
+        let set = TableUrlSet::new([
+            "https://rattoto10.jounin.jp/table.html",
+            "https://example.com:8443/a",
+        ]);
+
+        assert!(set.contains("http://rattoto10.jounin.jp/table.html"));
+        // A fragment is not part of the location.
+        assert!(set.contains("http://rattoto10.jounin.jp/table.html#top"));
+        // Ports and paths still tell tables apart.
+        assert!(!set.contains("http://example.com/a"));
+        assert!(!set.contains("http://rattoto10.jounin.jp/table_insane.html"));
+    }
+
+    #[test]
+    fn table_url_set_insert_reports_a_new_location_once() {
+        let mut set = TableUrlSet::default();
+
+        assert!(set.insert("https://example.com"));
+        assert!(!set.insert("https://example.com/"));
+        assert!(set.insert("not a url"));
+        assert!(!set.insert("not a url"));
+        assert!(set.contains("https://example.com"));
+    }
 
     #[test]
     fn only_the_retired_ln_header_is_redirected() {
@@ -519,6 +744,224 @@ mod tests {
         let tables = crate::config::app_config::AppConfig::default().tables;
         assert!(tables.sources.iter().any(|source| source.url == LN_HEADER_URL));
         assert!(!tables.sources.iter().any(|source| source.url == old));
+    }
+
+    #[test]
+    fn json_headers_are_recognized_by_their_path() {
+        for url in [
+            "https://example.com/table/header.json",
+            "https://example.com/table/header.json#top",
+            "https://example.com/table/header.json?v=1",
+            "https://example.com/table/HEADER.JSON#top",
+            "not a url.json",
+        ] {
+            assert!(is_json_header_url(url), "{url}");
+        }
+        for url in [
+            "https://example.com/table/",
+            "https://example.com/table.html?next=header.json",
+            "https://example.com/table.json/",
+            "https://example.com/table/header.jsonl",
+            "not a url",
+        ] {
+            assert!(!is_json_header_url(url), "{url}");
+        }
+    }
+
+    /// Serves the LN header and data files under `/table/` for `requests`
+    /// connections, whatever query string the request carries.
+    async fn serve_ln_table_files(requests: usize) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for _ in 0..requests {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0_u8; 1024];
+                let read = stream.read(&mut request).await.unwrap();
+                let path = String::from_utf8_lossy(&request[..read])
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned();
+                let body = match path.trim_start_matches('/') {
+                    path if path.starts_with("table/ln_header.json") => {
+                        include_str!("../../../bmz-ir-web/public/table/ln_header.json")
+                    }
+                    path if path.starts_with("table/ln_data.json") => {
+                        include_str!("../../../bmz-ir-web/public/table/ln_data.json")
+                    }
+                    _ => "",
+                };
+                let response = if body.is_empty() {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                stream.write_all(response.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+            }
+        });
+        format!("http://{address}")
+    }
+
+    #[tokio::test]
+    async fn a_json_header_is_fetched_as_json_with_a_fragment_or_query() {
+        // One header and one data request per source URL.
+        let server = serve_ln_table_files(6).await;
+        let client = build_difficulty_table_client().unwrap();
+        for suffix in ["", "#top", "?v=1"] {
+            let url = format!("{server}/table/ln_header.json{suffix}");
+            let table = fetch_difficulty_table_with_client(&client, &url, 0)
+                .await
+                .unwrap_or_else(|error| panic!("{url}: {error:#}"));
+            assert_eq!(table.source_url, url);
+            assert_eq!(table.head_url, url);
+            assert!(!table.entries.is_empty(), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn relative_data_urls_resolve_against_the_header_directory() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let recorded = Arc::clone(&requests);
+        tokio::spawn(async move {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0_u8; 1024];
+                let read = stream.read(&mut request).await.unwrap();
+                let path = String::from_utf8_lossy(&request[..read])
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned();
+                recorded.lock().unwrap().push(path.clone());
+                let route = path.split('?').next().unwrap_or_default();
+                let body = match route {
+                    "/dir/header.json" => r#"{"name":"Test","symbol":"t","data_url":"data.json"}"#,
+                    "/dir/data.json" => {
+                        r#"[{"md5":"0123456789abcdef0123456789abcdef","level":1,"title":"T","artist":"A"}]"#
+                    }
+                    _ => "",
+                };
+                let response = if body.is_empty() {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                stream.write_all(response.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+            }
+        });
+
+        let client = build_difficulty_table_client().unwrap();
+        for suffix in ["#/intro", "?ref=a/b"] {
+            let url = format!("http://{address}/dir/header.json{suffix}");
+            let table = fetch_difficulty_table_with_client(&client, &url, 0)
+                .await
+                .unwrap_or_else(|error| panic!("{url}: {error:#}"));
+            assert_eq!(table.source_url, url);
+            assert_eq!(table.entries.len(), 1);
+        }
+        assert_eq!(
+            *requests.lock().unwrap(),
+            ["/dir/header.json", "/dir/data.json", "/dir/header.json?ref=a/b", "/dir/data.json",]
+        );
+    }
+
+    #[tokio::test]
+    async fn query_url_json_headers_and_html_pages_are_both_fetched() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let recorded = Arc::clone(&requests);
+        tokio::spawn(async move {
+            for _ in 0..5 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0_u8; 1024];
+                let read = stream.read(&mut request).await.unwrap();
+                let path = String::from_utf8_lossy(&request[..read])
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned();
+                recorded.lock().unwrap().push(path.clone());
+                let (content_type, body) = match path.as_str() {
+                    "/dir/get?file=header.json" | "/dir/header.json" => (
+                        "application/json",
+                        r#"{"name":"Test","symbol":"T","data_url":"data.json"}"#,
+                    ),
+                    "/dir/table.html?next=header.json" => (
+                        "text/html",
+                        r#"<html><head><meta name="bmstable" content="header.json"></head></html>"#,
+                    ),
+                    "/dir/data.json" => (
+                        "application/json",
+                        r#"[{"md5":"0123456789abcdef0123456789abcdef","level":1,"title":"T","artist":"A"}]"#,
+                    ),
+                    _ => ("text/plain", ""),
+                };
+                let response = if body.is_empty() {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                stream.write_all(response.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+            }
+        });
+
+        let client = build_difficulty_table_client().unwrap();
+        let query_header = format!("http://{address}/dir/get?file=header.json");
+        let table = fetch_difficulty_table_with_client(&client, &query_header, 0)
+            .await
+            .unwrap_or_else(|error| panic!("{query_header}: {error:#}"));
+        assert_eq!(table.source_url, query_header);
+        assert_eq!(table.head_url, query_header);
+        assert_eq!(table.entries.len(), 1);
+
+        let html_page = format!("http://{address}/dir/table.html?next=header.json");
+        let table = fetch_difficulty_table_with_client(&client, &html_page, 0)
+            .await
+            .unwrap_or_else(|error| panic!("{html_page}: {error:#}"));
+        assert_eq!(table.source_url, html_page);
+        assert_eq!(table.head_url, format!("http://{address}/dir/header.json"));
+        assert_eq!(table.entries.len(), 1);
+
+        assert_eq!(
+            *requests.lock().unwrap(),
+            [
+                "/dir/get?file=header.json",
+                "/dir/data.json",
+                "/dir/table.html?next=header.json",
+                "/dir/header.json",
+                "/dir/data.json",
+            ]
+        );
     }
 
     #[test]
@@ -768,6 +1211,20 @@ mod tests {
             resolve_url("https://example.com/table/index.html", "./header.json"),
             "https://example.com/table/header.json"
         );
+    }
+
+    #[test]
+    fn resolve_url_ignores_slashes_in_the_base_query_and_fragment() {
+        for base in [
+            "https://example.com/dir/header.json#/intro",
+            "https://example.com/dir/header.json?ref=a/b",
+        ] {
+            assert_eq!(
+                resolve_url(base, "data.json"),
+                "https://example.com/dir/data.json",
+                "{base}"
+            );
+        }
     }
 
     // Integration test: parse the full Stella header JSON exactly as it arrives

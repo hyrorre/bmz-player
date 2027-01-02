@@ -51,8 +51,12 @@ where
                     let url = rest.get(1).cloned();
                     Ok(Command::Table(TableCommand::Fetch { url }))
                 }
-                Some(sub) => bail!("unknown table subcommand: {sub}. Use: add, list, fetch"),
-                None => bail!("table requires a subcommand: add, list, fetch"),
+                Some("import") => parse_table_import_options(&rest[1..])
+                    .map(|options| Command::Table(TableCommand::Import(options))),
+                Some(sub) => {
+                    bail!("unknown table subcommand: {sub}. Use: add, list, fetch, import")
+                }
+                None => bail!("table requires a subcommand: add, list, fetch, import"),
             }
         }
         Some("songs") => {
@@ -441,6 +445,56 @@ fn parse_songs_scan_args(args: &[String]) -> Result<(Option<String>, Option<bool
         }
     }
     Ok((target, use_everything))
+}
+
+fn parse_table_import_options(args: &[String]) -> Result<TableImportOptions> {
+    let Some(url) = args.first().filter(|arg| !arg.starts_with('-')) else {
+        bail!("table import requires a URL");
+    };
+    let mut options = TableImportOptions {
+        url: url.clone(),
+        tag1: None,
+        tag2: None,
+        search: None,
+        all: false,
+        apply: false,
+    };
+    let mut apply_mode = None;
+    let mut index = 1;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        match flag {
+            "--tag1" | "--tag2" | "--search" => {
+                let value = args
+                    .get(index + 1)
+                    .filter(|value| !value.starts_with("--") && !value.trim().is_empty())
+                    .with_context(|| format!("{flag} requires a value"))?;
+                let slot = match flag {
+                    "--tag1" => &mut options.tag1,
+                    "--tag2" => &mut options.tag2,
+                    _ => &mut options.search,
+                };
+                anyhow::ensure!(slot.is_none(), "{flag} was specified more than once");
+                *slot = Some(value.clone());
+                index += 1;
+            }
+            "--all" if !options.all => options.all = true,
+            "--all" => bail!("--all was specified more than once"),
+            "--dry-run" | "--apply" if apply_mode.is_none() => {
+                apply_mode = Some(flag == "--apply");
+            }
+            "--dry-run" | "--apply" => bail!("{flag} conflicts with another mode option"),
+            _ => bail!("unexpected table import option: {flag}"),
+        }
+        index += 1;
+    }
+    options.apply = apply_mode.unwrap_or(false);
+    let has_filters = options.tag1.is_some() || options.tag2.is_some() || options.search.is_some();
+    anyhow::ensure!(
+        !options.apply || has_filters || options.all,
+        "table import --apply requires --tag1, --tag2, --search, or --all"
+    );
+    Ok(options)
 }
 
 fn parse_data_command(rest: &[String]) -> Result<Command> {
