@@ -298,6 +298,9 @@ pub(super) fn advance_local_battle(
     }
     let other = session.opponent.local.as_mut().unwrap();
     other.frame_judgements = second.judgements;
+    for hit in &mut second.mine_hits {
+        hit.lane = second_player_lane(hit.lane);
+    }
     frame.mine_hits.append(&mut second.mine_hits);
     frame
         .keysound_volumes

@@ -152,6 +152,8 @@ fn local_battle_ready_rebases_both_held_keys_before_mines_and_scratch_motion() {
     advance(&mut game, &mut audio, 0);
     let frame = advance(&mut game, &mut audio, 1_000_000);
     assert_eq!(frame.mine_hits.len(), 2);
+    assert_eq!(frame.mine_hits[0].lane, Lane::Key1);
+    assert_eq!(frame.mine_hits[1].lane, Lane::Key8);
     for side in [&game, game.local_player().unwrap()] {
         assert!(side.gauge.current().value < 100.0);
     }

@@ -249,6 +249,34 @@ fn local_battle_lr2_select_uses_the_same_gauge_cells_on_both_sides() {
 }
 
 #[test]
+fn local_battle_result_outcome_is_fixed_across_panels() {
+    for (ex, notes, aborted, expected) in [
+        (1555, 1000, false, [true, false, false]),
+        (1900, 1000, false, [false, true, false]),
+        (1888, 1000, false, [false, false, true]),
+        (1555, 999, false, [false; 3]),
+        (1555, 1000, true, [false; 3]),
+    ] {
+        let mut state = battle_state();
+        state.result_failed = Some(false);
+        state.ex_score = 1888;
+        state.total_notes = 1000;
+        let opponent = state.lr2_opponent.as_mut().unwrap();
+        opponent.ex_score = ex;
+        opponent.total_notes = notes;
+        let player = opponent.local.as_mut().unwrap();
+        player.clear = Some(bmz_core::clear::ClearType::Normal);
+        player.aborted = aborted;
+        let second = state.second_result_state().unwrap();
+        for panel in [&state, &*second] {
+            for base in [352, 20707] {
+                assert_eq!([0, 1, 2].map(|i| test_skin_op(base + i, &[], panel)), expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn local_battle_best_clear_rank_and_misses_are_independent() {
     use bmz_core::clear::ClearType;
     let mut state = battle_state();

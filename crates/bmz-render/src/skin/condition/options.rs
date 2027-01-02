@@ -454,11 +454,14 @@ pub(in crate::skin) fn test_skin_op(
         350 => !state.lr2_result_flip,
         351 => state.lr2_result_flip,
         352..=354 if state.local_player().is_some() => {
+            // Match outcome is always from 1P's perspective, even on a 2P result panel.
+            let (ex, notes) =
+                state.battle_result_primary.unwrap_or((state.ex_score, state.total_notes));
             (state.play_screen || state.result_failed.is_some())
                 && state
                     .lr2_opponent
                     .as_ref()
-                    .and_then(|other| other.local_outcome(state.ex_score, state.total_notes))
+                    .and_then(|other| other.local_outcome(ex, notes))
                     .is_some_and(|outcome| match op {
                         352 => outcome.is_gt(),
                         353 => outcome.is_lt(),

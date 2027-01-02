@@ -29,7 +29,7 @@ fn wmii_lr2_battle_bga_inherits_profile_stretch_when_available() {
 fn wmii_lr2_battle_renders_live_gauges_hispeed_and_opponent_score_when_available() {
     use bmz_render::skin::{
         SKIN_REF_BMZ_LR2_GAUGE_2P, SKIN_REF_BMZ_LR2_GAUGE_TYPE_1P, SKIN_REF_BMZ_LR2_GAUGE_TYPE_2P,
-        SKIN_REF_BMZ_LR2_HISPEED,
+        SKIN_REF_BMZ_LR2_HISPEED, SKIN_REF_BMZ_LR2_HISPEED_2P,
     };
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../data/skins/WMII_FHD_LR2/play/FHDPLAY_AC_Battle.lr2skin");
@@ -73,7 +73,8 @@ fn wmii_lr2_battle_renders_live_gauges_hispeed_and_opponent_score_when_available
         ..Default::default()
     };
     for (ref_id, expected_digits, expected_objects) in [
-        (SKIN_REF_BMZ_LR2_HISPEED, 3, 2),
+        (SKIN_REF_BMZ_LR2_HISPEED, 3, 1),
+        (SKIN_REF_BMZ_LR2_HISPEED_2P, 3, 1),
         (SKIN_REF_BMZ_LR2_GAUGE_2P, 2, 1),
         (bmz_render::skin::SKIN_REF_BMZ_LR2_2P_BASE + 1, 4, 1), // EX SCORE uses an eleven-cell font with blank padding.
     ] {
