@@ -136,7 +136,7 @@ async function save() {
           <tr v-for="kind in visibleKinds" :key="kind">
             <th
               scope="row"
-              class="w-px border-r border-default bg-muted px-3 py-2 font-medium whitespace-nowrap"
+              class="w-px border-r border-slate-300 bg-muted px-3 py-2 font-medium whitespace-nowrap dark:border-slate-500"
             >
               {{ t('chart.info.' + kind) }}
             </th>
@@ -157,7 +157,7 @@ async function save() {
           <tr v-if="info.description">
             <th
               scope="row"
-              class="w-px border-r border-default bg-muted px-3 py-2 font-medium whitespace-nowrap"
+              class="w-px border-r border-slate-300 bg-muted px-3 py-2 font-medium whitespace-nowrap dark:border-slate-500"
             >
               {{ t('chart.info.description') }}
             </th>
