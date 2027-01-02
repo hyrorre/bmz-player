@@ -5,6 +5,16 @@ impl WinitApp {
         if let Some(runtime) = &self.audio.audio_runtime {
             runtime.set_mixer(self.boot.profile_config.audio_mix.mixer);
         }
+        if !self.local_battle.matches(&self.boot.profile_config) {
+            if self.local_battle.save_enabled {
+                self.save_local_battle_player();
+                self.jobs.config_saver.flush();
+            }
+            self.join_local_battle_player();
+            self.play.play_media_cache = None;
+            self.invalidate_play_preload();
+        }
+        self.local_battle.save_enabled = self.boot.profile_config.local_battle.save_player2_options;
         self.sync_active_play_realtime_profile_settings();
         let mut needs_system_sound_analysis = false;
         if let Some(manager) = &self.audio.system_sound {

@@ -104,6 +104,8 @@ mod graphs;
 mod graphs_more;
 #[path = "tests/hit_error.rs"]
 mod hit_error;
+#[path = "tests/local_battle.rs"]
+mod local_battle;
 #[path = "tests/play.rs"]
 mod play;
 #[path = "tests/property_names.rs"]

@@ -340,6 +340,7 @@ struct CachedCourseIr {
 
 pub struct SelectIrRanking {
     local_rival: local_rival::LocalRivalState,
+    battle_scores: local_rival::LocalRivalState,
     cache: HashMap<[u8; 32], CachedChartIr>,
     in_flight: Option<(String, ChartFetchKey, Instant)>,
     pending: Option<(ChartFetchKey, Instant)>,
@@ -376,6 +377,7 @@ impl Default for SelectIrRanking {
         let (rival_sender, rival_receiver) = channel();
         Self {
             local_rival: Default::default(),
+            battle_scores: Default::default(),
             cache: HashMap::new(),
             in_flight: None,
             pending: None,
@@ -407,6 +409,7 @@ impl Default for SelectIrRanking {
 mod fetch;
 mod local_rival;
 pub use local_rival::LocalRivalLoadError;
+pub(crate) use local_rival::open_rival_database;
 mod update;
 mod view;
 

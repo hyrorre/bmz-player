@@ -21,6 +21,13 @@ pub use lanes::{ResultLaneDetails, ResultLaneSource};
 
 const RESULT_GAUGE_GRAPH_SAMPLE_MS: i32 = 500;
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct BattleBest {
+    pub ex_score: Option<u32>,
+    pub clear: Option<ClearType>,
+    pub bp: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResultSummary {
     pub chart_md5: Option<[u8; 16]>,
@@ -256,6 +263,23 @@ impl ResultSummary {
             battle_opponent: None,
             graph: Arc::new(ResultGraphSnapshot::default()),
         }
+    }
+
+    pub(crate) fn apply_battle_scores(&mut self, bests: [BattleBest; 2]) -> bool {
+        let Some(other) = self.battle_opponent.as_mut() else { return false };
+        let Some(player) = other.local.as_deref_mut() else { return false };
+        player.bests = bests.map(|b| b.ex_score);
+        player.best_clear = bests[1].clear;
+        player.best_bp = bests[1].bp;
+        self.previous_best_ex_score = bests[0].ex_score;
+        self.best_ex_score = bests[0].ex_score;
+        self.previous_best_clear_type = bests[0].clear;
+        self.best_clear_type = bests[0].clear;
+        self.previous_best_bp = bests[0].bp;
+        self.best_bp = bests[0].bp;
+        self.target_ex_score = Some(other.ex_score);
+        self.effective_target_name = Some(player.name.clone());
+        true
     }
 
     pub fn ex_score_rate(&self) -> f32 {

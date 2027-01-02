@@ -43,10 +43,16 @@ impl GameSession {
         self.manually_stopped || self.state == super::PlayState::Finished
     }
 
+    /// In a local battle the owner handles requests at the two shared
+    /// boundaries. Never stop player two halfway through player one's update.
+    pub(super) fn apply_mid_frame_play_end_request(&mut self, allow_finish: bool) -> bool {
+        self.opponent.local.is_none() && self.apply_play_end_request(allow_finish)
+    }
+
     /// Consume requests between scoring updates so a saved replay can reproduce their boundary.
     pub(crate) fn apply_play_end_request(&mut self, allow_finish: bool) -> bool {
         // Outside Playing a Finish can never apply. Consume it so it is not left pending.
-        let allow_finish = allow_finish || self.state != super::PlayState::Playing;
+        let allow_finish = allow_finish || self.play_state() != super::PlayState::Playing;
         let request = self.play_end.pending.load(Ordering::Acquire);
         if request == 0 || (!allow_finish && request == PlayEndRequest::Finish as u8) {
             return false;

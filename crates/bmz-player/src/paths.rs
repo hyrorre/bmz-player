@@ -535,7 +535,7 @@ fn development_workspace_data_dir_from(
     Some(data_dir)
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }

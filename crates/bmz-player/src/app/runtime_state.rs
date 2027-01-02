@@ -186,6 +186,9 @@ pub(super) struct PlayRuntimeState {
     /// Unconsumed single-chart replay input and settings, retained through Result.
     pub(super) replay_retry: Option<Box<PlayStartOptions>>,
     /// Retained across Result retry so the same IR ghost remains selected.
+    pub(super) battle_bests: [crate::screens::result_model::BattleBest; 2],
+    pub(super) last_player2_profile: Option<(String, i64)>,
+    pub(super) started_with_local_setting: bool,
     pub(super) last_battle_target: Option<crate::screens::play_start::BattleTarget>,
     /// プレイ開始時点の難易度表テキスト (beatoraja TEXT_TABLE1..3)。
     pub(super) play_table_text_primary: String,
@@ -227,6 +230,7 @@ pub(super) struct PlayRuntimeState {
     pub(super) last_play_start_press_at: Option<Instant>,
     /// LIFT/HIDDEN+同時有効時に、SUDDEN+非表示中の変更対象を保持する。
     pub(super) play_lane_target: PlayLaneTarget,
+    pub(super) player2_controls: super::local_battle::Player2Controls,
     /// Decide 中の E1 押下状態。E1+E2 キャンセルに使う。
     pub(super) decide_e1_held: bool,
     /// プレイ開始待ち/プレイ中の E1 押下状態。READY 前の緑数字表示にも使う。

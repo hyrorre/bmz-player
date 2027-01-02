@@ -74,7 +74,7 @@ pub(crate) fn load_profile_config_with_skin_paths(
     Ok(config)
 }
 
-fn parse_profile_config(text: &str) -> Result<ProfileConfig> {
+pub(crate) fn parse_profile_config(text: &str) -> Result<ProfileConfig> {
     let mut config: ProfileConfig = toml::from_str(text)?;
     config.audio_mix.mixer.normalize();
     config.migrate_legacy_key_mode_conversion();

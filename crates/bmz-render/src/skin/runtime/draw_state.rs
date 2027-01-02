@@ -123,6 +123,8 @@ pub struct SkinDrawState {
     pub has_gauge_2p: bool,
     pub opponent_gauge_type: Option<i32>,
     pub lr2_opponent: Option<crate::snapshot::OpponentRenderSnapshot>,
+    /// Original 1P EX and note count when drawing a projected 2P Result panel.
+    pub battle_result_primary: Option<(u32, u32)>,
     pub lr2_horizontal: bool,
     pub gauge_auto_shift: bool,
     pub gauge_max: f32,
@@ -196,6 +198,12 @@ pub struct SkinDrawState {
     pub judge_lane_timing_ms_suppressed: [bool; SKIN_BMZ_JUDGE_LANE_COUNT],
     /// OFFSET_LIFT (id=3) の y 値 (skin canvas pixel 単位)。リフト量に応じて要素をシフトする。
     pub offset_lift_px: i32,
+    /// Local 2P geometry in skin pixels (LIFT, SUDDEN+, HIDDEN+).
+    pub second_offsets_px: [i32; 3],
+    /// Legacy layouts have one set of lane offsets. The centres are in
+    /// skin coordinates perpendicular to scroll, including swapped layouts.
+    pub battle_lane_centres: Option<[f32; 2]>,
+    pub second_guide_lines: bool,
     /// OFFSET_LANECOVER (id=4) の y 値 (skin canvas pixel 単位)。レーンカバー位置インジケータのシフト。
     pub offset_lanecover_px: i32,
     /// OFFSET_HIDDEN_COVER (id=5) の y 値 (skin canvas pixel 単位)。HIDDEN カバー位置のシフト。
@@ -549,6 +557,101 @@ impl SkinDrawState {
         self.skin_attempt.keys.rule_key_mode()
     }
 
+    pub(in crate::skin) fn battle_scores(&self) -> Option<[u32; 2]> {
+        if !self.play_screen && self.result_failed.is_none() {
+            return None;
+        }
+        Some([
+            self.battle_result_primary.map_or(self.ex_score, |p| p.0),
+            self.lr2_opponent.as_ref()?.ex_score,
+        ])
+    }
+
+    pub(in crate::skin) fn battle_target(&self) -> Option<(u32, u32)> {
+        let other = self.lr2_opponent.as_ref()?;
+        other.local.as_ref()?;
+        self.battle_scores()?;
+        Some(self.battle_result_primary.unwrap_or((other.ex_score, other.total_notes)))
+    }
+
+    /// The Lua text table is shared between Result panels. Resolve only the
+    /// relative TARGET name through the fixed 2P target, without cloning the table.
+    pub fn battle_text_ref(&self, id: i32) -> i32 {
+        if self.battle_result_primary.is_some() && matches!(id, 1 | 3) { 20743 } else { id }
+    }
+
+    pub fn local_player(&self) -> Option<&crate::snapshot::LocalBattleSnapshot> {
+        self.lr2_opponent.as_ref()?.local.as_deref()
+    }
+
+    pub(in crate::skin) fn auto_battle_play(&self) -> bool {
+        self.play_screen
+            && self.skin_attempt.session_mode_index == Some(3)
+            && self.lr2_opponent.is_some()
+    }
+
+    /// Project the opponent's final score for a Result destination marked bmzBattleSide=2.
+    pub(in crate::skin) fn second_result_state(&self) -> Option<Box<Self>> {
+        use bmz_core::clear::ClearType;
+        self.result_failed?;
+        let other = self.lr2_opponent.as_ref()?;
+        let player = other.local.as_deref()?;
+        let clear = player.clear?;
+        let failed = matches!(clear, ClearType::Failed | ClearType::NoPlay);
+        let counts = other.judge_counts;
+        let missed = if failed { other.total_notes.saturating_sub(other.past_notes) } else { 0 };
+        let cb = counts.bad.saturating_add(counts.poor).saturating_add(missed);
+        let mut result = Box::new(self.clone());
+        result.battle_result_primary = Some((self.ex_score, self.total_notes));
+        result.best_ex_score = player.bests[1];
+        result.previous_best_ex_score = player.bests[1];
+        result.previous_best_clear_index = player.best_clear.map(|c| c as i64);
+        result.best_clear_index = result.previous_best_clear_index;
+        result.previous_best_bp = player.best_bp;
+        result.best_bp = player.best_bp;
+        result.target_ex_score = Some(self.ex_score);
+        result.ex_score = other.ex_score;
+        result.total_notes = other.total_notes;
+        result.past_notes = other.total_notes;
+        result.max_combo = other.max_combo;
+        result.result_arrange_index = self.result_arrange_2p_index;
+        result.result_extended_arrange_index = self.result_extended_arrange_2p_index;
+        result.random_lane_refs.copy_within(10..20, 0);
+        result.auto_scratch_setting = player.auto_scratch;
+        result.judge_counts = counts;
+        result.fast_slow_counts = Some(other.fast_slow_counts);
+        result.result_failed = Some(failed);
+        result.select_clear_index = clear as i64;
+        result.result_bp = Some(cb.saturating_add(counts.empty_poor));
+        result.result_cb = Some(cb);
+        result.gauge = other.gauge;
+        result.gauge_type = other.gauge_type;
+        result.gauge_max = other.gauge_max;
+        result.gauge_border = other.gauge_border;
+        result.result_gauge_graph_type = Some(other.gauge_type);
+        let graph = player.graph.as_deref();
+        result.result_gauge_deaths = graph.map(|g| g.gauge_deaths).unwrap_or_default();
+        let timing =
+            graph.and_then(|g| g.timing_metrics.stats.or_else(|| g.timing_distribution.stats()));
+        result.average_timing_ms = timing.map(|s| s.0);
+        result.stddev_timing_ms = timing.map(|s| s.1);
+        result.average_duration_us = graph
+            .filter(|g| g.timing_metrics.initialized)
+            .and_then(|g| g.timing_metrics.average_duration_us(other.total_notes));
+        Some(result)
+    }
+
+    pub(in crate::skin) fn rival_note_count(&self) -> u32 {
+        // Select also has an opponent for the option panel, unrelated to its
+        // recorded rival score. In Play the two AUTO SCRATCH masks can differ.
+        if self.play_screen
+            && let Some(other) = &self.lr2_opponent
+        {
+            return other.total_notes;
+        }
+        self.select_total_notes.max(self.total_notes)
+    }
+
     pub(in crate::skin) fn displayed_rule_mode_index(&self) -> usize {
         self.skin_attempt.display_rule_index.unwrap_or(self.rule_mode_index)
     }
@@ -651,6 +754,7 @@ impl Default for SkinDrawState {
             has_gauge_2p: false,
             opponent_gauge_type: None,
             lr2_opponent: None,
+            battle_result_primary: None,
             lr2_horizontal: false,
             gauge_auto_shift: false,
             gauge_max: 100.0,
@@ -691,6 +795,9 @@ impl Default for SkinDrawState {
             judge_lane_timing_ms: [None; SKIN_BMZ_JUDGE_LANE_COUNT],
             judge_lane_timing_ms_suppressed: [false; SKIN_BMZ_JUDGE_LANE_COUNT],
             offset_lift_px: 0,
+            second_offsets_px: [0; 3],
+            battle_lane_centres: None,
+            second_guide_lines: false,
             offset_lanecover_px: 0,
             offset_hidden_cover_px: 0,
             skin_offsets: SkinOffsetValues::default(),

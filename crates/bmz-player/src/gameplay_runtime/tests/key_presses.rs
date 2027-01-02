@@ -183,6 +183,41 @@ fn key_press_totals_follow_keyon_sides_wheels_and_only_human_edges() {
 }
 
 #[test]
+fn local_battle_counts_only_host_presses_in_the_host_profile() {
+    let (_dir, db) = profile_db();
+    let profile = KeyPressProfile::load(&db);
+    let host = crate::config::profile_config::ProfileConfig::new_default("host", "Host", 1);
+    let mut expected = KeyPressCounts::default();
+    for mode in [KeyMode::K5, KeyMode::K7] {
+        let mut source = chart();
+        Arc::make_mut(&mut source).metadata.key_modes =
+            bmz_core::key_mode::PlayKeyModes::from_import(mode);
+        let session = build_game_session_with_input_backend(
+            source,
+            &host,
+            PlaySessionOptions {
+                session_mode: crate::select_options::SessionMode::LocalBattle,
+                local_battle: Some(Box::new(crate::local_battle::Player2Options::from_profile(
+                    &host, true,
+                ))),
+                score_save_disabled: true,
+                ..Default::default()
+            },
+            Box::new(SharedInputBackend::default()),
+        );
+        let edges = [Lane::Key1, Lane::Key8, Lane::Scratch, Lane::Scratch2]
+            .map(|lane| (lane, InputKind::Press, InputSource::Human));
+        let mut counter = profile.begin();
+        counter.advance(&session, &frame_with_inputs(&session, &edges), Instant::now());
+        expected[0][0] += 1;
+        expected[0][1] += 1;
+        assert_eq!(counter.snapshot.total, expected);
+    }
+    profile.finish();
+    assert_eq!(db.key_press_totals(0).unwrap().total, expected);
+}
+
+#[test]
 fn autoplay_and_replay_read_their_own_profile_without_incrementing() {
     let (_dir, mut db) = profile_db();
     let mut saved = KeyPressCounts::default();

@@ -16,7 +16,14 @@ impl GameplayRuntime {
     /// Bound the sleep by chart events in addition to the safety wake. Input
     /// arrivals wake the owner separately through InputBackend::set_waker.
     pub fn next_wake_after(&self, safety: std::time::Duration) -> std::time::Duration {
-        let session = &self.session;
+        let primary = Self::player_wake_after(&self.session, safety);
+        self.session.local_player().map_or(primary, |other| Self::player_wake_after(other, primary))
+    }
+
+    fn player_wake_after(
+        session: &GameSession,
+        safety: std::time::Duration,
+    ) -> std::time::Duration {
         if !session.audio_clock.running {
             return safety;
         }
@@ -105,7 +112,7 @@ impl GameplayRuntime {
 
     pub fn advance(&mut self, audio: &AudioEngineHandle) -> SessionFrame {
         self.session.apply_play_end_request(!self.session.audio_clock.running);
-        if self.session.state == PlayState::Failed {
+        if self.session.play_state() == PlayState::Failed {
             // Manual abort may also pause the clock (Practice). Stop chart
             // audio before the paused-clock early return, independently of SE.
             self.flush_audio(audio);
@@ -120,17 +127,8 @@ impl GameplayRuntime {
                 mine_hits: Vec::new(),
                 keysound_volumes: Vec::new(),
                 skin_events: Vec::new(),
-                state: self.session.state,
+                state: self.session.play_state(),
             };
-        }
-        if matches!(
-            self.session.state,
-            crate::session::PlayState::Finished | crate::session::PlayState::Failed
-        ) {
-            let now = self.session.audio_clock.now();
-            crate::session::apply_auto_key_release(&mut self.session, now);
-            crate::session::update_recent_inputs(&mut self.session, &[], now);
-            crate::session::update_recent_judgements(&mut self.session, &[], now);
         }
         let frame = advance_session_frame(&mut self.session, &mut self.pending_audio);
         for &(id, volume) in &frame.keysound_volumes {
@@ -147,7 +145,7 @@ impl GameplayRuntime {
     }
 
     pub fn flush_audio(&mut self, audio: &AudioEngineHandle) {
-        if self.session.state == PlayState::Failed {
+        if self.session.play_state() == PlayState::Failed {
             // Includes sounds generated before gauge failure in this advance,
             // plus sounds/HCN volume changes retained after queue saturation.
             // Finished (even with a FAILED clear lamp) keeps its normal tails.

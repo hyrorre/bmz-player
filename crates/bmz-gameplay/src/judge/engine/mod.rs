@@ -650,6 +650,38 @@ impl JudgeEngine {
         self.core.next_miss_due(chart)
     }
 
+    /// Active holds are no longer in the press-note queue. Match the
+    /// non-LR2 deadlines in process_misses_at_filtered.
+    pub(crate) fn next_hold_end_due(&self, chart: &PlayableChart) -> Option<TimeUs> {
+        if chart.long_notes.is_empty() {
+            return None;
+        }
+        chart
+            .layout_key_mode()
+            .active_lanes()
+            .iter()
+            .filter_map(|lane| {
+                let active = self.core.lanes[lane.index()].active_long?;
+                let scratch = self.core.scratch_lane_mask[lane.index()];
+                let tail = match active.mode {
+                    LongNoteMode::Ln => active.end.end_time.0.checked_add(1).map(TimeUs),
+                    LongNoteMode::Cn | LongNoteMode::Hcn => {
+                        miss_due(active.end.end_time, press_window(self.core.window_set, scratch))
+                    }
+                    LongNoteMode::Hln => None,
+                };
+                let release = active
+                    .pending_release
+                    .filter(|p| matches!(p.judge, Judge::Bad | Judge::Poor))
+                    .and_then(|p| {
+                        p.deadline(long_release_margin_us(self.core.window_set, scratch))
+                    });
+                tail.into_iter().chain(release).min()
+            })
+            .chain(self.core.next_hln_end(chart))
+            .min()
+    }
+
     /// `next_miss_due` for the notes of `lanes` alone.
     pub(crate) fn next_miss_due_in(&self, chart: &PlayableChart, lanes: &[Lane]) -> Option<TimeUs> {
         self.core.next_miss_due_in(chart, lanes)

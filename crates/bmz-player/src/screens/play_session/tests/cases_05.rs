@@ -31,6 +31,7 @@ fn retry_audio_reload_preserves_bgm_and_keysound_asset_mapping() {
             assist_options: Default::default(),
             assist_runtime: Default::default(),
             opponent_chart: None,
+            player2_assist: None,
             score_save_disabled: false,
             ir_source: None,
             archive_resources: None,

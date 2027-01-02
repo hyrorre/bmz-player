@@ -168,7 +168,7 @@ pub(super) fn lane_keyoff_ms(
 pub fn refresh_play_skin_visuals(snapshot: &mut RenderSnapshot, session: &GameSession) {
     snapshot.skin_offsets =
         skin_offsets_from_session(session, snapshot.time, snapshot.play_elapsed_time);
-    snapshot.scratch_motion = Some((snapshot.play_elapsed_time, session.scratch_motion));
+    snapshot.scratch_motion = Some((snapshot.play_elapsed_time, session.display_scratch_motion()));
     PlaySkinTimers::from_session(session).apply(snapshot);
 }
 
@@ -180,14 +180,14 @@ pub fn refresh_play_skin_visuals_with_input_elapsed(
     input_elapsed: TimeUs,
 ) {
     snapshot.skin_offsets = skin_offsets_from_session(session, snapshot.time, input_elapsed);
-    snapshot.scratch_motion = Some((input_elapsed, session.scratch_motion));
+    snapshot.scratch_motion = Some((input_elapsed, session.display_scratch_motion()));
     PlaySkinTimers::from_session(session).apply(snapshot);
-    snapshot.keyon_ms.0 = session.chart.layout_key_mode().map_active_lanes(|lane_index| {
-        session.lane_keyon_started_at[lane_index]
+    snapshot.keyon_ms.0 = snapshot.layout_key_mode().map_active_lanes(|lane_index| {
+        snapshot.keyon_started_at[lane_index]
             .map(|started_at| skin_timer_elapsed_ms(input_elapsed, started_at))
     });
-    snapshot.keyoff_ms.0 = session.chart.layout_key_mode().map_active_lanes(|lane_index| {
-        session.lane_keyoff_started_at[lane_index]
+    snapshot.keyoff_ms.0 = snapshot.layout_key_mode().map_active_lanes(|lane_index| {
+        snapshot.keyoff_started_at[lane_index]
             .map(|started_at| skin_timer_elapsed_ms(input_elapsed, started_at))
     });
 }

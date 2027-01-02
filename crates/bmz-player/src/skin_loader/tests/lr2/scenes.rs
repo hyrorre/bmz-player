@@ -220,6 +220,47 @@ fn lr2_decide_provider_fills_course_slots_without_overwriting_normal_images() {
 }
 
 #[test]
+fn lr2_play_cache_separates_dynamic_and_local_battle_scratch_branches() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("play.lr2skin");
+    fs::write(
+        &path,
+        "#INFORMATION,0,test,test\n#IF,57\n#IMAGE,auto.png\n#ELSE\n#IMAGE,manual.png\n#ENDIF\n\
+         #SRC_IMAGE,0,0,0,0,10,10,1,1,0,0\n\
+         #IF,57\n#DST_IMAGE,0,0,0,0,10,10,0,255,255,255,255,1\n#ENDIF\n",
+    )
+    .unwrap();
+    for states in [[None, Some(false), Some(true)], [Some(false), None, Some(true)]] {
+        let cache = Arc::new(Mutex::new(SkinDocumentCache::default()));
+        for expected in [DocumentCacheStatus::Miss, DocumentCacheStatus::Hit] {
+            for right in states {
+                let mut runtime = LuaLoadRuntimeState::default();
+                if let Some(on) = right {
+                    runtime.option_values.extend([(54, true), (55, false), (56, !on), (57, on)]);
+                }
+                let loaded = load_skin_document(
+                    &path,
+                    SkinKind::Play,
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    &runtime,
+                    Some(cache.clone()),
+                )
+                .unwrap();
+                assert_eq!(loaded.cache_status, expected, "{right:?}");
+                let files: Vec<_> =
+                    loaded.document.source.iter().map(|s| s.path.as_str()).collect();
+                // LR2 allocates IMAGE slots against the load-time snapshot.
+                // An absent flag still keeps the dynamic DST for draw time,
+                // whereas an explicit false removes it altogether.
+                assert_eq!(files, [if right == Some(true) { "auto.png" } else { "manual.png" }]);
+                assert_eq!(loaded.document.destination.len(), usize::from(right != Some(false)));
+            }
+        }
+    }
+}
+
+#[test]
 fn lr2_continue_provider_accepts_single_custom_offset() {
     let root = unique_test_dir("bmz-lr2-continue-single-offset");
     let select_dir = root.join("Select");

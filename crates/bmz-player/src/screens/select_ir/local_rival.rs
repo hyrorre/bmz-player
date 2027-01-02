@@ -46,8 +46,9 @@ impl std::fmt::Display for LocalRivalLoadError {
     }
 }
 
-fn load_local_rival_scores(path: &Path) -> Result<Vec<BestScoreSummary>, LocalRivalLoadError> {
-    let db = ScoreDatabase::open_read_only(path).map_err(LocalRivalLoadError::load_failed)?;
+pub(crate) fn open_rival_database(path: &Path) -> Result<ScoreDatabase, LocalRivalLoadError> {
+    let db = ScoreDatabase::open_interactive_read_only(path)
+        .map_err(LocalRivalLoadError::load_failed)?;
     let found = db
         .conn()
         .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
@@ -56,7 +57,11 @@ fn load_local_rival_scores(path: &Path) -> Result<Vec<BestScoreSummary>, LocalRi
     if found < required {
         return Err(LocalRivalLoadError::OutdatedSchema { found, required });
     }
-    db.all_best_scores().map_err(LocalRivalLoadError::load_failed)
+    Ok(db)
+}
+
+fn load_local_rival_scores(path: &Path) -> Result<Vec<BestScoreSummary>, LocalRivalLoadError> {
+    open_rival_database(path)?.all_best_scores().map_err(LocalRivalLoadError::load_failed)
 }
 
 type LocalRivalResult = (u64, Result<Vec<BestScoreSummary>, LocalRivalLoadError>);
@@ -152,8 +157,30 @@ impl SelectIrRanking {
         self.local_rival.error.take()
     }
 
+    pub(crate) fn update_battle_scores(
+        &mut self,
+        paths: &AppPaths,
+        participant: Option<(&str, i64)>,
+    ) {
+        self.battle_scores.update(participant.and_then(|(id, created)| {
+            Some(LocalRivalTarget {
+                path: resolve_profile_paths(paths, id).ok()?.score_db,
+                name: format!("{id}:{created}"),
+            })
+        }));
+    }
+
+    pub(crate) fn battle_best(&self, participant: (&str, i64), key: ScoreKey) -> Option<u32> {
+        let (id, created) = participant;
+        if self.battle_scores.name()? != format!("{id}:{created}") {
+            return None;
+        }
+        self.battle_scores.score(key).filter(|s| s.numeric_score_available).map(|s| s.ex_score)
+    }
+
     pub fn refresh_local_rival(&mut self) {
         self.local_rival.invalidate();
+        self.battle_scores.invalidate();
     }
 
     pub fn rival_snapshot_for(&self, key: ScoreKey, ln_mode: u8) -> Option<SelectRivalSnapshot> {
@@ -290,6 +317,8 @@ mod tests {
             state.scores.len() == 6 || state.error.is_some()
         });
         assert!(ranking.local_rival.error.is_none());
+        let battle = LocalRivalTarget { path: target.path.clone(), name: "guest2:1".into() };
+        wait_until(&mut ranking.battle_scores, &battle, |s| s.scores.len() == 6);
         assert_eq!(ranking.active_rival_display_name(), Some("Past self"));
         for score in &before {
             let key = ScoreKey::with_options(
@@ -298,6 +327,11 @@ mod tests {
                 score.double_option,
                 score.rule_mode,
             );
+            assert_eq!(
+                ranking.battle_best(("guest2", 1), key),
+                score.numeric_score_available.then_some(score.ex_score)
+            );
+            assert_eq!(ranking.battle_best(("guest2", 2), key), None);
             let snapshot = ranking.rival_snapshot_for(key, 0).unwrap();
             assert_eq!(snapshot.numeric_score_available, score.numeric_score_available);
             assert_eq!(snapshot.ex_score, score.ex_score);
@@ -312,6 +346,8 @@ mod tests {
                 assert_eq!(target.name, "Past self");
             }
         }
+        ranking.refresh_local_rival();
+        assert!(ranking.battle_scores.scores.is_empty());
         assert_eq!(db.all_best_scores().unwrap(), before);
         assert_eq!(
             db.conn()

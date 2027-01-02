@@ -59,16 +59,21 @@ fn test_judge_detail_or_skin_op(
     enabled_options: &[i32],
     state: &SkinDrawState,
 ) -> bool {
-    if state.fast_slow_threshold_enabled {
-        if destination.lr2_fast_slow && op.unsigned_abs() == 242 && state.judge_index[0] == Some(0)
-        {
-            return state.judge_timing_sign[0].is_some() ^ (op < 0);
-        }
-        if let Some((region, sign)) = destination.judge_detail_direction(op)
-            && state.judge_index[region] == Some(0)
-        {
-            return (state.judge_timing_sign[region] == Some(sign)) ^ (op < 0);
-        }
+    if state.fast_slow_threshold_enabled
+        && destination.lr2_fast_slow
+        && op.unsigned_abs() == 242
+        && state.judge_index[0] == Some(0)
+    {
+        return state.judge_timing_sign[0].is_some() ^ (op < 0);
+    }
+    if let Some((region, sign)) = destination.judge_detail_direction(op)
+        && state.judge_index[region] == Some(0)
+        && state
+            .local_player()
+            .filter(|_| region == 1)
+            .map_or(state.fast_slow_threshold_enabled, |p| p.fast_slow_threshold_enabled)
+    {
+        return (state.judge_timing_sign[region] == Some(sign)) ^ (op < 0);
     }
     test_skin_op(op, enabled_options, state)
 }
@@ -159,6 +164,25 @@ pub(in crate::skin) fn test_skin_op(
             score_grade_facts(state).is_some_and(|facts| facts.nearest_tie)
         }
         SKIN_OPTION_BMZ_SCORE_GRADE_AVAILABLE => score_grade_facts(state).is_some(),
+        SKIN_OPTION_BMZ_LOCAL_BATTLE => state.local_player().is_some(),
+        SKIN_OPTION_BMZ_PLAYER2_GUEST => state.local_player().is_some_and(|p| p.guest),
+        SKIN_OPTION_BMZ_PLAYER2_CHANGING => state.local_player().is_some_and(|p| p.changing),
+        SKIN_OPTION_BMZ_LOCAL_BATTLE_FAILED_1P => {
+            state.local_player().is_some_and(|p| p.primary_failed)
+        }
+        SKIN_OPTION_BMZ_LOCAL_BATTLE_FAILED_2P => state.local_player().is_some_and(|p| p.failed),
+        SKIN_OPTION_BMZ_LOCAL_BATTLE_ABORTED => state.local_player().is_some_and(|p| p.aborted),
+        SKIN_OPTION_BMZ_LOCAL_BATTLE_AUTO_SCRATCH_1P => {
+            state.local_player().is_some_and(|p| p.primary_auto_scratch)
+        }
+        SKIN_OPTION_BMZ_LOCAL_BATTLE_AUTO_SCRATCH_2P => {
+            state.local_player().is_some_and(|p| p.auto_scratch)
+        }
+        SKIN_OPTION_BMZ_LOCAL_BATTLE_WIN..=SKIN_OPTION_BMZ_LOCAL_BATTLE_DRAW => {
+            state.result_failed.is_some()
+                && state.local_player().is_some()
+                && test_skin_op(op - SKIN_OPTION_BMZ_LOCAL_BATTLE_WIN + 352, enabled_options, state)
+        }
         SKIN_OPTION_BMZ_FIRST_PLAY => {
             if state.result_failed.is_some() {
                 state.skin_attempt.display_rule_index.is_none()
@@ -429,6 +453,21 @@ pub(in crate::skin) fn test_skin_op(
         1336 => state.target_ex_score.is_some_and(|target| state.ex_score == target),
         350 => !state.lr2_result_flip,
         351 => state.lr2_result_flip,
+        352..=354 if state.local_player().is_some() => {
+            // Match outcome is always from 1P's perspective, even on a 2P result panel.
+            let (ex, notes) =
+                state.battle_result_primary.unwrap_or((state.ex_score, state.total_notes));
+            (state.play_screen || state.result_failed.is_some())
+                && state
+                    .lr2_opponent
+                    .as_ref()
+                    .and_then(|other| other.local_outcome(ex, notes))
+                    .is_some_and(|outcome| match op {
+                        352 => outcome.is_gt(),
+                        353 => outcome.is_lt(),
+                        _ => outcome.is_eq(),
+                    })
+        }
         352 => state.target_ex_score.is_some_and(|target| state.ex_score > target),
         353 => state.target_ex_score.is_some_and(|target| state.ex_score < target),
         354 => state.target_ex_score.is_some_and(|target| state.ex_score == target),

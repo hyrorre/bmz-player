@@ -12,6 +12,12 @@ impl WinitApp {
             return;
         }
         let direction = lr2_select_button_direction(button, direction);
+        if self.local_battle_selected() && matches!(button, 41 | 43 | 45 | 51 | 58) {
+            if self.change_player2_option(button, direction) {
+                self.play_system_sound(crate::system_sound::SoundType::OptionChange);
+            }
+            return;
+        }
         match lr2_select_button_action(button) {
             Lr2SelectButtonAction::TogglePanel(panel) => {
                 self.select.option_session.toggle_lr2_panel(
@@ -117,6 +123,9 @@ impl WinitApp {
             }
             Lr2SelectButtonAction::JudgeAutoAdjust => self.toggle_visual_offset_auto_adjust(),
             Lr2SelectButtonAction::Target => {
+                if self.local_battle_selected() {
+                    return;
+                }
                 self.select.target_option =
                     cycle_lr2_value(LR2_TARGETS, self.select.target_option, direction);
                 self.boot.profile_config.play.target =
@@ -172,6 +181,10 @@ impl WinitApp {
             Lane::Key9 => (43, 1),
             Lane::Key3 | Lane::Key10 if dp_filter => (54, 1),
             Lane::Key3 | Lane::Key10 => (56, 1),
+            Lane::Key11 if self.local_battle_selected() => (41, 1),
+            Lane::Key12 if self.local_battle_selected() => (58, -1),
+            Lane::Key13 if self.local_battle_selected() => (45, 1),
+            Lane::Key14 if self.local_battle_selected() => (58, 1),
             Lane::Key4 | Lane::Key11 => (40, 1),
             Lane::Key5 | Lane::Key12 => (57, -1),
             Lane::Key6 | Lane::Key13 => (44, 1),

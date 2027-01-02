@@ -528,10 +528,13 @@ impl GaugeState {
     }
 
     pub fn current_closes_play_on_zero(&self) -> bool {
+        self.current().value <= self.current().definition.min && self.can_close_play_on_zero()
+    }
+
+    pub(crate) fn can_close_play_on_zero(&self) -> bool {
         let current = self.current();
-        current.value <= current.definition.min
-            && self.auto_shift_mode == GaugeAutoShiftMode::Off
-            // LR2 course GROOVE / EASY have no floor, so they close too.
+        self.auto_shift_mode == GaugeAutoShiftMode::Off
+                        // LR2 course GROOVE / EASY have no floor, so they close too.
             && (gauge_closes_play_on_zero(current.definition.gauge_type)
                 || current.definition.legacy.is_some_and(|rule| !rule.floor_two))
     }

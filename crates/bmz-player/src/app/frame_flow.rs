@@ -368,12 +368,16 @@ impl WinitApp {
             settings: ProfileSettingsSnapshot::capture(&self.boot.profile_config),
         };
         egui.sync_midi(&mut self.midi);
+        let before_player2 = (egui.menu_or_modal_open()
+            && self.local_battle.matches(&self.boot.profile_config))
+        .then(|| self.local_battle.player.clone());
         let mut output = egui.run(
             &window,
             EguiRunContext {
                 info: &info,
                 log_buffer: &self.ui.log_buffer,
                 settings: EguiSettingsInput {
+                    player2: before_player2.as_ref().map(|_| &mut self.local_battle.player),
                     app_config: &mut self.boot.app_config,
                     profile_config: &mut self.boot.profile_config,
                     app_paths: &self.boot.app_paths,
@@ -442,6 +446,9 @@ impl WinitApp {
                 },
             },
         );
+        if before_player2.is_some_and(|before| before != self.local_battle.player) {
+            self.invalidate_play_preload();
+        }
         if self.finish_egui_profile_edits(&profile_before.settings, |profile, paths, flush| {
             egui.finish_ir_auth(profile, paths, flush)
         }) {
@@ -851,6 +858,9 @@ impl WinitApp {
     }
 
     pub(super) fn update_local_rival(&mut self) {
+        let participant =
+            self.local_battle.player.participant().filter(|_| self.local_battle_selected());
+        self.select.select_ir.update_battle_scores(&self.boot.app_paths, participant);
         if let Some(error) = self
             .select
             .select_ir
@@ -1325,21 +1335,7 @@ impl WinitApp {
             .active_play
             .as_ref()
             .map(|active| active_lane_state_for_observation(&active.running.session))
-            .or_else(|| {
-                self.play.pending_play_start.as_ref().map(|pending| ActiveLaneState {
-                    lane_cover: pending.lane.lane_cover,
-                    lift: pending.lane.lift,
-                    hidden_cover: pending.lane.hidden_cover,
-                    sudden_enabled: pending.lane.sudden_enabled,
-                    lift_enabled: pending.lane.lift_enabled,
-                    hidden_enabled: pending.lane.hidden_enabled,
-                    hispeed_mode: pending.lane.hispeed_mode,
-                    base_hispeed_mode: pending.lane.base_hispeed_mode,
-                    floating_policy: pending.lane.floating_policy,
-                    normal_hispeed_level: pending.lane.normal_hispeed_level,
-                    target_green_number: pending.lane.target_green_number,
-                })
-            })
+            .or_else(|| self.play.pending_play_start.as_ref().map(|pending| pending.lane.into()))
     }
 
     pub(super) fn commit_pending_play_lane_state_to_profile(&mut self) {
@@ -1356,19 +1352,7 @@ impl WinitApp {
         apply_lane_state_to_profile(
             &mut self.boot.profile_config,
             Some(pending.lane.display_hispeed()),
-            Some(ActiveLaneState {
-                lane_cover: pending.lane.lane_cover,
-                lift: pending.lane.lift,
-                hidden_cover: pending.lane.hidden_cover,
-                sudden_enabled: pending.lane.sudden_enabled,
-                lift_enabled: pending.lane.lift_enabled,
-                hidden_enabled: pending.lane.hidden_enabled,
-                hispeed_mode: pending.lane.hispeed_mode,
-                base_hispeed_mode: pending.lane.base_hispeed_mode,
-                floating_policy: pending.lane.floating_policy,
-                normal_hispeed_level: pending.lane.normal_hispeed_level,
-                target_green_number: pending.lane.target_green_number,
-            }),
+            Some(pending.lane.into()),
         );
         self.boot.profile_config.updated_at = now_unix_seconds();
     }
@@ -1451,6 +1435,8 @@ impl WinitApp {
         if self.viewer_mode && !self.viewer_resident {
             return;
         }
+        self.commit_player2_lane();
+        self.save_local_battle_player();
         self.save_current_play_options(hispeed, reason);
         self.queue_app_config_save(reason);
     }

@@ -240,15 +240,7 @@ impl PadState {
                 self.delivery.push(event);
             }
         }
-        fn append<T>(dst: &mut Vec<T>, src: &mut Vec<T>) -> u64 {
-            let accepted = src.len().min(4096usize.saturating_sub(dst.len()));
-            let lost = src.len() - accepted;
-            dst.extend(src.drain(..accepted));
-            lost as u64
-        }
-        self.ui_overflow += append(&mut self.output.buttons, &mut output.buttons)
-            + append(&mut self.output.axis_ticks, &mut output.axis_ticks)
-            + append(&mut self.output.raw_events, &mut output.raw_events);
+        self.ui_overflow += self.output.append_ui_events(&mut output);
     }
     fn receive(
         &mut self,

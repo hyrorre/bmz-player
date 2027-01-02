@@ -153,12 +153,44 @@ fn mode_editor(
                     });
             });
         });
-        lane_settings(ui, profile, text);
+        lane_settings(ui, profile, text, false);
         ui.add_enabled_ui(unrestricted, |ui| {
             cover_steps(ui, profile, text);
         });
     });
     profile.activate_chart_modes(source, input);
+}
+
+pub(super) fn player2_editor(
+    ui: &mut egui::Ui,
+    host: &ProfileConfig,
+    player: &mut crate::local_battle::Player2Options,
+    text: Localizer,
+) {
+    use bmz_core::key_mode::InputKeyMode;
+    let label = tr!(text, "profile-display-invert-e2-key-green-number");
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut player.invert_e2_key_green_number, &label);
+        setting_help(ui, text, &label, "profile-display-invert-e2-key-green-number-help");
+    });
+    let id = ui.make_persistent_id("battle_input_mode");
+    let mut mode = ui.data(|d| d.get_temp(id)).unwrap_or(InputKeyMode::K7);
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut mode, InputKeyMode::K5, "5KEYS");
+        ui.selectable_value(&mut mode, InputKeyMode::K7, "7KEYS");
+    });
+    ui.data_mut(|d| d.insert_temp(id, mode));
+    ui.push_id(("player2", mode), |ui| {
+        // Use the ordinary controls without switching the host's active chart or
+        // applying the zero-cover defaults reserved for starting a song.
+        let mut draft = host.clone();
+        draft.apply_editable_play_mode_config(player.mode(mode));
+        mode_section_heading(ui, tr!(text, "profile-judge-title"));
+        judge_settings(ui, &mut draft, text);
+        mode_section_heading(ui, tr!(text, "profile-display-title"));
+        lane_settings(ui, &mut draft, text, true);
+        *player.mode_mut(mode) = draft.editable_play_mode_config();
+    });
 }
 
 fn judge_settings(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer) {
@@ -201,7 +233,7 @@ fn judge_settings(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localize
     }
 }
 
-fn lane_settings(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer) {
+fn lane_settings(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer, player2: bool) {
     let mut preset = profile.lane.hispeed_config();
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::new("profile_hispeed_mode", tr!(text, "profile-display-hispeed-mode"))
@@ -235,6 +267,8 @@ fn lane_settings(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer
                     &mut profile.lane.hispeed,
                     crate::config::play::HISPEED_MIN..=crate::config::play::HISPEED_MAX,
                 )
+                // Opening the editor must not snap an existing HS to a step from HISPEED_MIN.
+                .clamping(egui::SliderClamping::Edits)
                 .step_by(hispeed_step as f64)
                 .text(tr!(text, "profile-display-hispeed")),
             );
@@ -245,6 +279,7 @@ fn lane_settings(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer
                     &mut profile.lane.classic_hispeed_step,
                     CLASSIC_HISPEED_STEP_MIN..=HISPEED_STEP_MAX,
                 )
+                .clamping(egui::SliderClamping::Edits)
                 .step_by(0.01)
                 .text(tr!(text, "profile-display-classic-hispeed-step")),
             );
@@ -257,6 +292,7 @@ fn lane_settings(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer
                     &mut profile.lane.floating_hispeed_step,
                     FLOATING_HISPEED_STEP_MIN..=HISPEED_STEP_MAX,
                 )
+                .clamping(egui::SliderClamping::Edits)
                 .step_by(0.05)
                 .text(tr!(text, "profile-display-floating-hispeed-step")),
             );
@@ -297,6 +333,7 @@ fn lane_settings(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer
                         &mut profile.lane.hispeed_change_ratio,
                         HISPEED_CHANGE_RATIO_MIN..=HISPEED_CHANGE_RATIO_MAX,
                     )
+                    .clamping(egui::SliderClamping::Edits)
                     .step_by(f64::from(HISPEED_CHANGE_RATIO_UNIT))
                     .text(tr!(text, "profile-display-hispeed-change-ratio")),
                 );
@@ -347,16 +384,45 @@ fn lane_settings(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer
             profile.play.lane_effect = profile.play.lane_effect.with_sudden_enabled(sudden_enabled);
         }
     });
+    let cover_slider =
+        |ui: &mut egui::Ui, value: &mut u32, label: &str, other: u32, enabled: bool| {
+            // The host's registry always reserves both amounts. 2P skin actions
+            // reserve only enabled covers and retain the inactive value until edited.
+            let max = crate::config::play::lane_unit_max_for_other(if player2 && !enabled {
+                0
+            } else {
+                other
+            });
+            if player2 {
+                ui.add(
+                    egui::Slider::new(value, 0..=max)
+                        .clamping(egui::SliderClamping::Edits)
+                        .text(label),
+                );
+            } else {
+                lane_unit_slider_with_max(ui, value, label, max);
+            }
+        };
     ui.horizontal_wrapped(|ui| {
-        let sudden_max = crate::config::play::lane_unit_max_for_other(profile.lane.lift);
-        lane_unit_slider_with_max(ui, &mut profile.lane.sudden, "SUDDEN+", sudden_max);
+        cover_slider(
+            ui,
+            &mut profile.lane.sudden,
+            "SUDDEN+",
+            profile.lane.lift,
+            profile.lane.lift_enabled,
+        );
     });
-    let lift_max = crate::config::play::lane_unit_max_for_other(profile.lane.sudden);
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut profile.lane.lift_enabled, tr!(text, "profile-display-lift-enabled"));
     });
     ui.horizontal_wrapped(|ui| {
-        lane_unit_slider_with_max(ui, &mut profile.lane.lift, "LIFT", lift_max);
+        cover_slider(
+            ui,
+            &mut profile.lane.lift,
+            "LIFT",
+            profile.lane.sudden,
+            profile.play.lane_effect.sudden_enabled(),
+        );
     });
     ui.horizontal_wrapped(|ui| {
         let mut hidden_enabled = profile.play.lane_effect.hidden_enabled();
@@ -493,6 +559,64 @@ mod tests {
                 ],
             );
         }
+    }
+
+    #[test]
+    fn local_battle_editor_keeps_the_host_and_other_layout_unchanged() {
+        let ctx = egui::Context::default();
+        let text = Localizer::new(AppLocale::En);
+        let host = ProfileConfig::new_default("host", "Host", 1);
+        let host_before = crate::local_battle::Player2Options::from_profile(&host, true);
+        let mut player = host_before.clone();
+        player.mode7.lane_effect = player.mode7.lane_effect.with_sudden_enabled(true);
+        player.mode7.sudden = 900;
+        player.mode7.lift_enabled = false;
+        player.mode7.lift = 150;
+        player.mode5.lane_effect = player.mode5.lane_effect.with_sudden_enabled(false);
+        player.mode5.sudden = 150;
+        player.mode5.lift_enabled = true;
+        player.mode5.lift = 900;
+        let before = player.clone();
+        let mut frame = |events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 2200.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| player2_editor(ui, &host, &mut player, text),
+            )
+        };
+        frame(vec![]);
+        for label in [
+            text.text("profile-display-invert-e2-key-green-number"),
+            "5KEYS".to_owned(),
+            text.text("profile-display-lift-enabled"),
+            text.text("profile-judge-auto-adjust"),
+        ] {
+            let pos =
+                label_center(&frame(vec![]), &label).unwrap_or_else(|| panic!("missing {label}"));
+            for pressed in [true, false] {
+                frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+        }
+        assert_ne!(player.invert_e2_key_green_number, before.invert_e2_key_green_number);
+        assert_ne!(player.mode5.lift_enabled, before.mode5.lift_enabled);
+        assert_eq!((player.mode5.sudden, player.mode5.lift), (150, 900));
+        assert_ne!(player.mode5.judge, before.mode5.judge);
+        assert_eq!(player.mode7, before.mode7);
+        assert_eq!(crate::local_battle::Player2Options::from_profile(&host, true), host_before);
     }
 
     #[test]

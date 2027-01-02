@@ -259,6 +259,7 @@ BMZはプレイ終了時に次の順で保存可否を決めます。
 | Practice | 保存しない | 保存しない | 保存しない | 保存しない | 送信しない | 送信しない | 送信しない |
 | key mode変換 | 保存しない | 保存しない | 保存しない | 保存しない | 送信しない | 送信しない | 送信しない |
 | `BATTLE` / `BATTLE AS` | 専用bucketを更新 | 更新 | 保存 | 条件付き保存 | 送信候補 | 送信しない | 専用bucketへ送信候補 |
+| `LOCAL BATTLE`（両者） | 保存しない | 保存しない | 保存しない | 保存しない | 送信しない | 送信しない | 送信しない |
 | `G-BATTLE` | 元譜面の通常bucketを更新 | 更新 | 保存 | 条件付き保存 | 送信候補 | 送信候補 | 通常bucketへ送信候補 |
 
 アシストを有効にしていても`Failed` / `NoPlay`はassist lampへ昇格しません。
@@ -278,6 +279,7 @@ FREQが負のプレイは[設定のFREQ保存条件](settings.md#freq--freq-audi
 手動のPlayとPracticeでは、空打ちやスクラッチを含めて、プレイ中に受け付けた押下を1回ずつ数えます。
 キーを離したときは加算しません。コースは各曲で集計し、途中終了・リトライ・スコア保存対象外のプレイも含めます。
 Autoplayとリプレイ再生では保存分を参照するだけです。自動演奏のレーンやG-BATTLEの相手、Viewerは集計対象外です。
+LOCAL BATTLEでは、1Pの手動押下だけを1Pの打鍵数に加算します。2Pの押下はどちらのプロファイルにも加算しません。
 
 記録先はプロファイルごとの`score.db`です。`key_press_counts`に、端末のローカル日付
 （`YYYYMMDD`）とプレイ側（1Pは0、2Pは1）、KEYONと同じレーン番号ごとに押下数を加算します。
@@ -342,6 +344,16 @@ FULL COMBOでも`LightAssistEasy` / `AssistEasy`になります。
 なりません。したがって現状は`BattleAutoScratch` bucketへ通常スコアを保存します。
 両側のスクラッチは[採点の対象外](#auto-scratchの採点)です。リプレイには人間の入力を
 記録し、再生時も両側のスクラッチを採点から外します。
+
+### LOCAL BATTLE
+
+`LOCAL BATTLE`は2人分を個別に採点し、両者ともリザルト表示だけを行います。
+両者のMY BESTには通常SPと同じ譜面SHA-256・LNポリシー・ルール・DOUBLE OFFの記録を使います。
+2Pのscore.dbは読み取り専用で開きます。各自の最高クリアタイプ、最高EX SCORE、最少MISS COUNTは別々のプレイで達成した場合も独立して表示します。DJ LEVELは各自の最高EX SCOREから求めます。
+クリア情報のみの記録ではクリアタイプだけを参照できます。GUEST・記録なしの場合は自己ベストの数値とDJ LEVELを表示しません。
+対戦中のTARGETは相手のEX SCOREで、通常のTARGET設定や自己ベストは更新しません。
+手動保存用のreplayも作成しません。[2Pプロファイルの設定保存](settings.md#local-battle)とは独立です。
+表の`BATTLE` / `BATTLE AS`は1人用のDP OPTIONです。
 
 ### G-BATTLEのゴースト
 

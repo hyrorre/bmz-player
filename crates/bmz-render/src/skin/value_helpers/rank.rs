@@ -4,7 +4,7 @@ pub(super) fn best_rank_op_matches(op: i32, state: &SkinDrawState) -> bool {
     if state.in_settings {
         return false;
     }
-    let score = if state.result_failed.is_some() {
+    let score = if state.result_failed.is_some() && state.local_player().is_none() {
         result_mybest_ex_score_display(state)
     } else {
         result_mybest_ex_score(state)

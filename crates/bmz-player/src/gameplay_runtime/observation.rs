@@ -9,6 +9,7 @@ use std::sync::Arc;
 /// engine or replay recorder. Only the gameplay owner can publish changes.
 #[derive(Clone)]
 pub struct PlaySessionObservation {
+    modes: PlayKeyModes,
     pub chart: Arc<PlayableChart>,
     pub scored_total_notes: u32,
     pub assist: AssistRuntime,
@@ -46,6 +47,8 @@ pub struct PlaySessionObservation {
     pub exhausted: bool,
     pub settled: bool,
     pub battle_opponent: Option<BattleObservation>,
+    pub local_lane_edited: bool,
+    pub local_player: Option<Box<PlaySessionObservation>>,
 }
 
 #[derive(Clone)]
@@ -55,11 +58,12 @@ pub struct BattleObservation {
 
 impl PlaySessionObservation {
     pub fn key_modes(&self) -> PlayKeyModes {
-        self.chart.metadata.key_modes
+        self.modes
     }
 
     pub fn from_session(session: &GameSession) -> Self {
         Self {
+            modes: session.key_modes(),
             chart: session.chart.clone(),
             scored_total_notes: session.scored_total_notes,
             assist: session.assist,
@@ -89,17 +93,30 @@ impl PlaySessionObservation {
             hidden_cover: session.hidden_cover,
             bga_enabled: session.bga_enabled,
             poor_bga_duration_us: session.poor_bga_duration_us,
-            state: session.state,
+            state: session.play_state(),
             autoplay: session.autoplay.clone(),
             replay_player: session.replay_player.as_ref().map(|_| ()),
-            exhausted: session.judge.is_exhausted(&session.chart),
+            exhausted: session.all_notes_processed(),
+            local_lane_edited: session.opponent.local.as_ref().is_some_and(|p| p.lane_edited),
+            local_player: session.local_player().map(|s| Box::new(Self::from_session(s))),
             settled: result_is_settled(session, session.audio_clock.now()),
             battle_opponent: session
                 .opponent
                 .independent
                 .as_ref()
-                .map(|opponent| BattleObservation { chart: Arc::clone(opponent.display_chart()) }),
+                .map(|opponent| BattleObservation { chart: Arc::clone(opponent.display_chart()) })
+                .or_else(|| {
+                    session.local_player().map(|s| BattleObservation { chart: s.chart.clone() })
+                }),
         }
+    }
+
+    pub(crate) fn uses_playback_rate_keys(&self) -> bool {
+        // AUTO SCRATCH installs a partial autoplay controller. It must not
+        // give either human player control of the shared song clock.
+        self.local_player.is_none()
+            && (self.autoplay.as_ref().is_some_and(|auto| auto.is_full())
+                || self.replay_player.is_some())
     }
 
     pub fn chart_started(&self) -> bool {

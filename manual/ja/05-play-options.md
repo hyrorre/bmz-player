@@ -166,6 +166,7 @@ AAA などのランクの目標値、IR の上位スコア、ライバルのス�
 | AUTOPLAY | 自動で演奏します。スコアは保存されません |
 | AUTOPLAY BATTLE | 対戦用の画面で自動演奏します。スコアは保存されません |
 | [G-BATTLE](09-features.md#g-battle) | 保存したリプレイや IR のスコアを相手にして対戦します |
+| [LOCAL BATTLE](09-features.md#local-battle) | 1台のPCで、2人が同じ5鍵または7鍵の譜面を演奏します。 |
 
 AUTOPLAY または AUTOPLAY BATTLE に切り替えて始めると、選曲画面へ戻ったときに NORMAL に戻ります。PRACTICE と G-BATTLE はそのまま残ります。
 選曲画面に AUTO や PRACTICE のボタンがあるスキンでは、ボタンを押したその 1 回だけがオートプレイや練習になり、この設定は変わりません。
@@ -174,6 +175,7 @@ AUTOPLAY または AUTOPLAY BATTLE に切り替えて始めると、選曲画面
 
 次のプレイでは、スコア・クリア記録・リプレイを保存せず、IR にも送信しません。
 
+- LOCAL BATTLE
 - オートプレイ、リプレイの再生、プラクティス
 - 鍵盤数を変換したプレイ（7 鍵を 9 ボタンで遊ぶなど）
 

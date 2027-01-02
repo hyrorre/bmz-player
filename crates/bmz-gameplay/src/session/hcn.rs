@@ -443,6 +443,24 @@ pub(super) fn stamp_new_legacy_timer(
     }
 }
 
+/// Preview the non-LR2 gauge clock before granting either player a later hit.
+pub(super) fn next_battle_hold_boundary(session: &GameSession, until: TimeUs) -> TimeUs {
+    let mut limit = session.judge.core.next_hln_tick(&session.chart, until).unwrap_or(until);
+    if let Some(previous) = session.last_hcn_gauge_at {
+        for timer in
+            session.lane_hcn_timer[..session.chart.layout_key_mode().pattern_len()].iter().flatten()
+        {
+            let mut count = timer.passing_count_us;
+            if matches!(timer.source, HoldTimerSource::Hcn(_))
+                && let Some(at) = integrate(&mut count, timer.inclease, previous, limit)
+            {
+                limit = at;
+            }
+        }
+    }
+    limit
+}
+
 /// A lane timer represents at most one hold. Consult every HLN body and
 /// preview the HCN crossings using the same lane clocks as a normal poll.
 pub(super) fn next_legacy_hold_boundary(

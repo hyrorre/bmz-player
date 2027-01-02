@@ -1,4 +1,192 @@
 use super::*;
+use bmz_core::key_mode::SourceKeyMode;
+
+#[test]
+fn local_battle_profiles_use_independent_lamp_ex_and_miss_records() {
+    use crate::storage::score_db::{ScoreDatabase, fixture_score_record};
+    let dir = tempfile::tempdir().unwrap();
+    let records = [("one", 1800, ClearType::Hard, 5), ("two", 1610, ClearType::ExHard, 9)];
+    let bests = records.map(|(name, ex, lamp, misses)| {
+        let mut db = ScoreDatabase::open(&dir.path().join(name)).unwrap();
+        crate::storage::migration::run_score_migrations(db.conn_mut()).unwrap();
+        for (score, clear, bp) in
+            [(ex, ClearType::Easy, 30), (ex - 50, lamp, 25), (ex - 100, ClearType::Normal, misses)]
+        {
+            let mut play = fixture_score_record(score, clear);
+            play.total_notes = 1000;
+            play.score.judges.fast_bad = bp;
+            play.played_at += i64::from(ex - score);
+            db.insert_score(&play).unwrap();
+        }
+        let play = fixture_score_record(ex, lamp);
+        let key = ScoreKey::new(play.chart_sha256, play.ln_policy);
+        crate::app::local_battle::battle_best(&db, key).unwrap()
+    });
+    for (best, (_, ex, lamp, misses)) in bests.into_iter().zip(records) {
+        assert_eq!(best.clear, Some(lamp));
+        assert_eq!(best.ex_score, Some(ex));
+        assert_eq!(best.bp, Some(misses));
+    }
+}
+
+#[test]
+fn local_battle_result_load_agrees_with_draw_and_ignores_solo_targets() {
+    use bmz_render::snapshot::{LocalBattleSnapshot, OpponentRenderSnapshot};
+    for (other_ex, other_notes, aborted, flags) in [
+        (3, 4, false, [true, false, false]),
+        (5, 4, false, [false, true, false]),
+        (4, 4, false, [false, false, true]),
+        (2, 3, false, [false; 3]),
+        (3, 4, true, [false; 3]),
+    ] {
+        let mut summary = debug_boot_result_summary();
+        summary.ex_score = 4;
+        summary.total_notes = 4;
+        summary.target_ex_score = Some(1);
+        let mut opponent = OpponentRenderSnapshot::for_local_player(LocalBattleSnapshot {
+            primary_failed: true,
+            aborted,
+            ..Default::default()
+        });
+        opponent.ex_score = other_ex;
+        opponent.total_notes = other_notes;
+        summary.battle_opponent = Some(opponent);
+        use crate::screens::result_model::BattleBest;
+        assert!(summary.apply_battle_scores([
+            BattleBest { ex_score: Some(6), bp: Some(1), clear: Some(ClearType::Easy) },
+            BattleBest { ex_score: Some(0), bp: Some(4), clear: Some(ClearType::Failed) },
+        ]));
+        assert_eq!(summary.previous_best_bp, Some(1));
+        assert_eq!(summary.previous_best_clear_type, Some(ClearType::Easy));
+        let p2 = summary.battle_opponent.as_ref().unwrap().local.as_ref().unwrap();
+        assert_eq!(p2.best_clear, Some(ClearType::Failed));
+        assert_eq!(p2.best_bp, Some(4));
+        assert_eq!(summary.previous_best_ex_score, Some(6));
+        assert_eq!(summary.target_ex_score, Some(other_ex));
+        let mut state = bmz_skin::LuaLoadRuntimeState::default();
+        apply_result_summary_lua_load_state(&mut state, &summary, "", "", "");
+        assert_eq!(state.number_values[&20741], 0);
+        assert_eq!(state.number_values[&121], other_ex as i32);
+        assert_eq!(state.number_values[&20743], 4);
+        assert_eq!(state.number_values[&20747], other_ex as i32 - 4);
+        assert_eq!(state.number_values[&152], -2);
+        assert!(state.option_values[&20705]);
+        assert_eq!(state.option_values[&20729], aborted);
+        for base in [352, 20707] {
+            assert_eq!([0, 1, 2].map(|i| state.option_values[&(base + i)]), flags);
+        }
+    }
+}
+
+#[test]
+fn local_battle_lua_load_uses_the_registered_gauge_and_keeps_select_target_separate() {
+    use crate::config::profile_config::{GaugeAutoShiftConfig, GaugeTypeConfig};
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes};
+    let profile = ProfileConfig::new_default("host", "Host", 0);
+    let mut player = crate::local_battle::Player2Options::from_profile(&profile, true);
+    player.gauge = GaugeTypeConfig::Hard;
+    player.shift_mut(SourceKeyMode::K7).unwrap().gauge_auto_shift =
+        GaugeAutoShiftConfig::HardToGroove;
+    player.shift_mut(SourceKeyMode::K5).unwrap().gauge_auto_shift = GaugeAutoShiftConfig::Off;
+    player.mode5.hispeed = 2.25;
+    player.mode7.hispeed = 3.25;
+    let modes = PlayKeyModes::try_new(
+        SourceKeyMode::K5,
+        KeyTransformation::LocalBattle { auto_scratch: false },
+    )
+    .unwrap();
+    let second = player.snapshot_for_source(SourceKeyMode::K7, modes.input(), false);
+    let mut select = bmz_skin::LuaLoadRuntimeState::default();
+    apply_local_battle_lua_load_state(&mut select, SkinKind::Select, Some(&second), "OFF");
+    assert_eq!(select.event_index_values[&41], 0);
+    assert_eq!(select.event_index_values[&20710], 3);
+    let start = PlayStartOptions {
+        session_mode: SessionMode::LocalBattle,
+        local_battle: Some(Box::new(player)),
+        ..Default::default()
+    };
+    let play = lua_runtime_state_for_play(
+        &start,
+        None,
+        "Host",
+        SourceKeyMode::K7,
+        bmz_render::snapshot::SkinAttemptState::resolved(modes),
+    );
+    assert_eq!(play.event_index_values[&41], 3);
+    assert_eq!(play.event_index_values[&20711], 2);
+    assert_eq!(play.number_values[&11], 225);
+    assert_eq!(select.number_values[&121], i32::MIN);
+    assert_eq!(play.number_values[&121], 0);
+    assert_eq!(play.text_values[&1], "GUEST");
+    assert_eq!(play.text_values[&20743], "Host");
+}
+
+#[test]
+fn local_battle_decide_and_reloaded_play_use_records_then_current_scores() {
+    let player = bmz_render::snapshot::LocalBattleSnapshot {
+        name: "Right".into(),
+        bests: [Some(91), Some(95)],
+        ..Default::default()
+    };
+    let mut state = bmz_skin::LuaLoadRuntimeState::default();
+    state.text_values.insert(2, "Left".into());
+    apply_local_battle_lua_load_state(&mut state, SkinKind::Decide, Some(&player), "OFF");
+    assert_eq!(state.number_values[&121], 95);
+    assert_eq!(state.number_values[&20743], 91);
+    assert_eq!(state.number_values[&20747], i32::MIN);
+    apply_battle_score_refs(&mut state, &player, Some([60, 41]));
+    assert_eq!(state.text_values[&1], "Right");
+    assert_eq!(state.text_values[&20743], "Left");
+    assert_eq!(state.number_values[&121], 41);
+    assert_eq!(state.number_values[&20743], 60);
+    assert_eq!(state.number_values[&20747], -19);
+}
+
+#[test]
+fn local_battle_play_and_result_load_select_the_played_scratch_options_on_each_side() {
+    use bmz_render::snapshot::{LocalBattleSnapshot, OpponentRenderSnapshot};
+    for primary in [true, false] {
+        let mut summary = debug_boot_result_summary();
+        summary.battle_opponent =
+            Some(OpponentRenderSnapshot::for_local_player(LocalBattleSnapshot {
+                primary_auto_scratch: primary,
+                auto_scratch: !primary,
+                ..Default::default()
+            }));
+        let mut state = bmz_skin::LuaLoadRuntimeState::default();
+        apply_result_summary_lua_load_state(&mut state, &summary, "", "", "");
+        let mut profile = ProfileConfig::new_default("host", "Host", 0);
+        profile.play.assist.auto_scratch = !primary;
+        assert_eq!(scene_state::result_snapshot(&summary, &profile).auto_scratch, primary);
+        let mut player = crate::local_battle::Player2Options::from_profile(&profile, true);
+        player.auto_scratch = !primary;
+        player.mode7.hispeed = 3.25;
+        player.mode7.sudden = 250;
+        player.mode7.lane_effect = crate::config::profile_config::LaneEffectConfig::Sudden;
+        let p2 = player.snapshot(bmz_core::key_mode::InputKeyMode::K7, primary);
+        let mut start = PlayStartOptions {
+            session_mode: SessionMode::LocalBattle,
+            local_battle: Some(Box::new(player)),
+            ..Default::default()
+        };
+        start.assist.auto_scratch = primary;
+        let play =
+            lua_runtime_state_for_play(&start, None, "Host", SourceKeyMode::K7, Default::default());
+        assert_eq!(play.number_values[&11], 325);
+        assert_eq!(play.number_values[&15], 250);
+        assert_eq!(play.number_values[&317], p2.duration_ms);
+        assert_eq!(play.event_index_values[&41], p2.gauge_type);
+        assert_eq!(play.event_index_values[&51], 2);
+        for state in [state, play] {
+            assert_eq!(
+                [54, 55, 56, 57].map(|id| state.option_values[&id]),
+                [!primary, primary, primary, !primary]
+            );
+            assert_eq!(state.number_values[&20713], i32::from(!primary));
+            assert_eq!([20730, 20731].map(|id| state.option_values[&id]), [primary, !primary]);
+        }
+    }
+}
 
 #[test]
 fn play_and_result_lua_load_preserve_a_lone_subtitle_and_subartist() {
@@ -192,6 +380,7 @@ fn play_lua_skin_load_reads_the_adopted_target_name_and_setting() {
                 &options,
                 None,
                 "Player",
+                SourceKeyMode::K7,
                 bmz_render::snapshot::SkinAttemptState::resolved(
                     bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
                 ),
@@ -260,6 +449,7 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         &PlayStartOptions::default(),
         None,
         "Player",
+        SourceKeyMode::K7,
         bmz_render::snapshot::SkinAttemptState::resolved(
             bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
         ),
@@ -304,8 +494,13 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         has_random_sequence: Some(true),
         ..Default::default()
     };
-    let extended =
-        lua_runtime_state_for_play(&PlayStartOptions::default(), None, "Player", attempt);
+    let extended = lua_runtime_state_for_play(
+        &PlayStartOptions::default(),
+        None,
+        "Player",
+        SourceKeyMode::K7,
+        attempt,
+    );
     assert_eq!(
         extended.number_values.get(&bmz_render::skin::SKIN_REF_BMZ_SOURCE_KEY_MODE),
         Some(&7)
@@ -331,6 +526,7 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         &PlayStartOptions::default(),
         None,
         "Player",
+        SourceKeyMode::K7,
         bmz_render::snapshot::SkinAttemptState {
             keys: bmz_render::snapshot::SkinKeyState::Resolved(
                 bmz_render::snapshot::SkinPlayKeys {
@@ -366,6 +562,7 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         &PlayStartOptions::default(),
         Some(0),
         "Player",
+        SourceKeyMode::K7,
         bmz_render::snapshot::SkinAttemptState::resolved(
             bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
         ),
@@ -380,6 +577,7 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         &PlayStartOptions::default(),
         Some(1234),
         "Player",
+        SourceKeyMode::K7,
         bmz_render::snapshot::SkinAttemptState::resolved(
             bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
         ),
@@ -395,6 +593,7 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         &PlayStartOptions { autoplay: true, ..PlayStartOptions::default() },
         None,
         "Player",
+        SourceKeyMode::K7,
         bmz_render::snapshot::SkinAttemptState::resolved(
             bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
         ),
@@ -410,6 +609,7 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         },
         None,
         "Player",
+        SourceKeyMode::K7,
         bmz_render::snapshot::SkinAttemptState::resolved(
             bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
         ),
@@ -421,6 +621,7 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         &PlayStartOptions { session_mode: SessionMode::Practice, ..PlayStartOptions::default() },
         Some(1234),
         "Player",
+        SourceKeyMode::K7,
         bmz_render::snapshot::SkinAttemptState::resolved(
             bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
         ),

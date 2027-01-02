@@ -41,6 +41,12 @@ pub(in crate::skin) fn skin_number_with_window(
     state: &SkinDrawState,
     window: Option<i32>,
 ) -> Option<i64> {
+    if let Some(player) = state.local_player()
+        && let Some(id) = crate::snapshot::LocalBattleSnapshot::score_ref(ref_id)
+    {
+        let side = i32::from(id != ref_id && state.battle_result_primary.is_some());
+        return player.score_number(id + side, state.battle_scores());
+    }
     if state.select_screen
         && !matches!(ref_id,54|55) // Existing DP option and HS-FIX value refs.
         && let Some(value) = mixer::number(&state.mixer, ref_id)
@@ -104,6 +110,9 @@ pub(in crate::skin) fn skin_number_with_window(
         }
     }
     match ref_id {
+        11 | 15 | 317 | 3313 if !state.select_screen && state.local_player().is_some() => {
+            state.local_player()?.skin_number(ref_id).map(i64::from)
+        }
         // KaleidBeat uses ordinary IDs in Battle. The two BMZ opponent
         // modes share the same scroll speed and cover on both sides.
         15 | 3313 if state.has_gauge_2p && state.lr2_opponent.is_some() => {
@@ -296,6 +305,10 @@ pub(in crate::skin) fn skin_number_with_window(
         }
         SKIN_REF_BMZ_LR2_GAUGE_2P => state.opponent_gauge.map(|gauge| gauge.floor() as i64),
         SKIN_REF_BMZ_LR2_HISPEED => Some(displayed_hispeed_hundredths(state)),
+        SKIN_REF_BMZ_LR2_HISPEED_2P => Some(state.local_player().map_or_else(
+            || displayed_hispeed_hundredths(state),
+            |player| (f64::from(player.display_hispeed) * 100.0).round().max(0.0) as i64,
+        )),
         407 => Some(gauge_after_dot(state.gauge) as i64),
         163 => Some((state.timeleft_ms / 60_000) as i64),
         SKIN_REF_BMZ_CHART_TOTAL_MINUTES => state.chart_length_ms.map(|ms| ms.max(0) / 60_000),
@@ -324,9 +337,34 @@ pub(in crate::skin) fn skin_number_with_window(
         SKIN_REF_BMZ_SELECT_SETTINGS_ROW_KIND => {
             Some(i64::from(select_settings_row_kind_index(state.select_row_kind)))
         }
-        SKIN_REF_BMZ_SELECT_SESSION_MODE => {
-            Some(state.skin_attempt.session_mode_index.unwrap_or(state.select_session_mode_index)
-                as i64)
+        SKIN_REF_BMZ_SELECT_SESSION_MODE | SKIN_REF_BMZ_SESSION_MODE => {
+            let index =
+                state.skin_attempt.session_mode_index.unwrap_or(state.select_session_mode_index);
+            Some(if index == 5 && ref_id == SKIN_REF_BMZ_SELECT_SESSION_MODE {
+                0
+            } else {
+                index as i64
+            })
+        }
+        20710 if state.play_screen && state.local_player().is_none() => {
+            Some(i64::from(state.lr2_opponent.as_ref()?.gauge_type))
+        }
+        SKIN_REF_BMZ_PLAYER2_BASE..=SKIN_REF_BMZ_PLAYER2_LAST | 3310..=3314 | 3316 => {
+            state.local_player()?.skin_number(ref_id).map(i64::from)
+        }
+        4312..=4327 => player2_duration_number(ref_id, state),
+        3423..=3425
+            if state.play_screen
+                && (state.local_player().is_some() || state.auto_battle_play()) =>
+        {
+            let other = state.lr2_opponent.as_ref()?;
+            let counts = other.fast_slow_counts;
+            let judges = &other.judge_counts;
+            Some(i64::from(match ref_id {
+                3423 => counts.fast_total(),
+                3424 => counts.slow_total(),
+                _ => judges.bad + judges.poor,
+            }))
         }
         SKIN_REF_BMZ_SELECT_BATTLE_KEY_MODE => state
             .select_battle
@@ -482,6 +520,7 @@ pub(in crate::skin) fn skin_number_with_window(
         14 => Some((bmz_lane_cover_for_lift(state.lane_cover, state.lift) * 1000.0).round() as i64),
         // リフト: NUMBER_LIFT1=314 (0-1000)
         314 => Some((state.lift.clamp(0.0, 1.0) * 1000.0).round() as i64),
+        316 => Some(((state.lane_cover + state.lift).clamp(0.0, 1.0) * 1000.0).round() as i64),
         // 選曲画面の音量表示: MASTER/KEY/BGM volume (0-100)
         57 => Some(select_volume_number(state.select_master_volume)),
         58 => Some(select_volume_number(state.select_key_volume)),
@@ -577,7 +616,7 @@ pub(in crate::skin) fn skin_number_with_window(
             }
         }
         285..=289 => {
-            let notes = state.select_total_notes.max(state.total_notes);
+            let notes = state.rival_note_count();
             let count = state.rival_judge_counts?[(ref_id - 285) as usize];
             judge_rate_int(count, notes)
         }
@@ -587,9 +626,10 @@ pub(in crate::skin) fn skin_number_with_window(
         // NUMBER_TARGET_SCORE / NUMBER_TARGET_SCORE2は進行度に関係なく最終ターゲットを返す。
         121 | 151 => state.target_ex_score.map(i64::from),
         122 | 123 | 135 | 136 | 157 | 158 => {
-            state.target_ex_score.map(|target| score_rate_parts(target, state.total_notes)).map(
-                |parts| (if matches!(ref_id, 122 | 135 | 157) { parts.0 } else { parts.1 }) as i64,
-            )
+            let notes = state.battle_target().map_or(state.total_notes, |(_, notes)| notes);
+            state.target_ex_score.map(|target| score_rate_parts(target, notes)).map(|parts| {
+                (if matches!(ref_id, 122 | 135 | 157) { parts.0 } else { parts.1 }) as i64
+            })
         }
         183 | 184 => result_mybest_ex_score_display(state).map(|best| {
             let parts = score_rate_parts(best, state.total_notes);

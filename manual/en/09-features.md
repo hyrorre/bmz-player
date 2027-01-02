@@ -2,6 +2,23 @@
 
 Play against a replay or an IR score, or change how fast a song plays.
 
+## LOCAL BATTLE
+
+Two players play the same 5-key or 7-key chart on one PC.
+
+1. In 1P's key configuration, bind both sides of 10K for 5-key charts or 14K for 7-key charts.
+   Set 2P's E1 to E4 under **CONTROLLER 2P** or **KEYBOARD SUB**.
+2. In the BMZ menu, open Play and choose a **2P profile** or GUEST.
+3. In song select, hold E1 and press KEY7 to select **LOCAL BATTLE**. On LR2 skins, choose BATTLE.
+4. Hold E1 and use the keys on each side to set the arrangement and gauge. Then start a song.
+   Hold E1 and press KEY6 to toggle AUTO SCRATCH on that side.
+
+If one player fails, both players can keep scoring. The song ends early if both fail.
+The higher EX SCORE wins. Unequal maximum scores (EXHIBITION) and manual stops (NO CONTEST) have no winner.
+
+Neither player's score or replay is saved or submitted to IR.
+To keep 2P's option changes, choose a profile other than GUEST and enable saving 2P changes.
+
 ## Preview a chart in Viewer
 
 Close any menus or dialogs, then drop a chart onto the song selection screen to autoplay it. Drop another chart onto Viewer to switch charts. Press **Esc** to return to the same song selection screen.

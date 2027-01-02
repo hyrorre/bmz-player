@@ -360,12 +360,20 @@ pub(super) fn apply_mine_hit(
 }
 
 pub(super) fn push_skin_runtime_event(session: &mut GameSession, kind: SkinRuntimeEventKind) {
+    enqueue_skin_event(session, kind, None);
+}
+
+pub(super) fn enqueue_skin_event(
+    session: &mut GameSession,
+    kind: SkinRuntimeEventKind,
+    press_judgement: Option<(Judge, TimingSide)>,
+) {
     let sequence = session.next_skin_event_sequence;
     session.next_skin_event_sequence = session
         .next_skin_event_sequence
         .checked_add(1)
         .expect("skin runtime event sequence exhausted");
-    session.pending_skin_events.push(SkinRuntimeEvent { sequence, kind, press_judgement: None });
+    session.pending_skin_events.push(SkinRuntimeEvent { sequence, kind, press_judgement });
 }
 
 impl GameSession {
@@ -403,7 +411,13 @@ pub(super) fn update_failed_state_from_gauge(session: &mut GameSession) {
         return;
     }
     session.gauge.latch_dead_course_gauges();
-    if session.state == PlayState::Playing && session.gauge.current_closes_play_on_zero() {
+    // A local player's dead gauge stays at zero. Both judges keep scoring
+    // until the owner has advanced both sides to the same audio time.
+    if session.state == PlayState::Playing
+        && session.opponent.local.is_none()
+        && !session.opponent.local_secondary
+        && session.gauge.current_closes_play_on_zero()
+    {
         session.state = PlayState::Failed;
     }
 }

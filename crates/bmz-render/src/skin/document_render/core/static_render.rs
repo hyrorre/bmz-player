@@ -190,6 +190,7 @@ macro_rules! skin_document_render_core_static_methods {
                         .and_then(|image| resolve_document_source(sources, &image.src));
                     cache.prepare_judge_pie(state.judge_counts, source);
                 }
+                let mut second_result = None;
                 for index in 0..destination_count {
                     let Some(destination) = planning
                         .as_ref()
@@ -204,6 +205,31 @@ macro_rules! skin_document_render_core_static_methods {
                         after_notes_marker = true;
                         continue;
                     }
+                    let second = destination.bmz_battle_side == 2
+                        && state.result_failed.is_some()
+                        && state.local_player().is_some();
+                    let state = if second {
+                        let Some(other) = second_result
+                            .get_or_insert_with(|| state.second_result_state())
+                            .as_deref()
+                        else {
+                            continue;
+                        };
+                        other
+                    } else {
+                        state
+                    };
+                    // Result graph and pie caches are keyed to the primary player's history.
+                    let mut cache = if second { None } else { cache.as_deref_mut() };
+                    let runtime_graphs = if second {
+                        state
+                            .local_player()
+                            .and_then(|p| p.graph.as_deref())
+                            .map(SkinRuntimeGraphs::from_result_graph)
+                            .unwrap_or_else(|| SkinRuntimeGraphs::from_document(self))
+                    } else {
+                        runtime_graphs
+                    };
                     let prepared_number = prepare_lua_number_for_destination(
                         values.get(destination.id.as_str()),
                         state,

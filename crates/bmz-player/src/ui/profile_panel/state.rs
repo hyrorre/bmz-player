@@ -6,6 +6,7 @@ pub(in crate::ui) struct ProfileSettingsPanelActions {
 }
 
 pub(in crate::ui) struct ProfileSettingsPanelContext<'a> {
+    pub(in crate::ui) player2: Option<&'a mut crate::local_battle::Player2Options>,
     pub(in crate::ui) app_paths: &'a AppPaths,
     pub(in crate::ui) profile: &'a mut ProfileConfig,
     pub(in crate::ui) app_config: &'a mut AppConfig,

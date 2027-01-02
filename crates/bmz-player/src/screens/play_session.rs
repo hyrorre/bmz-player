@@ -184,6 +184,7 @@ pub struct Lr2CourseGauge {
 
 #[derive(Debug, Clone)]
 pub struct PlaySessionOptions {
+    pub local_battle: Option<Box<crate::local_battle::Player2Options>>,
     /// LR2 course gauge for this stage. Other rules ignore it.
     pub lr2_course: Option<Lr2CourseGauge>,
     /// Gauge recorded in the replay being played.
@@ -233,6 +234,7 @@ pub struct PlaySessionOptions {
     pub require_battle_ghost: bool,
     /// Preload-only output consumed by `build_game_session*`.
     pub opponent_chart: Option<Arc<PlayableChart>>,
+    pub player2_assist: Option<AssistRuntime>,
     pub sample_rate: u32,
     pub gauge_override: Option<GaugeType>,
     /// G-BATTLE opponent gauge reconstructed from the selected IR score.
@@ -386,6 +388,9 @@ pub struct AppliedArrange {
     /// BMS `#SWITCH` decisions applied before the arrange modifier.
     pub bms_switch_choices: Vec<u64>,
     pub pattern: Option<Vec<u8>>,
+    /// Both SP permutations in DP display coordinates. Keep `pattern` in
+    /// original SP coordinates for replay and same-layout retry.
+    pub(crate) local_display_pattern: Option<Vec<u8>>,
     /// The lane pattern omits a DP side that was arranged per note.
     pub(crate) pattern_is_partial: bool,
     /// The second option of a single play affects the 1P lanes through RNG draws
@@ -410,6 +415,10 @@ pub struct AppliedArrange {
 }
 
 impl AppliedArrange {
+    pub(crate) fn display_pattern(&self) -> &[u8] {
+        self.local_display_pattern.as_deref().or(self.pattern.as_deref()).unwrap_or_default()
+    }
+
     pub(crate) fn skin_keys(&self, modes: PlayKeyModes) -> bmz_render::snapshot::SkinKeyState {
         bmz_render::snapshot::SkinKeyState::Resolved(bmz_render::snapshot::SkinPlayKeys {
             modes,
@@ -522,6 +531,7 @@ pub struct PreparedPlayChart {
     pub assist_runtime: AssistRuntime,
     pub score_save_disabled: bool,
     pub opponent_chart: Option<Arc<PlayableChart>>,
+    pub player2_assist: Option<AssistRuntime>,
     /// In-memory entries of an archive chart. Held for the whole play so video BGA, which
     /// opens at its event, and retry read the same generation without touching the archive.
     pub archive_resources: Option<Arc<bmz_song_resource::SongResourceSet>>,
@@ -543,9 +553,24 @@ pub struct PreloadedPlaySession {
     pub assist_runtime: AssistRuntime,
     pub score_save_disabled: bool,
     pub opponent_chart: Option<Arc<PlayableChart>>,
+    pub player2_assist: Option<AssistRuntime>,
     /// In-memory entries of an archive chart. Held for the whole play so video BGA, which
     /// opens at its event, and retry read the same generation without touching the archive.
     pub archive_resources: Option<Arc<bmz_song_resource::SongResourceSet>>,
+}
+
+impl PreparedPlayChart {
+    /// A local play combines two native charts on the same DP board.
+    pub(crate) fn key_modes(&self) -> PlayKeyModes {
+        // Local play keeps each judge's chart in its native SP layout.
+        // Other modes always use the actual chart, including after a re-read.
+        if self.player2_assist.is_some()
+            && let Some(modes) = self.skin_attempt.keys.modes()
+        {
+            return modes;
+        }
+        self.chart.metadata.key_modes
+    }
 }
 
 impl PreloadedPlaySession {
@@ -562,6 +587,7 @@ impl PreloadedPlaySession {
             assist_runtime: self.assist_runtime,
             score_save_disabled: self.score_save_disabled,
             opponent_chart: self.opponent_chart.clone(),
+            player2_assist: self.player2_assist,
             archive_resources: self.archive_resources.clone(),
             ir_source: self.ir_source.clone(),
         }
@@ -586,6 +612,7 @@ impl PreloadedPlaySession {
             assist_runtime: self.assist_runtime,
             score_save_disabled: self.score_save_disabled,
             opponent_chart: self.opponent_chart.clone(),
+            player2_assist: self.player2_assist,
             archive_resources: self.archive_resources.clone(),
             ir_source: self.ir_source.clone(),
         }
@@ -621,6 +648,7 @@ impl PlaySessionOptions {
 impl Default for PlaySessionOptions {
     fn default() -> Self {
         Self {
+            local_battle: None,
             lr2_course: None,
             replay_gauge: None,
             compare_rules: false,
@@ -645,6 +673,7 @@ impl Default for PlaySessionOptions {
             battle_uses_stored_flip_seeds: false,
             require_battle_ghost: false,
             opponent_chart: None,
+            player2_assist: None,
             sample_rate: 48_000,
             gauge_override: None,
             opponent_gauge_override: None,

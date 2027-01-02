@@ -519,7 +519,7 @@ mod result_favorites;
 mod runtime;
 #[path = "tests/select.rs"]
 mod select;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[path = "tests/session_mode_once.rs"]
 mod session_mode_once;
 #[path = "tests/skin.rs"]

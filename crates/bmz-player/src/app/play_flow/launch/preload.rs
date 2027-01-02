@@ -233,6 +233,13 @@ impl WinitApp {
             options.bottom_shiftable_gauge = settings.bottom_shiftable_gauge;
         }
         self.normalize_key_mode_conversion_options(chart_id, options);
+        if options.session_mode == SessionMode::LocalBattle {
+            // Changing the source slot can restore a solo IR target. The
+            // local opponent is already the target, regardless of the slot.
+            options.target = TargetOption::None;
+            options.resolved_target = None;
+            return;
+        }
         self.resolve_play_target_from_cache(chart_id, options);
         // A play of an arena room keeps the lanes decided for it.
         if options.arena.is_none() {
@@ -388,6 +395,27 @@ impl WinitApp {
         };
         snapshot.difficulty_tables =
             decide_memberships(&self.boot, hashes, self.play.active_course.is_some());
+        if let Some(player) = &options.local_battle {
+            let profile = &self.boot.profile_config;
+            let mode = profile.play_mode_config(play_skin_key_mode);
+            snapshot.arrange = options.arrange.as_str().to_owned();
+            snapshot.arrange_2p = options.arrange_2p.as_str().to_owned();
+            snapshot.gauge_type = crate::config::play::gauge_type_from_config(
+                options.gauge.unwrap_or(profile.play.gauge),
+            ) as i32;
+            snapshot.lanecover_enabled = mode.lane_effect.sudden_enabled();
+            snapshot.hidden_enabled = mode.lane_effect.hidden_enabled();
+            snapshot.judge_timing_auto_adjust = profile.judge.visual_offset_auto_adjust;
+            let mut player = player.snapshot_for_source(
+                self.key_mode_for_chart(chart_id),
+                play_skin_key_mode,
+                options.assist.auto_scratch,
+            );
+            player.bests = self.play.battle_bests.map(|b| b.ex_score);
+            snapshot.effective_target_name = Some(player.name.clone());
+            snapshot.opponent =
+                Some(bmz_render::snapshot::OpponentRenderSnapshot::for_local_player(player));
+        }
         // Only a branch, replay or mode change can replace the scanned rank.
         // Let the Decide decoder share Play's chart notification in those cases.
         let needs_chart_rank = chart_metadata.as_ref().is_none_or(|chart| chart.has_bms_random)
@@ -549,9 +577,28 @@ impl WinitApp {
         let best = self.play_entry_best(score_key);
         attempt.chart_records = best.as_ref().map(|b| b.skin_chart_records()).unwrap_or_default();
         attempt.best_score_options = best.as_ref().and_then(|best| best.play_options);
-        let best_ex_score = best.as_ref().map(|best| best.ex_score);
-        let mut runtime =
-            lua_runtime_state_for_play(options, best_ex_score, &profile.display_name, attempt);
+        let best_ex_score = best
+            .as_ref()
+            .filter(|s| options.local_battle.is_none() || s.numeric_score_available)
+            .map(|best| best.ex_score);
+        let mut runtime = lua_runtime_state_for_play(
+            options,
+            best_ex_score,
+            &profile.display_name,
+            prepared
+                .map(|p| p.chart.profile_key_mode())
+                .or_else(|| chart.and_then(ChartListItem::source_key_mode))
+                .unwrap_or(profile.active_source_mode),
+            attempt,
+        );
+        if let Some(player) = &options.local_battle {
+            let mut local = player.snapshot(input, options.assist.auto_scratch);
+            self.play.battle_bests = score_key
+                .map(|key| self.battle_bests(key, player.participant()))
+                .unwrap_or_default();
+            local.bests = self.play.battle_bests.map(|b| b.ex_score);
+            apply_battle_score_refs(&mut runtime, &local, Some([0; 2]));
+        }
         let selection = play_skin_selection_for_session(&profile.skin, input, options.session_mode);
         if crate::skin_loader::is_lr2_skin_path(Path::new(selection.path)) {
             let clear = best.as_ref().and_then(|best| ClearType::from_label(&best.clear_type));

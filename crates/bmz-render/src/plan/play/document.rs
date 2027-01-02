@@ -23,16 +23,52 @@ pub(super) fn push_document_playfield(
         append_document_item(commands, skin, skin_state, SkinRenderItem::PushClip { rect });
     }
     let notes = skin.prepare_note_layout(snapshot.layout_key_mode(), skin_state);
+    // Older LR2 battle skins predate SRC_HIDDEN. Clip note sprites rather
+    // than painting over the skin's background, beams or judgment line.
+    let mut hidden_clips = [None; LANE_COUNT];
+    if let Some(player) = skin_state.local_player()
+        && skin.document().is_some_and(|doc| {
+            doc.lr2 && doc.hidden_cover.iter().all(|c| c.id.contains("lr2-liftcover"))
+        })
+    {
+        for &lane in layout.active_lanes {
+            let (enabled, amount) = if snapshot.layout_key_mode().is_second_player(lane) {
+                (player.hidden_enabled, player.hidden)
+            } else {
+                (snapshot.hidden_enabled, snapshot.hidden_cover)
+            };
+            if enabled
+                && amount > 0.0
+                && let Some(band) = notes.judge_area_rect(lane, 0.0, amount)
+            {
+                let clip = if skin_state.lr2_horizontal {
+                    let x = band.x + band.width;
+                    Rect { x, y: 0.0, width: (1.0 - x).max(0.0), height: 1.0 }
+                } else {
+                    Rect { x: 0.0, y: 0.0, width: 1.0, height: band.y.max(0.0) }
+                };
+                hidden_clips[lane.index()] = Some(clip);
+            }
+        }
+    }
     for zone in &snapshot.visible_free_zones {
         if let Some(rect) = notes.body_rect(zone.lane, zone.head_y, zone.tail_y) {
-            append_document_item(
+            with_note_clip(
                 commands,
                 skin,
                 skin_state,
-                SkinRenderItem::Rect {
-                    rect,
-                    color: Color::rgba(59.0 / 255.0, 8.0 / 255.0, 8.0 / 255.0, zone.alpha),
-                    blend: BlendMode::Normal,
+                hidden_clips[zone.lane.index()],
+                |commands| {
+                    append_document_item(
+                        commands,
+                        skin,
+                        skin_state,
+                        SkinRenderItem::Rect {
+                            rect,
+                            color: Color::rgba(59.0 / 255.0, 8.0 / 255.0, 8.0 / 255.0, zone.alpha),
+                            blend: BlendMode::Normal,
+                        },
+                    );
                 },
             );
         }
@@ -49,26 +85,48 @@ pub(super) fn push_document_playfield(
             &snapshot.skin_offsets,
         );
     }
-    push_play_aux_lines(
-        commands,
-        skin,
-        skin_state,
-        snapshot,
-        snapshot.layout_key_mode(),
-        layout.board,
-        snapshot.lift,
-        &snapshot.skin_offsets,
-    );
+    push_play_aux_lines(commands, skin, skin_state, snapshot, layout.board, Some(&notes));
+    if let Some(player) = snapshot.opponent.as_ref().and_then(|o| o.local.as_deref()) {
+        let mut second = skin_state.clone();
+        second.second_guide_lines = true;
+        second.lift = player.lift;
+        second.offset_lift_px = second.second_offsets_px[0];
+        for bar in &player.bar_lines {
+            push_play_bar_line(
+                commands,
+                skin,
+                &second,
+                snapshot.layout_key_mode(),
+                layout.board,
+                player.lift,
+                bar,
+                &snapshot.skin_offsets,
+            );
+        }
+        push_play_aux_lines(commands, skin, &second, snapshot, layout.board, Some(&notes));
+    }
     push_document_judge_area(commands, snapshot, skin, skin_state, &notes, layout.active_lanes);
     if let Some(lanes) = notes.ordered_lanes(layout.active_lanes) {
         for &lane in &lanes[..layout.active_lanes.len()] {
-            push_document_long_notes(commands, snapshot, skin, skin_state, &notes, Some(lane));
-            push_document_lane(commands, snapshot, skin, skin_state, lane, &notes);
+            push_document_long_notes(
+                commands,
+                snapshot,
+                skin,
+                skin_state,
+                &notes,
+                &hidden_clips,
+                Some(lane),
+            );
+            with_note_clip(commands, skin, skin_state, hidden_clips[lane.index()], |commands| {
+                push_document_lane(commands, snapshot, skin, skin_state, lane, &notes);
+            });
         }
     } else {
-        push_document_long_notes(commands, snapshot, skin, skin_state, &notes, None);
+        push_document_long_notes(commands, snapshot, skin, skin_state, &notes, &hidden_clips, None);
         for &lane in layout.active_lanes {
-            push_document_lane(commands, snapshot, skin, skin_state, lane, &notes);
+            with_note_clip(commands, skin, skin_state, hidden_clips[lane.index()], |commands| {
+                push_document_lane(commands, snapshot, skin, skin_state, lane, &notes);
+            });
         }
     }
     let clip_count = clips.into_iter().flatten().count();
@@ -111,43 +169,67 @@ fn push_document_judge_area(
     }
 }
 
+fn with_note_clip(
+    commands: &mut Vec<DrawCommand>,
+    skin: &SkinContext,
+    state: &crate::skin::SkinDrawState,
+    clip: Option<Rect>,
+    draw: impl FnOnce(&mut Vec<DrawCommand>),
+) {
+    let Some(rect) = clip else { return draw(commands) };
+    if rect.width <= 0.0 || rect.height <= 0.0 {
+        return;
+    }
+    let start = commands.len();
+    append_document_item(commands, skin, state, SkinRenderItem::PushClip { rect });
+    draw(commands);
+    if commands.len() == start + 1 {
+        commands.truncate(start);
+    } else {
+        append_document_item(commands, skin, state, SkinRenderItem::PopClip);
+    }
+}
+
 fn push_document_long_notes(
     commands: &mut Vec<DrawCommand>,
     snapshot: &RenderSnapshot,
     skin: &SkinContext,
     skin_state: &crate::skin::SkinDrawState,
     notes: &PreparedNoteLayout<'_>,
+    hidden_clips: &[Option<Rect>; LANE_COUNT],
     lane: Option<Lane>,
 ) {
     for body in &snapshot.visible_long_notes {
         if lane.is_some_and(|lane| body.lane != lane) {
             continue;
         }
-        let start = commands.len();
-        if let Some(rect) = notes.long_body_rect(body)
-            && let Some(item) = notes.body_item(body.lane, rect, body.mode, body.body_state)
-        {
-            append_document_item(commands, skin, skin_state, item);
-        }
+        with_note_clip(commands, skin, skin_state, hidden_clips[body.lane.index()], |commands| {
+            let start = commands.len();
+            if let Some(rect) = notes.long_body_rect(body)
+                && let Some(item) = notes.body_item(body.lane, rect, body.mode, body.body_state)
+            {
+                append_document_item(commands, skin, skin_state, item);
+            }
 
-        let note_height = notes.note_height(body.lane).unwrap_or(NOTE_HEIGHT);
-        if notes.show_front_cap(body.lane, body.body_state.is_processing())
-            && let Some(rect) = notes.note_rect(body.lane, body.head_y, note_height)
-            && let Some(item) =
-                notes.cap_item_for_state(body.lane, rect, body.mode, false, body.body_state)
-        {
-            append_document_item(commands, skin, skin_state, item);
-        }
-        if body
-            .show_tail_cap(snapshot.show_ln_tail_cap || notes.has_independent_tail_cap(body.lane))
-            && let Some(rect) = notes.note_rect(body.lane, body.tail_y, note_height)
-            && let Some(item) =
-                notes.cap_item_for_state(body.lane, rect, body.mode, true, body.body_state)
-        {
-            append_document_item(commands, skin, skin_state, item);
-        }
-        apply_draw_command_alpha_offset(&mut commands[start..], notes.alpha_offset());
-        apply_draw_command_alpha(&mut commands[start..], body.alpha);
+            let note_height = notes.note_height(body.lane).unwrap_or(NOTE_HEIGHT);
+            if notes.show_front_cap(body.lane, body.body_state.is_processing())
+                && let Some(rect) = notes.note_rect(body.lane, body.head_y, note_height)
+                && let Some(item) =
+                    notes.cap_item_for_state(body.lane, rect, body.mode, false, body.body_state)
+            {
+                append_document_item(commands, skin, skin_state, item);
+            }
+            if body.show_tail_cap(
+                snapshot.show_ln_tail_cap || notes.has_independent_tail_cap(body.lane),
+            ) && let Some(rect) = notes.note_rect(body.lane, body.tail_y, note_height)
+                && let Some(item) =
+                    notes.cap_item_for_state(body.lane, rect, body.mode, true, body.body_state)
+            {
+                append_document_item(commands, skin, skin_state, item);
+            }
+            apply_draw_command_alpha_offset(&mut commands[start..], notes.alpha_offset());
+            apply_draw_command_alpha(&mut commands[start..], body.alpha);
+        });
     }
 }
 

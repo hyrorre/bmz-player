@@ -132,7 +132,7 @@ pub struct SkinAttemptState {
     pub keys: SkinKeyState,
     /// [`SKIN_SOURCE_LN_UNDEFINED_BIT`] などのbit mask。Noneは譜面未確定。
     pub source_ln_profile_bits: Option<u8>,
-    /// 0=NORMAL, 1=PRACTICE, 2=AUTOPLAY, 3=AUTO BATTLE, 4=G-BATTLE。
+    /// 0=NORMAL, 1=PRACTICE, 2=AUTOPLAY, 3=AUTO BATTLE, 4=G-BATTLE, 5=LOCAL BATTLE。
     pub session_mode_index: Option<usize>,
     pub ghost_display: u8,
     pub hsfix_index: Option<usize>,
@@ -392,11 +392,196 @@ impl Default for SkinLogicalInputSnapshot {
     }
 }
 
+/// UI-facing state of the human second player, also available during selection.
+/// Includes no profile path, user ID, credentials or input bindings.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LocalBattleSnapshot {
+    /// Numeric ordinary SP personal records, in seat order. Zero is a valid score.
+    pub bests: [Option<u32>; 2],
+    /// Second player's ordinary SP records for the Result panel.
+    pub best_clear: Option<bmz_core::clear::ClearType>,
+    pub best_bp: Option<u32>,
+    pub name: String,
+    pub guest: bool,
+    pub fast_slow_threshold_enabled: bool,
+    pub gauge_type: i32,
+    pub gauge_auto_shift: i32,
+    pub bottom_shiftable_gauge: i32,
+    pub hsfix: i32,
+    pub auto_scratch: bool,
+    pub lane_cover: f32,
+    pub hidden: f32,
+    pub lift: f32,
+    pub sudden_enabled: bool,
+    pub hidden_enabled: bool,
+    pub lift_enabled: bool,
+    pub constant_enabled: bool,
+    pub visual_offset_ms: i32,
+    pub visual_offset_auto_adjust: bool,
+    pub hispeed: f32,
+    pub display_hispeed: f32,
+    pub floating: bool,
+    pub normal_hispeed_level: u8,
+    pub normal_base: bool,
+    pub target_green_number: u32,
+    pub duration_ms: i32,
+    pub now_bpm: f64,
+    pub changing: bool,
+    pub judge_area_key_y: [f32; 5],
+    pub judge_area_scratch_y: [f32; 5],
+    pub bar_lines: Vec<VisibleBarLine>,
+    pub bpm_lines: Vec<VisibleBarLine>,
+    pub stop_lines: Vec<VisibleBarLine>,
+    pub time_lines: Vec<VisibleBarLine>,
+    pub primary_auto_scratch: bool,
+    pub primary_failed: bool,
+    pub failed: bool,
+    pub aborted: bool,
+    pub clear: Option<bmz_core::clear::ClearType>,
+    pub graph: Option<Arc<ResultGraphSnapshot>>,
+}
+
+impl RenderSnapshot {
+    pub(crate) fn local_gauge_label(&self) -> &'static str {
+        if self.opponent.as_ref().is_some_and(|o| o.local.is_some()) {
+            LocalBattleSnapshot::GAUGE_LABELS
+                .get(self.gauge_type as usize)
+                .copied()
+                .unwrap_or_default()
+        } else {
+            ""
+        }
+    }
+}
+
+impl LocalBattleSnapshot {
+    /// Translate shared 1P skin refs. Explicit per-seat refs never change sides.
+    pub fn score_ref(id: i32) -> Option<i32> {
+        Some(match id {
+            150 | 170 => 20740,
+            121 | 151 | 271 => 20742,
+            152 | 172 => 20744,
+            108 | 128 | 153 => 20746,
+            20740..=20747 => id,
+            _ => return None,
+        })
+    }
+
+    /// Select compares records. Once play starts TARGET follows the other seat live.
+    pub fn score_number(&self, id: i32, scores: Option<[u32; 2]>) -> Option<i64> {
+        let id = Self::score_ref(id)?;
+        let side = (id & 1) as usize;
+        let target = scores.map_or(self.bests[1 - side], |s| Some(s[1 - side]));
+        match id {
+            20740 | 20741 => self.bests[side].map(i64::from),
+            20742 | 20743 => target.map(i64::from),
+            20744 | 20745 => Some(i64::from(scores?[side]) - i64::from(self.bests[side]?)),
+            20746 | 20747 => Some(i64::from(scores?[side]) - i64::from(target?)),
+            _ => None,
+        }
+    }
+
+    pub fn comparison_line(&self, side: usize, host: &str, scores: Option<[u32; 2]>) -> String {
+        let name = if side == 0 { &self.name } else { host };
+        let format_score = |id| {
+            let Some(value) = self.score_number(id + side as i32, scores) else {
+                return "---".to_owned();
+            };
+            if let Some(current) = scores {
+                format!("{value} ({:+})", i64::from(current[side]) - value)
+            } else {
+                value.to_string()
+            }
+        };
+        format!("MY BEST  {}    TARGET  {name}  {}", format_score(20740), format_score(20742))
+    }
+
+    pub(crate) const GAUGE_LABELS: [&'static str; 6] =
+        ["A-EASY", "EASY", "NORMAL", "HARD", "EX-HARD", "HAZARD"];
+
+    /// Option values shared by the load-time Lua VM and the draw-time resolver.
+    pub fn skin_number(&self, id: i32) -> Option<i32> {
+        let hs = (f64::from(self.display_hispeed) * 100.0).round().max(0.0) as i32;
+        let units = |v: f32| (v.clamp(0.0, 1.0) * 1000.0).round() as i32;
+        Some(match id {
+            11 => hs,
+            15 => units(self.effective_cover()),
+            317 => self.duration_ms,
+            3310 => hs / 100,
+            3311 => hs % 100,
+            3312 => self.duration_ms,
+            3313 => crate::skin::duration_to_green_number_ms(self.duration_ms),
+            3314 => units(self.effective_lift()),
+            3316 => units(self.effective_cover() + self.effective_lift()),
+            20710 => self.gauge_type,
+            20711 => self.gauge_auto_shift,
+            20712 => self.hsfix,
+            20713 => i32::from(self.auto_scratch),
+            20714 => i32::from(self.hidden_enabled) + 2 * i32::from(self.sudden_enabled),
+            20715 => self.visual_offset_ms,
+            20716 => i32::from(self.sudden_enabled),
+            20717 => i32::from(self.lift_enabled),
+            20718 => i32::from(self.hidden_enabled),
+            20719 => i32::from(self.constant_enabled),
+            20720 => i32::from(self.visual_offset_auto_adjust),
+            20721 => self.bottom_shiftable_gauge,
+            20722 => units(self.lane_cover),
+            20723 => units(self.lift),
+            20724 => units(self.hidden),
+            20725 => self.target_green_number as i32,
+            20726 => i32::from(self.normal_hispeed_level.clamp(1, 20)),
+            20727 => i32::from(self.normal_base),
+            20728 => i32::from(self.floating),
+            _ => return None,
+        })
+    }
+
+    pub fn skin_text(&self, id: i32) -> Option<String> {
+        let value = self.skin_number(id)?;
+        let labels: &[&str] = match id {
+            20710 => &Self::GAUGE_LABELS,
+            20711 => &["OFF", "CONTINUE", "HARD TO GROOVE", "BEST CLEAR", "SELECT TO UNDER"],
+            20712 => &["OFF", "START BPM", "MAX BPM", "MAIN BPM", "MIN BPM"],
+            20713 | 20716..=20720 => &["OFF", "ON"],
+            20714 => &["OFF", "HIDDEN+", "SUDDEN+", "HID+SUD"],
+            20715 => return Some(format!("{value:+} ms")),
+            20721 => &["A-EASY", "EASY", "NORMAL"],
+            20722..=20726 => return Some(value.to_string()),
+            20727 => &["CLASSIC", "NORMAL"],
+            20728 => &["OFF", "ON"],
+            _ => return None,
+        };
+        labels.get(value as usize).map(|label| label.to_string())
+    }
+
+    pub fn effective_lift(&self) -> f32 {
+        if self.lift_enabled { self.lift } else { 0.0 }
+    }
+
+    pub fn effective_cover(&self) -> f32 {
+        if self.sudden_enabled { self.lane_cover } else { 0.0 }
+    }
+}
+
+impl OpponentRenderSnapshot {
+    pub fn for_local_player(player: LocalBattleSnapshot) -> Self {
+        Self { gauge_type: player.gauge_type, local: Some(Box::new(player)), ..Default::default() }
+    }
+
+    /// Handicap charts with unequal maximum scores are exhibition games.
+    pub fn local_outcome(&self, ex_score: u32, total_notes: u32) -> Option<std::cmp::Ordering> {
+        (self.local.as_ref().is_some_and(|p| !p.aborted) && total_notes == self.total_notes)
+            .then(|| ex_score.cmp(&self.ex_score))
+    }
+}
+
 /// Battle session の表示専用2P状態。
 ///
 /// 主プレイヤーの保存スコアとは分離し、beatoraja の rival ref と2P timerへ公開する。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OpponentRenderSnapshot {
+    pub fast_slow_counts: FastSlowJudgeCounts,
+    pub local: Option<Box<LocalBattleSnapshot>>,
     pub combo: u32,
     pub max_combo: u32,
     pub ex_score: u32,

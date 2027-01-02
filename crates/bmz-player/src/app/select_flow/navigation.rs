@@ -559,6 +559,10 @@ impl WinitApp {
         if self.arena_refuses_ordinary_play() {
             return;
         }
+        if self.select.session_mode == SessionMode::LocalBattle {
+            self.show_local_battle_unavailable();
+            return;
+        }
         if self.select.course_builder.is_some() {
             self.show_select_course_builder_chart_required();
             return;

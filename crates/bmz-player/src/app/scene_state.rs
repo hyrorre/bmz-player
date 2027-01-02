@@ -94,7 +94,11 @@ pub(super) fn result_snapshot(summary: &ResultSummary, profile: &ProfileConfig) 
         assist_mine_mode: profile.play.assist.mine_mode as i64,
         assist_scroll_mode: profile.play.assist.scroll_mode as i64,
         assist_long_note_mode: profile.play.assist.long_note_mode as i64,
-        auto_scratch: profile.play.assist.auto_scratch,
+        auto_scratch: summary
+            .battle_opponent
+            .as_ref()
+            .and_then(|opponent| opponent.local.as_deref())
+            .map_or(profile.play.assist.auto_scratch, |player| player.primary_auto_scratch),
         score_history_id: summary.score_history_id,
         replay_saved: !summary.replay_path.is_empty()
             || summary.saved_replay_slots.iter().any(|saved| *saved),
@@ -248,7 +252,16 @@ impl WinitApp {
                 AppSceneSnapshot::Decide(snapshot)
             }
             AppViewState::Play => {
-                AppSceneSnapshot::Play(self.play.last_play_snapshot.clone().unwrap_or_default())
+                let mut snapshot = self.play.last_play_snapshot.clone().unwrap_or_default();
+                if let Some(other) = snapshot.opponent.as_mut()
+                    && let Some(player) = other.local.as_deref_mut()
+                {
+                    player.bests = self.play.battle_bests.map(|b| b.ex_score);
+                    snapshot.best_ex_score = player.bests[0];
+                    snapshot.target_ex_score = Some(other.ex_score);
+                    snapshot.effective_target_name = Some(player.name.clone());
+                }
+                AppSceneSnapshot::Play(snapshot)
             }
             AppViewState::Result => {
                 // `view_state` only returns Result when one of the result sources exists.
@@ -811,5 +824,6 @@ pub(super) const fn playback_overlay_suffix(
         SessionMode::Autoplay => Some("AUTOPLAY"),
         SessionMode::AutoplayBattle => Some("AUTO BATTLE"),
         SessionMode::GBattle => Some("G-BATTLE"),
+        SessionMode::LocalBattle => Some("LOCAL BATTLE"),
     }
 }

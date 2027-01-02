@@ -117,6 +117,27 @@ pub(super) fn load_initial_skin_textures(
                     path = %path.display(),
                     "startup asynchronous select skin load begin"
                 );
+                let mut select_load = frontend.select_lua_runtime_state(None);
+                let mode = session_mode_from_profile(&profile.play);
+                apply_session_mode_lua_load_state(
+                    &mut select_load,
+                    Some(crate::skin_extension::session_mode_index(mode)),
+                );
+                let player = (mode == SessionMode::LocalBattle)
+                    .then(|| crate::local_battle::LocalBattleState::new(app_paths, profile).player);
+                let local = player.as_ref().map(|p| {
+                    p.snapshot_for_source(
+                        profile.active_source_mode,
+                        profile.active_play_mode,
+                        profile.play.assist.auto_scratch,
+                    )
+                });
+                apply_local_battle_lua_load_state(
+                    &mut select_load,
+                    SkinKind::Select,
+                    local.as_ref(),
+                    player.as_ref().map_or("", |p| arrange_option_from_profile(p.random).as_str()),
+                );
                 spawn_skin_decode(
                     pipeline,
                     SkinDecodeRequest::new(
@@ -127,7 +148,7 @@ pub(super) fn load_initial_skin_textures(
                         active_select_files.clone(),
                         lua_runtime_state_with_mode(
                             lua_runtime_state_with_skin_settings(
-                                frontend.select_lua_runtime_state(None),
+                                select_load,
                                 &skin.select_offsets,
                                 skin.numeric(SkinSlot::Select),
                             ),
@@ -378,6 +399,20 @@ pub(super) fn frontend_skin_load(
     } else {
         frontend.lua_runtime_state(None)
     };
+    if matches!(kind, SkinKind::Select | SkinKind::Decide)
+        && let Some(chart) = frontend_chart
+    {
+        apply_session_mode_lua_load_state(
+            &mut runtime_state,
+            chart.skin_attempt.session_mode_index,
+        );
+        apply_local_battle_lua_load_state(
+            &mut runtime_state,
+            kind,
+            chart.opponent.as_ref().and_then(|other| other.local.as_deref()),
+            &chart.arrange_2p,
+        );
+    }
     if kind == SkinKind::Select {
         apply_judge_rank_lua_load_state(
             &mut runtime_state,
@@ -445,6 +480,14 @@ pub(super) fn conversion_buttons_for_profile(
     double: DoubleOption,
 ) -> bmz_render::snapshot::SkinConversionButtons {
     let play = &profile.play;
+    if session_mode_from_profile(play) == SessionMode::LocalBattle {
+        return bmz_render::snapshot::SkinConversionButtons {
+            index: 3,
+            auto_scratch: play.assist.auto_scratch,
+            pattern: 0,
+            scratch_type: play.seven_to_nine_type.value(),
+        };
+    }
     let index = crate::skin_extension::key_mode_convert_index(play.key_mode_conversion, double);
     bmz_render::snapshot::SkinConversionButtons {
         index,

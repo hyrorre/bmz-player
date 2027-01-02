@@ -203,6 +203,27 @@ fn populate_session_playfield(
             session.constant_enabled,
         ),
     );
+    if let Some(other) = session.local_player() {
+        let mut view = super::projection::PlayfieldView::from(other);
+        view.opponent_layout = Some(session.key_modes().layout());
+        let other_cache = PlayRenderSnapshotCache::from_chart(&other.chart);
+        if let Some(opponent) = &mut snapshot.opponent {
+            opponent.end_of_note_elapsed_ms =
+                end_of_note_elapsed_ms(chart_now, other_cache.end_of_note_time);
+        }
+        populate_visible_playfield(
+            snapshot,
+            &view,
+            chart_now,
+            &other_cache,
+            ScrollPosition::new(
+                &other.chart,
+                &other.timing_map,
+                lane_render_time(other, chart_now),
+                other.constant_enabled,
+            ),
+        );
+    }
 }
 
 pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
@@ -280,8 +301,15 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         .collect();
     let opponent = session.opponent.display_state(session.scored_total_notes).map(|opponent| {
         OpponentRenderSnapshot {
+            local: super::display::local_battle_snapshot(session, chart_now, None),
             full_combo_elapsed_ms: opponent.full_combo_elapsed_ms(chart_now),
-            end_of_note_elapsed_ms: end_of_note_elapsed_ms(chart_now, cache.end_of_note_time),
+            // The full snapshot and the projected view each have a second
+            // chart cache. The common state has only the 1P chart here.
+            end_of_note_elapsed_ms: if session.local_player().is_some() {
+                None
+            } else {
+                end_of_note_elapsed_ms(chart_now, cache.end_of_note_time)
+            },
             gauge_increase_elapsed_ms: optional_skin_timer_elapsed_ms(
                 chart_now,
                 opponent.gauge_increase_started_at,
@@ -373,7 +401,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         ) as f32,
         past_notes: session.score.past_notes,
         judge_counts: display_judge_counts(session),
-        fast_slow_counts: display_fast_slow_counts(session),
+        fast_slow_counts: display_fast_slow_counts(&session.score),
         gauge: session.gauge.current().value,
         gauge_type: session.gauge.current().definition.gauge_type as i32,
         gauge_graph_points,
@@ -402,7 +430,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         note_display_duration_ms,
         hidden_cover: session.hidden_cover,
         skin_offsets: skin_offsets_from_session(session, chart_now, play_elapsed_time),
-        scratch_motion: Some((play_elapsed_time, session.scratch_motion)),
+        scratch_motion: Some((play_elapsed_time, session.display_scratch_motion())),
         analog_rotation: Default::default(),
         now_bpm,
         min_bpm: cache.min_bpm,
@@ -499,8 +527,9 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         bpm_guide: session.assist.bpm_guide,
         judge_area_key_y: [0.0; 5],
         judge_area_scratch_y: [0.0; 5],
-        score_save_enabled: !(session.autoplay.as_ref().is_some_and(|autoplay| autoplay.is_full())
-            || session.replay_player.is_some() && session.replay_lane_mask.is_none())
+        score_save_enabled: session.local_player().is_none()
+            && !(session.autoplay.as_ref().is_some_and(|autoplay| autoplay.is_full())
+                || session.replay_player.is_some() && session.replay_lane_mask.is_none())
             && session.result_assist().score_update_enabled(),
         course_stage: None,
         course_titles: Default::default(),
@@ -571,7 +600,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         music_end_elapsed_ms: None,
         result_settled_elapsed_ms: result_settled_elapsed_ms(
             chart_now,
-            session.natural_result_settled_at,
+            session.settled_timer(),
             session.audio_clock.playback_rate_percent(),
         ),
         gauge_increase_elapsed_ms: optional_skin_timer_elapsed_ms(
@@ -637,6 +666,24 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         chart_miss_text_elapsed_ms: None,
         chart_text_overlay: false,
     };
+    if let Some(other) = session.local_player() {
+        use bmz_gameplay::session::second_player_lane;
+        snapshot.auto_note_lanes[Lane::Scratch2.index()] =
+            other.auto_scratch_lanes[Lane::Scratch.index()];
+        snapshot.recent_inputs.extend(
+            other.recent_inputs.iter().map(|input| DisplayInput {
+                lane: second_player_lane(input.lane),
+                time: input.time,
+            }),
+        );
+        snapshot.recent_judgements.extend(other.recent_display_judgements.iter().map(|event| {
+            let mut display =
+                display_judgement(&event.judgement, event.combo, event.display_time, false);
+            display.lane = second_player_lane(display.lane);
+            display
+        }));
+        super::timers::PlaySkinTimers::from_session(session).apply(&mut snapshot);
+    }
     apply_chart_text(
         &mut snapshot,
         &session.chart,
@@ -686,6 +733,12 @@ pub fn update_render_snapshot_play_options(
     snapshot.show_hidden_notes = session.show_hidden_notes;
     snapshot.judge_timing_offset_ms = judge_timing_offset_ms(session);
     snapshot.judge_timing_auto_adjust = session.input_offset_auto_adjust_enabled;
+    if let Some(opponent) = &mut snapshot.opponent
+        && session.local_player().is_some()
+    {
+        opponent.local =
+            super::display::local_battle_snapshot(session, chart_now, opponent.local.take());
+    }
 }
 
 fn judge_timing_offset_ms(session: &GameSession) -> i32 {

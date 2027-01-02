@@ -166,6 +166,7 @@ S-RANDOM 等逐个分配音符的排列，可能使谱面与原本形状差异�
 | AUTOPLAY | 自动演奏。不保存成绩 |
 | AUTOPLAY BATTLE | 在对战画面中自动演奏。不保存成绩 |
 | [G-BATTLE](09-features.md#g-battle) | 以已保存的回放或 IR 成绩为对手进行对战 |
+| [LOCAL BATTLE](09-features.md#local-battle) | 两人在同一台电脑上游玩同一张 5 键或 7 键谱面。 |
 
 选择 AUTOPLAY 或 AUTOPLAY BATTLE 开始游玩后，返回选曲画面时会恢复为 NORMAL。PRACTICE 和 G-BATTLE 会保持不变。
 如果皮肤的选曲画面带有 AUTO 或 PRACTICE 按钮，按钮只对这一次开始生效，不会改变此设置。
@@ -174,6 +175,7 @@ S-RANDOM 等逐个分配音符的排列，可能使谱面与原本形状差异�
 
 以下游玩不会保存成绩、通关记录和回放，也不会提交到 IR：
 
+- LOCAL BATTLE
 - 自动演奏、回放播放、练习
 - 转换了按键数的游玩（如以 9 键玩 7 键谱面）
 

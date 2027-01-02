@@ -47,7 +47,7 @@ pub fn schedule_keysounds(session: &mut GameSession, audio: &mut dyn AudioSchedu
         });
     }
     for event in pending {
-        if session.play_end_reached() || session.apply_play_end_request(false) {
+        if session.play_end_reached() || session.apply_mid_frame_play_end_request(false) {
             break;
         }
         let note_id = event.note_id;

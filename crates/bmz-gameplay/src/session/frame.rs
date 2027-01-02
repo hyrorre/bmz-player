@@ -141,6 +141,54 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         super::latency::begin_advance();
     }
     let times = compute_frame_times(session);
+    if DEVICE_INPUT && session.opponent.local.is_some() {
+        return super::local_battle::advance_local_battle(session, audio, times);
+    }
+    let mut update = begin_player::<DEVICE_INPUT>(session, audio, times);
+    update.score_through(session, audio, times.audio_now, update.score_now);
+    finish_player(session, audio, times, update, true)
+}
+
+/// Device collection and presentation run once per wake, even when the two
+/// local judges need several shared scoring boundaries in between.
+pub(super) struct PlayerUpdate {
+    playing: bool,
+    scoring_was_open: bool,
+    pub(super) score_now: TimeUs,
+    cutoff: Option<TimeUs>,
+    judgements: Vec<JudgementEvent>,
+}
+
+impl PlayerUpdate {
+    pub(super) fn score_through(
+        &mut self,
+        session: &mut GameSession,
+        audio: &mut dyn AudioScheduler,
+        audio_now: TimeUs,
+        score_now: TimeUs,
+    ) {
+        if !self.playing || session.scoring_closed_at.is_some() {
+            return;
+        }
+        advance_scoring(
+            session,
+            audio_now,
+            score_now,
+            self.cutoff,
+            ScoringTarget::Primary {
+                audio: Some(audio),
+                output: ScoringOutput::Playback(&mut self.judgements),
+                idle: None,
+            },
+        );
+    }
+}
+
+pub(super) fn begin_player<const DEVICE_INPUT: bool>(
+    session: &mut GameSession,
+    audio: &mut dyn AudioScheduler,
+    times: FrameTimes,
+) -> PlayerUpdate {
     let scoring_was_open = session.scoring_closed_at.is_none();
     for comparison in &mut session.comparisons {
         comparison.frame_judgements.clear();
@@ -151,8 +199,11 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         sync_input_timestamp_anchor(session);
     }
     rebase_pre_ready_visual_times(session, times.audio_now);
-    update_scratch_angle_phase_for_frame(session, times.audio_now, !DEVICE_INPUT);
-    let mut judgements = Vec::new();
+    update_scratch_angle_phase_for_frame(
+        session,
+        times.audio_now,
+        !DEVICE_INPUT && !session.opponent.local_secondary,
+    );
 
     if session.state == PlayState::Ready && times.audio_now.0 < 0 {
         if DEVICE_INPUT {
@@ -172,8 +223,15 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         schedule_chart_audio(session, times.audio_schedule_until, audio);
     }
 
-    session.apply_play_end_request(false);
-    if session.state == PlayState::Playing {
+    session.apply_mid_frame_play_end_request(false);
+    let mut update = PlayerUpdate {
+        playing: session.state == PlayState::Playing,
+        scoring_was_open,
+        score_now: times.audio_now,
+        cutoff: None,
+        judgements: Vec::new(),
+    };
+    if update.playing {
         let full_replay = session.replay_player.is_some() && session.replay_lane_mask.is_none();
         let cutoff =
             session.recorded_replay_end().map(|end| end.scored_through.unwrap_or(end.ended_at));
@@ -185,27 +243,29 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
             }
         }
         let score_now = primary_score_time(session, times.audio_now);
-        let score_now = cutoff.map_or(score_now, |end| end.min(score_now));
+        update.score_now = cutoff.map_or(score_now, |end| end.min(score_now));
+        update.cutoff = cutoff;
 
         if session.scoring_closed_at.is_some() {
             // 採点確定後も、キー表示・キー音・skin入力イベントは従来どおり進める。
             present_inputs_after_scoring_closed(session, times.audio_now);
-            comparison::after_primary_settlement(session, score_now, cutoff);
-        } else {
-            advance_scoring(
-                session,
-                times.audio_now,
-                score_now,
-                cutoff,
-                ScoringTarget::Primary {
-                    audio: Some(audio),
-                    output: ScoringOutput::Playback(&mut judgements),
-                    idle: None,
-                },
-            );
+            comparison::after_primary_settlement(session, update.score_now, cutoff);
         }
+    }
+    update
+}
+
+pub(super) fn finish_player(
+    session: &mut GameSession,
+    audio: &mut dyn AudioScheduler,
+    times: FrameTimes,
+    update: PlayerUpdate,
+    shared_bgm_done: bool,
+) -> SessionFrame {
+    let PlayerUpdate { playing, scoring_was_open, score_now, cutoff, judgements } = update;
+    if playing {
         update_failed_state_from_gauge(session);
-        session.apply_play_end_request(false);
+        session.apply_mid_frame_play_end_request(false);
         if !session.play_end_reached() && session.chart.metadata.conditional.is_some() {
             schedule_chart_audio(session, times.audio_schedule_until, audio);
         }
@@ -217,7 +277,7 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         update_full_combo_timer(session, &judgements);
         if !session.play_end_reached() {
             advance_battle_opponent(session, times.audio_now, cutoff);
-            session.apply_play_end_request(true);
+            session.apply_mid_frame_play_end_request(true);
         }
 
         if let Some(end) =
@@ -241,7 +301,10 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         }
         let finish_clock =
             if session.scoring_closed_at.is_some() { times.audio_now } else { score_now };
-        if session.state == PlayState::Playing && playback_deadline_passed(session, finish_clock) {
+        if session.state == PlayState::Playing
+            && shared_bgm_done
+            && playback_deadline_passed(session, finish_clock)
+        {
             if session.judge.is_exhausted(&session.chart) {
                 session.state = PlayState::Finished;
             } else if session.timing_map.bpm_reflection_at(times.audio_now).is_some() {
@@ -277,6 +340,10 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         if let Some(rival) = &mut session.opponent.independent {
             super::conditional::finalize_defaults(&rival.chart, &mut rival.conditional, end);
         }
+        // The ending still renders key beams and judgement history.
+        apply_auto_key_release(session, times.audio_now);
+        update_recent_inputs(session, &[], times.audio_now);
+        update_recent_judgements(session, &[], times.audio_now);
     }
     super::conditional::settle_auto_scratch(session);
 
@@ -361,7 +428,9 @@ fn advance_scoring(
                         idle.and_then(|_| replay.scoring_times_through(step.until, cutoff).last());
                     let mut ticks = replay.scoring_times_through(step.until, cutoff).peekable();
                     while let Some(time) = ticks.next() {
-                        if session.play_end_reached() || session.apply_play_end_request(false) {
+                        if session.play_end_reached()
+                            || session.apply_mid_frame_play_end_request(false)
+                        {
                             return;
                         }
                         score_primary_at(session, time, true, &step, output);
@@ -408,7 +477,7 @@ fn advance_scoring(
                 if let Some(audio) = audio.as_deref_mut() {
                     schedule_chart_audio(session, TimeUs(at.0.saturating_sub(1)), audio);
                 }
-                if session.apply_play_end_request(false) {
+                if session.apply_mid_frame_play_end_request(false) {
                     return;
                 }
                 super::conditional::evaluate(session, at);
@@ -432,7 +501,7 @@ fn advance_scoring(
                     rival.conditional.legacy_end_held = false;
                 }
                 let Some(at) = step.branch else { return };
-                if session.play_end_reached() || session.apply_play_end_request(false) {
+                if session.play_end_reached() || session.apply_mid_frame_play_end_request(false) {
                     return;
                 }
                 let rival = session.opponent.independent.as_mut().unwrap();
@@ -989,7 +1058,7 @@ fn score_battle_opponent_through(
     if hold_back {
         session.opponent.independent.as_mut().unwrap().conditional.legacy_poll_through = false;
     }
-    while !session.play_end_reached() && !session.apply_play_end_request(false) {
+    while !session.play_end_reached() && !session.apply_mid_frame_play_end_request(false) {
         let time = match &mut ticks {
             Some(ticks) => ticks.next(),
             None => next_battle_opponent_time(
@@ -1631,7 +1700,8 @@ fn playback_deadline_passed(session: &GameSession, audio_now: TimeUs) -> bool {
 /// 一度採点を閉じたセッションは、その後のオフセット変更や時計によらず確定のまま扱う。
 /// 未確定のセッションでは [`natural_result_settled`] の条件を `audio_now` で確認する。
 pub fn result_is_settled(session: &GameSession, audio_now: TimeUs) -> bool {
-    session.scoring_closed_at.is_some() || natural_result_settled(session, audio_now)
+    (session.scoring_closed_at.is_some() || natural_result_settled(session, audio_now))
+        && session.local_player().is_none_or(|other| result_is_settled(other, audio_now))
 }
 
 /// 通常完走で、最終ノーツに対する Poor / Empty Poor / Mine の SLOW 側受付が終わり、

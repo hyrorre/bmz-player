@@ -168,6 +168,25 @@ fn decide_scene_entry_reload_passes_the_selected_chart_to_lua_skins() {
     let (_, result) = decide(&mut pipeline, Some(&branched), Some(100));
     assert_eq!(result.unwrap().document.name, "255,192,0|HYPER12 ★12 J100 | 472 ms | 283");
 
+    let mut local = decide_snapshot("HYPER", "12", "★12");
+    local.skin_attempt.session_mode_index = Some(5);
+    local.opponent = Some(bmz_render::snapshot::OpponentRenderSnapshot::for_local_player(
+        bmz_render::snapshot::LocalBattleSnapshot {
+            guest: true,
+            auto_scratch: true,
+            ..Default::default()
+        },
+    ));
+    let (state, result) = decide(&mut pipeline, Some(&local), None);
+    assert_eq!(result.unwrap().document.name, "255,192,0|HYPER12 ★12");
+    assert_ne!(state.option_values.get(&34), Some(&true));
+    assert!(state.option_values[&20700] && state.option_values[&20703]);
+    assert!(!state.option_values[&20730] && state.option_values[&20731]);
+    for values in [&state.event_index_values, &state.number_values] {
+        assert_eq!(values[&1970], 0);
+        assert_eq!(values[&20702], 5);
+    }
+
     // The difficulty is a document dependency, so a different chart reloads.
     let unknown = decide_snapshot("", "", "");
     let (state, result) = decide(&mut pipeline, Some(&unknown), None);

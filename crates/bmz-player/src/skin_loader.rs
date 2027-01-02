@@ -143,8 +143,21 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: InputKeyMode) -> Pla
     }
 }
 
+// Relative data paths can resolve to a user skin of the same name.
+// Only fall back for the actual bundled files.
+fn is_local_battle_skin(paths: &AppPaths, path: &str) -> bool {
+    paths.resolve_path_ref(path).is_ok_and(|resolved| {
+        let root = paths.default_skin_root();
+        ["battle5.json", "battle7.json"]
+            .iter()
+            .any(|name| crate::paths::same_path(&resolved, &root.join(name)))
+    })
+}
+
 /// Battle SessionMode では source 5K/7K/24K の専用スロットを使う。
-/// 専用スロットが未設定なら 5K/7K は通常スロット、24K は両側を表示する標準 BATTLE を使う。
+/// 専用スロットが未設定なら LOCAL BATTLE と 24K は両側を表示する標準 BATTLE を使う。
+/// 5K/7K の AUTOPLAY BATTLE と G-BATTLE は、同梱の LOCAL 専用スキンを
+/// 明示的に選んだ場合も未設定時と同様に通常スロットへ戻る。
 /// それ以外のキーモードも通常スロットを使う。
 pub fn play_skin_selection_for_session(
     skin: &SkinConfig,
@@ -154,14 +167,30 @@ pub fn play_skin_selection_for_session(
     if !session_mode.uses_battle_skin() {
         return play_skin_selection_for(skin, key_mode);
     }
+    const LOCAL_5: &str = "resource:skins/default/battle5.json";
+    const LOCAL_7: &str = "resource:skins/default/battle7.json";
+    let local_only = |path: &str| {
+        if session_mode == SessionMode::LocalBattle {
+            return false;
+        }
+        let path = path.trim();
+        if matches!(path, "" | LOCAL_5 | LOCAL_7) {
+            return true;
+        }
+        resolve_app_paths().is_ok_and(|paths| is_local_battle_skin(&paths, path))
+    };
     match key_mode {
         InputKeyMode::K5 => {
-            if skin.battle5.trim().is_empty() {
+            if local_only(&skin.battle5) {
                 play_skin_selection_for(skin, InputKeyMode::K5)
             } else {
                 PlaySkinSelection {
                     key_mode: InputKeyMode::K5,
-                    path: skin.battle5.as_str(),
+                    path: if skin.battle5.trim().is_empty() {
+                        LOCAL_5
+                    } else {
+                        skin.battle5.as_str()
+                    },
                     options: &skin.battle5_options,
                     files: &skin.battle5_files,
                     offsets: &skin.battle5_offsets,
@@ -170,12 +199,16 @@ pub fn play_skin_selection_for_session(
             }
         }
         InputKeyMode::K7 => {
-            if skin.battle7.trim().is_empty() {
+            if local_only(&skin.battle7) {
                 play_skin_selection_for(skin, InputKeyMode::K7)
             } else {
                 PlaySkinSelection {
                     key_mode: InputKeyMode::K7,
-                    path: skin.battle7.as_str(),
+                    path: if skin.battle7.trim().is_empty() {
+                        LOCAL_7
+                    } else {
+                        skin.battle7.as_str()
+                    },
                     options: &skin.battle7_options,
                     files: &skin.battle7_files,
                     offsets: &skin.battle7_offsets,

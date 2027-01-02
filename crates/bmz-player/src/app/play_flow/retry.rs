@@ -90,6 +90,14 @@ impl WinitApp {
             );
             return;
         }
+        // Entering practice from a local result needs a configuration phase
+        // and its own preload, even when the user requested the same layout.
+        if self.result.last_play_session_mode == SessionMode::LocalBattle
+            && self.retry_session_mode().is_practice()
+        {
+            self.enter_practice(chart_id, Default::default());
+            return;
+        }
         let mut options = match mode {
             ResultRetryMode::SameArrange => self.result_retry_same_arrange_options(),
             ResultRetryMode::DifferentArrange => self.result_retry_different_arrange_options(),
@@ -105,6 +113,7 @@ impl WinitApp {
         self.audio.draining_audio = None;
         if let Some(cache) = self.play.play_media_cache.take()
             && cache.chart_id == chart_id
+            && self.same_battle_players()
         {
             self.start_retry_preload(chart_id, options.clone(), cache, mode);
             self.begin_preloaded_play_scene(chart_id, options);
@@ -155,17 +164,47 @@ impl WinitApp {
         }
     }
 
+    // An explicit switch into or out of LOCAL on Result changes the match.
+    // An AUTO button start from LOCAL keeps its one-shot mode on retry.
+    fn retry_session_mode(&self) -> SessionMode {
+        let played = self.result.last_play_session_mode;
+        let selected = self.select.session_mode;
+        if played == SessionMode::LocalBattle
+            || (selected == SessionMode::LocalBattle && !self.play.started_with_local_setting)
+        {
+            selected
+        } else {
+            played
+        }
+    }
+
+    // A local match has an independent second SP chart. Recreate both the
+    // chart and its options after changing mode or opponent in Result.
+    fn same_battle_players(&self) -> bool {
+        match (self.result.last_play_session_mode, self.retry_session_mode()) {
+            (SessionMode::LocalBattle, SessionMode::LocalBattle) => {
+                self.play.last_player2_profile.as_ref().map(|(id, created)| (id.as_str(), *created))
+                    == self.local_battle.player.participant()
+            }
+            (SessionMode::LocalBattle, _) | (_, SessionMode::LocalBattle) => false,
+            _ => true,
+        }
+    }
+
     /// Options of a retry: the current settings, in the session mode that was played. The
     /// SESSION MODE setting may differ (AUTO / PRACTICE buttons).
     fn retry_start_options(&self) -> PlayStartOptions {
-        let mut options = self.play_start_options();
-        options.session_mode = self.result.last_play_session_mode;
-        options.autoplay = options.session_mode.primary_autoplay();
-        options
+        self.play_start_options_for_mode(
+            self.boot.profile_config.play.freq_semitones,
+            self.retry_session_mode(),
+        )
     }
 
     pub(super) fn result_retry_same_arrange_options(&self) -> PlayStartOptions {
         let mut options = self.retry_start_options();
+        if !self.same_battle_players() {
+            return options;
+        }
         options.battle_target = self.play.last_battle_target.clone();
         if let Some(finished) = &self.result.finished_play {
             apply_result_retry_same_arrange(&mut options, finished);
@@ -175,6 +214,9 @@ impl WinitApp {
 
     pub(super) fn result_retry_different_arrange_options(&self) -> PlayStartOptions {
         let mut options = self.retry_start_options();
+        if !self.same_battle_players() {
+            return options;
+        }
         options.battle_target = self.play.last_battle_target.clone();
         if let Some(applied) =
             self.result.finished_play.as_ref().map(|finished| &finished.applied_arrange)
@@ -186,6 +228,9 @@ impl WinitApp {
 
     pub(super) fn active_play_retry_options(&self, mode: ResultRetryMode) -> PlayStartOptions {
         let mut options = self.retry_start_options();
+        if !self.same_battle_players() {
+            return options;
+        }
         options.battle_target = self.play.last_battle_target.clone();
         let saved = self
             .play
@@ -433,12 +478,13 @@ impl WinitApp {
     }
 
     /// Handles a fresh E3 press before READY. While loading, only one request is kept.
-    pub(super) fn handle_pre_start_rearrange_press(&mut self, e3_pressed_edge: bool) {
-        match pre_start_rearrange_action(
-            e3_pressed_edge,
-            self.play.play_e2_held,
-            self.pre_start_rearrange_scene(),
-        ) {
+    pub(super) fn handle_pre_start_rearrange_press(
+        &mut self,
+        e3_pressed_edge: bool,
+        e2_held: bool,
+    ) {
+        match pre_start_rearrange_action(e3_pressed_edge, e2_held, self.pre_start_rearrange_scene())
+        {
             PreStartRearrangeAction::Ignore => {}
             PreStartRearrangeAction::Defer => {
                 self.play.pre_start_rearrange_requested = true;
@@ -486,6 +532,7 @@ impl WinitApp {
             tracing::warn!("quick retry ignored without previous chart id");
             return false;
         };
+        self.commit_player2_lane();
         let mut options = self.active_play_retry_options(mode);
         if !self.prepare_session_mode_or_show_error(chart_id, &mut options) {
             return false;
@@ -494,7 +541,11 @@ impl WinitApp {
         if options.chart_zero_time == TimeUs(0) {
             options.chart_zero_time = self.play_skin_playstart_offset();
         }
-        let media = self.take_play_media_cache_from_active(chart_id, mode);
+        let media = if self.same_battle_players() {
+            self.take_play_media_cache_from_active(chart_id, mode)
+        } else {
+            None
+        };
         // Helper play-end and the OBS lifecycle are decided separately (see quick_retry_notices).
         let notices = quick_retry_notices(origin);
         if notices.helper_play_end {

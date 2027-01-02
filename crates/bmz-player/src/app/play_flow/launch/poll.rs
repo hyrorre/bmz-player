@@ -37,19 +37,8 @@ impl WinitApp {
             if let Some(start) = &mut self.play.pending_play_start
                 && start.chart_id == pending.chart_id
             {
-                let visual = &mut start.visual_input;
-                let input = &self.boot.profile_config.input;
-                visual.binding = crate::config::play::lane_binding_for_chart_with_slots(
-                    input,
-                    start.key_modes.input(),
-                    slots,
-                );
-                self.play.play_option_input = Some(PlayOptionInput::new(
-                    start.key_modes.input(),
-                    visual.binding.clone(),
-                    input,
-                    slots,
-                ));
+                self.play.play_option_input =
+                    Some(start.refresh_input_bindings(&self.boot.profile_config.input, slots));
                 self.sync_play_control_holds_from_pressed_controls();
             }
         }
@@ -291,7 +280,7 @@ impl WinitApp {
         else {
             return;
         };
-        let modes = prepared.chart.metadata.key_modes;
+        let modes = prepared.key_modes();
         let mode_changed = pending.key_modes != modes;
         let input_changed = pending.key_modes.input() != modes.input();
         let skin_changed = self.play.last_play_snapshot.as_ref().is_some_and(|snapshot| {
@@ -358,9 +347,17 @@ impl WinitApp {
                 pending.resolve_key_modes(modes, &self.boot.profile_config, gamepad_slots)
             {
                 self.play.play_option_input = Some(input);
+                if let Some(options) = &initialize {
+                    let actions = pending.local_lane.take().map(|lane| lane.actions);
+                    pending.initialize_player2(snapshot, &self.boot.profile_config, options);
+                    if let (Some(second), Some(actions)) = (&mut pending.local_lane, actions) {
+                        second.actions = actions;
+                    }
+                }
             }
             pending.rebase_lane_to_prepared_chart(
                 &prepared.chart,
+                prepared.opponent_chart.as_deref(),
                 snapshot,
                 &self.boot.profile_config,
                 &app_config,
@@ -409,6 +406,9 @@ impl WinitApp {
             let mut updated = snapshot.clone();
             (updated.skin_attempt, updated.best_ex_score) =
                 self.queue_play_skin_for_chart(chart_id, &options, None, Some(prepared));
+            if let Some(player) = updated.opponent.as_mut().and_then(|o| o.local.as_deref_mut()) {
+                player.bests = self.play.battle_bests.map(|b| b.ex_score);
+            }
             self.reload_decide_skin_for_chart(&updated, false);
             self.request_scene_skin(SkinKind::Decide);
             if let Some(decide) = &mut self.play.pending_decide {
@@ -449,6 +449,7 @@ impl WinitApp {
 
     /// Cancel the unstarted chart without discarding completed course stages.
     pub(super) fn clear_pending_play_start(&mut self) {
+        self.commit_player2_lane();
         if !self.commit_active_play_lane_state_to_profile() {
             self.commit_pending_play_lane_state_to_profile();
         }
@@ -534,13 +535,24 @@ impl WinitApp {
     /// Fresh play options at an explicit FREQ. Course starts pass the course-
     /// adjusted FREQ so a DAN course never inherits the save-disabling flag.
     pub(super) fn play_start_options_with_freq(&self, freq_semitones: i8) -> PlayStartOptions {
+        self.play_start_options_for_mode(freq_semitones, self.effective_start_mode())
+    }
+
+    pub(super) fn effective_start_mode(&self) -> SessionMode {
+        self.select.session_mode_once.unwrap_or(self.select.session_mode)
+    }
+
+    pub(super) fn play_start_options_for_mode(
+        &self,
+        freq_semitones: i8,
+        session_mode: SessionMode,
+    ) -> PlayStartOptions {
         // beatoraja assigns a 24-bit seed even to NORMAL/MIRROR. Generate both
         // sides here so preload, retry, replay and IR all observe one stable pair.
         let option_seeds = crate::random_option_seed::RandomOptionSeeds::fresh(true);
         let random_trainer_seed = self.select.random_trainer.arrange_seed(option_seeds.p1);
         let seed = self.boot.profile_config.cli_seed();
         let cli_auto_scratch = self.boot.profile_config.cli_auto_scratch();
-        let session_mode = self.select.session_mode_once.unwrap_or(self.select.session_mode);
         let mut options = PlayStartOptions {
             score_save_disabled: cli_auto_scratch,
             session_mode,
@@ -571,6 +583,9 @@ impl WinitApp {
             lr2_placement: crate::screens::play_session::Lr2PlacementMode::Auto,
             ..Default::default()
         };
+        if options.session_mode == SessionMode::LocalBattle {
+            self.apply_local_battle_options(&mut options);
+        }
         if let Some(seed) = seed {
             options.fix_seed(seed);
         }

@@ -5,6 +5,7 @@ pub(in crate::ui) fn build_profile_settings_panel(
     context: ProfileSettingsPanelContext<'_>,
 ) -> ProfileSettingsPanelActions {
     let ProfileSettingsPanelContext {
+        player2,
         app_paths,
         profile,
         app_config,
@@ -59,7 +60,7 @@ pub(in crate::ui) fn build_profile_settings_panel(
     );
     build_profile_volume_section(ui, &mut section);
     build_mode_section(ui, &mut section);
-    build_profile_play_section(ui, &mut section);
+    build_profile_play_section(ui, app_paths, &mut section, player2);
     build_profile_assist_section(ui, &mut section);
     build_profile_play_details_section(ui, &mut section);
     build_profile_display_section(ui, &mut section);
@@ -112,6 +113,7 @@ mod tests {
                 build_profile_settings_panel(
                     ui,
                     ProfileSettingsPanelContext {
+                        player2: None,
                         app_paths: &data.paths,
                         profile: &mut profile,
                         app_config: &mut app_config,
@@ -191,6 +193,7 @@ mod tests {
                     build_profile_settings_panel(
                         ui,
                         ProfileSettingsPanelContext {
+                            player2: None,
                             app_paths: &data.paths,
                             profile,
                             app_config: &mut app_config,
@@ -313,6 +316,7 @@ mod tests {
                     build_profile_settings_panel(
                         ui,
                         ProfileSettingsPanelContext {
+                            player2: None,
                             app_paths: &data.paths,
                             profile: &mut profile,
                             app_config: &mut app_config,

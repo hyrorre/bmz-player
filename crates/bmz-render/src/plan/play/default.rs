@@ -45,16 +45,7 @@ pub(super) fn push_default_playfield(
             &snapshot.skin_offsets,
         );
     }
-    push_play_aux_lines(
-        commands,
-        skin,
-        skin_state,
-        snapshot,
-        snapshot.layout_key_mode(),
-        layout.board,
-        snapshot.lift,
-        &snapshot.skin_offsets,
-    );
+    push_play_aux_lines(commands, skin, skin_state, snapshot, layout.board, None);
     push_judge_line(skin.manifest(), commands, layout.board, snapshot.lift);
     push_lane_cover(commands, snapshot, layout.board);
 }

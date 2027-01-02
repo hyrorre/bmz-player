@@ -103,8 +103,9 @@ use crate::screens::play_loop::{
 };
 use crate::screens::play_session::{AppliedArrange, PreparedPlayChart};
 use crate::screens::play_snapshot::{
-    BgaFrameCatalog, apply_fast_slow_display_filter, apply_prepared_chart_to_render_snapshot,
-    bga_texture_id, build_render_snapshot_with_target_and_bga_frames_cached, display_bga_frame,
+    BgaFrameCatalog, apply_player_fast_slow_display_filter,
+    apply_prepared_chart_to_render_snapshot, bga_texture_id,
+    build_render_snapshot_with_target_and_bga_frames_cached, display_bga_frame,
 };
 use crate::screens::play_start::{
     PlayStartOptions, PreloadedInputPlaySession, PreparedInputPlaySession, StartedInputPlaySession,
@@ -216,6 +217,7 @@ mod course_flow_start;
 #[path = "app/course_metrics_state.rs"]
 mod course_metrics_state;
 mod difficulty_table_memberships;
+mod local_battle;
 pub(crate) use difficulty_table_memberships::{
     ChartTableHashes, load_memberships as load_difficulty_table_memberships,
 };
@@ -460,6 +462,7 @@ enum AppUserEvent {
     PlayControl(start_control::Request),
     LatencyProbe(event_loop_probe::Ticket),
     ProfileChangeReady,
+    Player2SaveFailed,
     SkinUpload {
         sent_at: Instant,
     },
@@ -957,6 +960,7 @@ struct WinitApp {
     viewer_paused_play_elapsed: Option<TimeUs>,
     skip_result: bool,
     select: SelectRuntimeState,
+    local_battle: Box<crate::local_battle::LocalBattleState>,
     // The last play snapshot includes all lane buffers. Box it with the other play state once at startup.
     play: Box<PlayRuntimeState>,
     result: Box<ResultRuntimeState>,
@@ -1104,8 +1108,13 @@ pub(crate) fn offline_skin_load_state(
         resolved_target: play.resolved_target.clone(),
         ..Default::default()
     };
-    let mut runtime =
-        lua_runtime_state_for_play(&options, best, &profile.display_name, play.skin_attempt);
+    let mut runtime = lua_runtime_state_for_play(
+        &options,
+        best,
+        &profile.display_name,
+        play.session.chart.profile_key_mode(),
+        play.skin_attempt,
+    );
     runtime
         .event_index_values
         .extend(bmz_render::snapshot::SkinDisplayOptions::default().button_indices());

@@ -482,8 +482,12 @@ macro_rules! skin_document_render_select_render_methods {
             snapshot: &'a SelectSnapshot,
             mut dynamic_timers: Option<&mut DynamicTimerRuntime>,
         ) -> (SkinDrawState, Option<&'a SelectRowSnapshot>) {
-            let numeric_rival =
-                snapshot.rival.as_ref().filter(|rival| rival.numeric_score_available);
+            let rival = snapshot.rival.as_ref().filter(|_| snapshot.local_battle.is_none());
+            let numeric_rival = rival.filter(|rival| rival.numeric_score_available);
+            let target_score = snapshot
+                .local_battle
+                .as_ref()
+                .map_or_else(|| numeric_rival.map(|r| r.ex_score), |p| p.bests[1]);
             let selected_row =
                 snapshot.rows.iter().find(|row| row.index == snapshot.selected_index);
             let selected_chart_has_long_notes = selected_row
@@ -586,6 +590,14 @@ macro_rules! skin_document_render_select_render_methods {
                     _ => -1,
                 },
                 lr2_select_battle_index: lr2_select_battle_index(snapshot),
+                lr2_opponent: snapshot.local_battle.as_ref().map(|player| {
+                    crate::snapshot::OpponentRenderSnapshot {
+                        gauge_type: player.gauge_type,
+                        local: Some(player.clone()),
+                        ..Default::default()
+                    }
+                }),
+                opponent_gauge_type: snapshot.local_battle.as_ref().map(|player| player.gauge_type),
                 auto_scratch_setting: snapshot.auto_scratch,
                 select_arrange_2p_index: select_arrange_index(&snapshot.arrange_2p),
                 select_extended_arrange_index: extended_arrange_index(&snapshot.arrange),
@@ -742,8 +754,8 @@ macro_rules! skin_document_render_select_render_methods {
                 gauge_auto_shift: snapshot.gauge_auto_shift != "OFF",
                 ex_score: selected_row.and_then(|row| row.ex_score).unwrap_or(0),
                 best_ex_score: selected_row.and_then(|row| row.ex_score),
-                target_ex_score: numeric_rival.map(|rival| rival.ex_score),
-                target_clear_index: snapshot.rival.as_ref().map(|rival| rival.clear_index),
+                target_ex_score: target_score,
+                target_clear_index: rival.map(|rival| rival.clear_index),
                 in_settings: snapshot.in_settings,
                 settings_editing: snapshot.settings_editing,
                 select_chart_key_mode: selected_row.and_then(|row| row.chart_key_mode),
@@ -764,10 +776,10 @@ macro_rules! skin_document_render_select_render_methods {
                 skin_cursor_hidden: snapshot.skin_cursor_hidden,
                 mouse_y: mouse_position.map(|position| position.1),
                 ir_ranking: snapshot.ir.clone(),
-                rival_selected: snapshot.rival_selected,
-                rival_ex_score: numeric_rival.map(|rival| i64::from(rival.ex_score)),
+                rival_selected: snapshot.local_battle.is_some() || snapshot.rival_selected,
+                rival_ex_score: target_score.map(i64::from),
                 rival_max_combo: numeric_rival.map(|rival| i64::from(rival.max_combo)),
-                rival_clear_index: snapshot.rival.as_ref().map(|rival| rival.clear_index),
+                rival_clear_index: rival.map(|rival| rival.clear_index),
                 rival_bp: numeric_rival.map(|rival| i64::from(rival.bp)),
                 rival_judge_counts: numeric_rival.and_then(|rival| {
                     rival.judge_counts.map(|counts| {

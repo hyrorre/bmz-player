@@ -146,6 +146,12 @@ impl EguiLayer {
         tracing::info!("egui skin settings opened from select");
     }
 
+    pub fn open_battle_profile(&mut self) {
+        self.open_bmz_menu();
+        SettingsNavigation::select(&self.ctx, SettingsPage::Play);
+        self.profile_manager.focus_battle = true;
+    }
+
     pub fn open_random_trainer(&mut self) {
         self.open_bmz_menu();
         SettingsNavigation::select(&self.ctx, SettingsPage::RandomTrainer);
@@ -522,6 +528,7 @@ impl EguiLayer {
             log_buffer,
             settings:
                 EguiSettingsInput {
+                    mut player2,
                     app_config,
                     profile_config,
                     app_paths,
@@ -751,6 +758,7 @@ impl EguiLayer {
                             let profile_settings_actions = build_profile_settings_panel(
                                 ui,
                                 ProfileSettingsPanelContext {
+                                    player2: player2.as_deref_mut(),
                                     app_paths,
                                     profile: profile_config,
                                     app_config,

@@ -627,7 +627,7 @@ option `94_000+ID`、否定は符号を維持）です。意味が一致する�
 | slider | 26 | 全画面（変更はSelect） | LR2のピッチ量です。移動範囲の始点が-12、終点が+12で、つまみの位置を最も近い半音へ丸めてFREQへ書き込みます。範囲外へは動きません。書き込みはSelectの詳細設定のFREQ行と同じ処理（プレイ準備の破棄等）を通ります。プロフィールへの保存はドラッグの終了時、つまみを止めて0.5秒後、Selectを離れたときのいずれか早い時点で行い、ドラッグ中の毎フレームには保存しません |
 | number | 290 / 291 | 全画面 | 最高 / 最低BPM（90 / 91と同じ） |
 | text | 190..199 | Select / Decide | ランダムコースの設定です。BMZに該当が無いため空文字 |
-| text | 60..65 / 70 / 74 / 76 / 80 / 84..85 | Select / Decide | BMZで変更できる設定の現在値（キーフィルター、ソート、難易度、RANDOM 1P / 2P、ゲージ、FLIP、HS-FIX、BGA、自動調整、レーン効果）です。text 84 / 85は同じ共通設定を表示します。文言はBMZの表記（例: NORMAL / HARD / HAZARD、H-RANDOM / ALL-SCR、SCORE、AUTO）を使います。キーフィルターはBMZ全体でLR2と同じ`ALL KEYS` / `7KEYS`等の表記にそろえています。変更できない設定（GHOST、SCORE GRAPH、BGA SIZE、画面設定、REPLAY等）は空文字 |
+| text | 60..65 / 70 / 74 / 76 / 80 / 84..85 | Select / Decide | BMZで変更できる設定の現在値（キーフィルター、ソート、難易度、RANDOM 1P / 2P、ゲージ、FLIP、HS-FIX、BGA、自動調整、レーン効果）です。LOCAL BATTLEではtext 66 / 68 / 85に2Pのゲージ / ASSIST / EFFECTを表示します。文言はBMZの表記（例: NORMAL / HARD / HAZARD、H-RANDOM / ALL-SCR、SCORE、AUTO）を使います。キーフィルターはBMZ全体でLR2と同じ`ALL KEYS` / `7KEYS`等の表記にそろえています。変更できない設定（GHOST、SCORE GRAPH、BGA SIZE、画面設定、REPLAY等）は空文字 |
 | number | 150 / 151、155..158 | Play | 自己ベスト / ターゲットのゴーストの現在進捗でのEXと率です。自己ベストはゴーストがあれば使い、無ければ線形換算です。ターゲットは線形換算 |
 | number | 120..136（シングルプレイ） | Play | 2Pはターゲットのゴーストです。BMZはEXの進捗換算だけを持つため、EX・率・差・次ランク差・ノーツ数以外は0 |
 | number | 120..136（シングルプレイ） | Result / Course Result | 自分と反対側は、ノーツ数だけを持つ空の2Pプレイヤーです。EX・率・判定数・コンボ・ゲージは0、ノーツ数は譜面（コース）のノーツ数、EX差と次ランク差はEX 0としてLR2の式で求めます。LR2のCourse Resultと同じで、単曲Result（LR2はターゲットの値）もBMZではこれに合わせます。AUTO BATTLE / G-BATTLEでは、LR2のBATTLE / G-BATTLEと同じく相手の最終成績（判定数・EX・率・コンボ・ゲージ・ノーツ数）を表示します。左右反転に追従する |
@@ -637,7 +637,7 @@ option `94_000+ID`、否定は符号を維持）です。意味が一致する�
 | option | 100..105 / 110..117 | Select / Decide | 選択中の曲のクリアランプ（beatorajaのクリア種別をバーのランプと同じ5段階へ畳む）とランク（プレイ済みのみ）です。描画時に評価する |
 | option | 340..347 | Result / Course Result | 今回のスコアのランク |
 | option | 20 | Select / Decide | オプションパネルを開いていません。描画時に評価する |
-| option | 10 / 11 / 12 | Select / Decide | STYLEフィルターのDP / BATTLE / DPまたはBATTLEです。14 / 10鍵フィルター、またはBATTLEがD-BATTLE / SP-TO-DPのとき10と12がtrueです。選択譜面の鍵盤数からは判定しません。2人対戦BATTLEはBMZ未対応のため11はfalseです。`#IF`内も描画時に評価する |
+| option | 10 / 11 / 12 | Select / Decide | STYLEフィルターのDP / BATTLE / DPまたはBATTLEです。14 / 10鍵フィルター、またはBATTLEがD-BATTLE / SP-TO-DPのとき10と12がtrueです。選択譜面の鍵盤数からは判定しません。LOCAL BATTLEでは11と12がtrueです。`#IF`内も描画時に評価する |
 | option | 21..29 | Select / Decide | 対応するオプションパネルを開いています。`#IF`内も描画時に評価する |
 | option | 600..608 | Select / Decide | LR2の単一の`IRstatus`です。常にどれか1つだけが成立します。IR未設定・非対象の行は600、取得待ちは606、取得中は607（LR2の接続中）、取得済みで参加者ありは602、参加者0人（未登録の譜面を含む）は603、取得失敗は604です。BAN曲（605）は、BMZ IRが非公開・ブロック中の譜面への送信を拒否したリザルトでだけ成立します（BMZ IRの[アカウント・譜面の制限](ir.md#アカウント譜面の制限)）。BMZに無い一時読み込み（601）とIRビジー（608）はfalseです。beatoraja / JSON / Luaの600..608は従来どおりです（0人で602と603、失敗で604と608が同時に成立する。譜面の制限はbeatorajaに対応するpropertyが無いため604と608で表す）。`#IF`内も描画時に評価する |
 | option | 571 / 572 | Select / Decide | コース作成中 / コース作成中ではありません。BMZにコース編集画面が無いため571はfalse、572はtrueです。572を条件とする選曲スコアバーも表示する |
@@ -750,15 +750,15 @@ JSON / Luaスキンのsonglistは目印を持たず、従来どおり1か所で�
 | 10 / 91..96 | 難易度フィルター | 10は常に次へです。91..96は直接選択 |
 | 11 | キーフィルター | [キーフィルター](controls.md)を順に切り替えます |
 | 12 | ソート | LEVEL / TITLE / CLEAR / SCORE（常に次へ） |
-| 40 | ゲージ | NORMAL / HARD / DEATH(HAZARD) / EASY |
+| 40 / 41 | ゲージ 1P / 2P | NORMAL / HARD / DEATH(HAZARD) / EASY |
 | 42 / 43 | 1P / 2P配置 | NORMAL / MIRROR / RANDOM / S-RANDOM / H-RANDOM / ALL-SCR |
-| 44 / 45 | ASSIST 1P / 2P | OFF / AUTO SCRATCH（両側共通のAUTO SCRATCHを切り替える） |
+| 44 / 45 | ASSIST 1P / 2P | OFF / AUTO SCRATCH（LOCAL BATTLEでは左右別） |
 | 46 | LANE COVER | OFF / ONです。BMZはLR2のSUDDENとSUDDEN+を1つのSUDDEN+として扱うため、レーン効果のSUDDEN成分（SUDDEN / HID+SUDでON）を表示・切り替える |
-| 50 / 51 | EFFECT 1P / 2P | OFF / HIDDEN / SUDDEN / HID+SUD（同じ共通レーン効果を切り替える） |
+| 50 / 51 | EFFECT 1P / 2P | OFF / HIDDEN / SUDDEN / HID+SUD（LOCAL BATTLEでは左右別） |
 | 54 | DP FLIP | OFF / FLIP |
 | 55 | HS-FIX | OFF / MAX / MIN / MAIN BPM（LR2のAVERAGEスロットを使用） |
-| 56 | BATTLE | OFF / D-BATTLE / SP-TO-DP / G-BATTLE（下記） |
-| 57 | ハイスピード | 押した側で上下 |
+| 56 | BATTLE | OFF / BATTLE / D-BATTLE / SP-TO-DP / G-BATTLE（下記） |
+| 57 / 58 | ハイスピード 1P / 2P | 押した側で上下 |
 | 72 | BGA | OFF / ON / AUTOPLAY |
 | 74 / 75 | 判定タイミング / 自動調整 | ±1ms / OFF・ON |
 | 77 | TARGET | NO TARGET / AAA / AA / A / IR TOP / IR NEXT |
@@ -769,21 +769,23 @@ JSON / Luaスキンのsonglistは目印を持たず、従来どおり1か所で�
 | 190 | スキン変更 | 対象のスキンをBMZの既定と導入済みスキンの順で切り替える（端で折り返す） |
 | 220..229 | カスタマイズ | 表示中の行の値を切り替えます。選択肢は端で折り返し、ファイル選択はRANDOMと候補ファイルを順に選ぶ |
 
-button 50 / 51は1P / 2Pどちらの項目を操作しても共通のレーン効果を切り替えます。text 84 / 85も同じ共通値を表示します。
+LOCAL BATTLEではbutton 41 / 43 / 45 / 51 / 58が2Pの設定を変更します。
+それ以外では41 / 58は無効、44 / 45と50 / 51はそれぞれ共通の値を切り替えます。
 難易度フィルターを切り替えると、選択中の曲フォルダにある該当難易度の譜面を選択します。その難易度が無い場合は、一覧に残るフォルダ内の譜面を選択します。
 HS-FIXのBMZ MAIN BPMは、LR2 button 55の選択状態ではAVERAGE（値3）に対応させ、text ref 74ではMAIN BPMと表示します。LR2固有のMAINBPM（値5）とは分けて扱います。
 
 BATTLE（button 56 / text 69）はBMZに単独の設定を持たず、SESSION MODE・DP OPTION・KEY CONVERSIONから値を決めます。
-LR2の2人対戦BATTLE（値1）は選べません。
+LR2の2人対戦BATTLE（値1）は[LOCAL BATTLE](#local-battle)です。
 
 | LR2 BATTLE（値） | 条件（上から優先） | 選んだときの書き込み |
 |---|---|---|
+| BATTLE (1) | SESSION MODE = LOCAL BATTLE | SESSION MODEをLOCAL BATTLEにする |
 | G-BATTLE (4) | SESSION MODE = G-BATTLE | SESSION MODEをG-BATTLEにする |
 | D-BATTLE (2) | DP OPTION = BATTLE / BATTLE AS | DP OPTIONをBATTLE（AUTO SCRATCH ONならBATTLE AS）にする |
 | SP-TO-DP (3) | KEY CONVERSION = SP TO DP | KEY CONVERSIONをSP TO DPにする |
 | OFF (0) | 上記以外 | — |
 
-どの値を選んでも、他の値に当たる設定は解除します（G-BATTLE / AUTOPLAY BATTLEはNORMAL、BATTLE系のDP OPTIONはOFF、SP TO DPはOFF）。
+どの値を選んでも、他の値に当たる設定は解除します（LOCAL BATTLE / G-BATTLE / AUTOPLAY BATTLEはNORMAL、BATTLE系のDP OPTIONはOFF、SP TO DPはOFF）。
 PRACTICE・AUTOPLAY・FLIP・7K TO 9K / 6K / 8KはLR2に無い値のため、置き換える場合を除いて維持します。
 優先順はプレイ開始時の扱い（バトルがKEY CONVERSIONより優先）と同じです。譜面のキー数で使えない値は、これまでどおり開始時に無効化します。
 D-BATTLE中はFLIPがOFFとして表示されます（button 54 / text 70）。option 10 / 12はDPのキーフィルターに加え、D-BATTLE / SP-TO-DPでも成立します。
@@ -2745,8 +2747,11 @@ timerと判定refは別に解決します。たとえば1510はtimerとしては
 
 ## Battle Session Skin
 
+`SessionMode::LocalBattle` では、5Kはtype 13、7Kはtype 12を使います。
+`skin.battle5` / `skin.battle7` が空なら、左右両方を表示する標準の `battle5.json` / `battle7.json` を使います。
 `SessionMode::AutoplayBattle` / `SessionMode::GBattle`では、5Kはtype 13、7Kはtype 12、24Kはtype 18の専用スロットを優先します。
-`skin.battle5` / `skin.battle7` が空なら同じ譜面モードの通常スロットを使い、`skin.battle24` が空なら標準の `battle24.json` を使います。
+`skin.battle5` / `skin.battle7` が空か、同梱のLOCAL BATTLE専用スキンを指定している場合は、同じ譜面モードの通常スロットを使います。
+`skin.battle24` が空なら標準の `battle24.json` を使います。
 その他のG-BATTLEでは通常のプレイスキンを使います。
 
 SessionModeの対戦は選曲上のモードとスキン選択を5K / 7K / 24Kに保ち、Playで2P側の表示用レーンと相手の成績を公開します。
@@ -2772,6 +2777,8 @@ DP OPTIONのD-BATTLEでは10K / 14K / 48Kのスキンを使い、両側を操作
 
 対戦側の進行中EX score / max combo / BP / judge countsは、beatorajaのrival number
 ref `271`, `275`, `276`, `280..284`に公開し、judge rateは`285..289`に公開します。
+演奏中の2PのBPはBAD、POOR、空POORの合計です。判定率の分母には2Pの総ノーツ数を使い、0のときは値を返しません。
+LOCAL BATTLEでは、FAST/SLOWの表示条件を左右別に適用します。BPM GUIDEのBPM・STOPラベルも左右のレーン位置とLIFTに合わせます。
 G-BATTLEの相手判定は表示専用で、1P側のスコア、ゲージ、キー音、保存用リプレイには混ぜません。
 
 相手が[ゴースト](controls.md#g-battle)の場合も、同じ2P用の判定・コンボ・ゲージ・EXを使います。
@@ -3178,15 +3185,145 @@ extended indexはbeatoraja互換値`0=NORMAL`, `1=MIRROR`, `2=RANDOM`, `3=R-RAND
 ADFX02/ECFNのBMZ拡張版も通常パネルの1P/2P選択枠に344/345を使い、元の領域へ
 12種類を表示します。選択操作は既存の本体入力に任せ、eventの344/345へ置き換えません。
 
+### LOCAL BATTLE
+
+[1台のPCで2人が演奏するモード](controls.md#local-battle)です。
+BMZのJSON / Luaでは`op=20700`で2P用の操作を表示します。
+演奏中の数値ref 423 / 424 / 425（FAST / SLOW / CB）は描画先のプレイヤーを参照します。
+左右を入れ替えるパネルではdestinationの`bmzBattleSide`に1または2を指定できます。
+Luaの`main_state.number()`では423 / 424 / 425が1P、3423 / 3424 / 3425が2Pです。
+FAST / SLOWはPGREATを除き空POORを含みます。CBはBADと通常POORの合計です。
+AUTO BATTLEでも演奏中は2Pの統計を参照できます。423 / 424 / 425を2Pに割り当てるには`bmzBattleSide=2`を明示します。
+beatorajaと共用する場合は`main_state.option(20700) or main_state.number(20702) == 3`で表示を切り替えます。
+演奏中はAUTO BATTLEとG-BATTLEでも`main_state.number(20710)`で対戦相手の現在のゲージ種類を取得できます。
+対戦中は通常のTARGET設定を保持し、変更操作を無効にします。`event_index(41)`と画像のref `41`はTARGET SCORE用で、2Pのゲージには`20710`を使います。
+アプリ側のプロファイル選択画面を開けます。スキンには表示名・スコア・プレイ設定を渡します。
+IDやファイル名を指定して別のプロファイルへ書き込む機能はありません。
+
+| 種類 | ID | 意味 |
+| --- | ---: | --- |
+| option | 20700 | LOCAL BATTLEの2Pが参加中。G-BATTLEの相手一覧中はfalse |
+| text | 20701 | 2P表示名。ゲストならGUEST |
+| number | 20740 / 20741 | 1P / 2PのMY BEST（通常SPの自己ベストEX SCORE） |
+| text / number | 20742 / 20743 | 1P / 2Pから見たTARGETの名前 / EX SCORE。選曲・決定時は相手のMY BEST、演奏中は相手の現在値、リザルトは最終値 |
+| number | 20744 / 20745 | 1P / 2Pの今回のEX SCORE − 自分のMY BEST（演奏中・リザルト） |
+| number | 20746 / 20747 | 1P / 2Pの今回のEX SCORE − 相手のEX SCORE（演奏中・リザルト）。進行度による換算なし |
+| text | 20748 / 20749 | 1P / 2PのMY BESTとTARGETの表示行。記録なしは `---`、0点は `0` |
+| number / event_index / image・imagesetのref | 20702 | [従来の0..4](#bmz-attempt-session-mode-ref)に5=LOCAL BATTLEを追加 |
+| option | 20703 / 20704 | 2PがGUEST / 2Pが演奏中のレーン設定を操作中 |
+| option | 20705 / 20706 | 1P / 2Pが演奏中にFAILED |
+| option | 20707 / 20708 / 20709 | リザルトで1Pの勝ち / 負け / 引き分け。LR2の352 / 353 / 354は演奏中の途中経過にも対応。満点の異なる対戦と手動中断ではすべてfalse |
+| option | 20729 | 採点中に手動で中断した対戦（NO CONTEST） |
+| option | 20730 / 20731 | 1P / 2PのAUTO SCRATCHが有効。リザルトではその曲の演奏時の値 |
+
+LOCAL BATTLEでは既存のnumber `150/170` がMY BEST、`121/151` がTARGET、`152/172` と `108/128/153` がそれぞれとの差、text `1/3` が相手名です。
+共有の参照は通常1P視点で、2P側の描画先では視点が入れ替わります。Luaから両者を指定する場合は上表の固定IDを使います。
+記録なし・クリアのみ・GUESTのMY BESTとその差分は非表示で、Luaのnumberでは `-2147483648` を返します。GUESTの演奏スコアは通常どおりTARGETに使います。
+
+選曲画面の`act=-10020`は6モードを循環し、`act=-10023`はLOCAL BATTLEの開始準備と解除を切り替えます。
+`act=-10021`はBMZ メニューの2Pプロファイル設定を開きます。`act=15`でLOCAL BATTLEのまま曲を開始できます。
+
+次の`act`は選曲画面のLOCAL BATTLEで2Pだけを変更します。
+正の引数で次、負で前、0なら変更しません。ON / OFFはどちらの向きでも反転します。
+設定を切り替えても曲は始まりません。HSや表示位置などは選んだ譜面の5K / 7K別です。
+`20710..20728`は`number` / `event_index` / `ref`で値、`text`でラベルを取得できます。
+選択肢の番号は左から0始まりです。
+
+| 参照ID | act | 2Pの項目 |
+| --- | --- | --- |
+| 43 / 345 | -10022 | 配置。345は拡張配置を含む。LOCAL BATTLE中はact=43も同じ動作 |
+| 20710 | -10030 | ゲージ。A-EASY / EASY / NORMAL / HARD / EX-HARD / HAZARD |
+| 20711 | -10031 | GAUGE AUTO SHIFT。OFF / CONTINUE / HARD TO GROOVE / BEST CLEAR / SELECT TO UNDER |
+| 20712 | -10032 | HS-FIX。OFF / START / MAX / MAIN / MIN |
+| 20713 | -10033 | AUTO SCRATCH |
+| 20714 | -10034 | レーン効果。OFF / HIDDEN+ / SUDDEN+ / HID+SUD |
+| 20715 | -10035 | 表示オフセット。1ms単位 |
+| 3310 / 3311 / 20726 | -10036 | HSの整数部 / 小数部2桁 / Normalのレベル1..20 |
+| 20725 | -10037 | Floatingの目標緑数字。Floating無効時は変更なし |
+| 20719 / 20720 | -10038 / -10039 | CONSTANT / 表示オフセット自動調整 |
+| 20716 / 20717 / 20718 | -10040 / -10041 / -10042 | SUDDEN+ / LIFT / HIDDEN+の有効化 |
+| 20721 | -10043 | AUTO SHIFTの下限。A-EASY / EASY / NORMAL |
+| 20722 / 20723 / 20724 | -10044 / -10045 / -10046 | SUDDEN+ / LIFT / HIDDEN+の量。1000分率 |
+| 20727 / 20728 | — | HSの基準方式（0=Classic系 / 1=Normal） / Floatingの使用中フラグ |
+
+`-10036`とLR2のボタン58は、Classic系ではHS、Normalではレベルを変更します。
+Floatingのときは、速度を上げると目標緑数字が1減り、下げると1増えます。
+選曲中は`20728`が1のときに`20725`を表示すると変更を確認できます。
+
+JSONの例です。`src=1`には上からゲージ6種類を並べた画像を指定します。
+左クリックで次、右クリックで前へ変更します。
+
+```json
+{
+  "image": [
+    { "id": "p2_gauge", "src": 1, "w": 128, "h": 192, "divy": 6, "len": 6, "ref": 20710, "act": -10030, "click": 0 }
+  ],
+  "destination": [
+    { "id": "p2_gauge", "op": [20700], "dst": [{ "x": 760, "y": 240, "w": 128, "h": 32 }] }
+  ]
+}
+```
+
+Luaでも同じ数値の`act`を指定できます。現在値を表示する場合は描画時の関数で読み直します。
+関数からの変更には`customEvents`の`action`を使います。`event_exec`には登録したイベントIDを渡します。
+
+```lua
+local s = require("main_state")
+return {
+    type = 5, w = 1280, h = 720,
+    customEvents = {{ id = 1000, action = -10035 }},
+    image = {{ id = "offset", src = 1, w = 180, h = 36, click = 0,
+        act = function(a, b) s.event_exec(1000, a, b) end }},
+    text = {{ id = "status", size = 18, value = function()
+        return s.text(20701) .. "   " .. s.text(20710) .. "   " .. s.text(20715)
+    end }},
+    destination = {
+        { id = "offset", op = {20700}, dst = {{ x = 760, y = 200, w = 180, h = 36 }} },
+        { id = "status", op = {20700}, dst = {{ x = 760, y = 250, w = 380, h = 24 }} }
+    }
+}
+```
+
+Playでは2PのHS（100倍）を11、レーンカバー（1000倍）を15、現在の表示時間（ms）を317で取得できます。
+2Pの表示時間と緑数字は3312 / 3313、SUDDEN+とLIFTの合計は3316です。offset 6は2PのSUDDEN+に対応します。
+4312..4327は1312..1327の2P用です。2PのLIFT / SUDDEN+ / HIDDEN+の移動には
+offset 3003 / 3004 / 3005を使います。`gauges`の2Pメーターに`"player": 1`を指定します。
+同梱の[7Kスキン](../data/skins/default/battle7.json)が使用例です。
+
+Playのdestinationで`"bmzBattleSide": 2`を指定すると、1Pと同じ部品を使って
+2Pのoffset 3..5、カバースライダー、数値ref 14 / 310..314 / 316 / 1312..1327を表示できます。
+2Pのカバー量と有効なLIFT量はref 15 / 3314で直接取得できます。offset 6と3004は同じ移動を表し、併記しても移動は1回です。
+`"bmzBattleSide": 1`なら1Pです。個別の2P用offset 3003..3005も使えます。
+カバースライダーには1Pで`type: 4`、2Pで`type: 5`を使います。`type: 5`を両側に配置しても両方が2Pに連動します。
+`bmzBattleSide`を指定した場合は、カバーとLIFTの両方に指定した側の値を使います。
+Luaの計算式やコールバックが返した値はそのまま表示します。
+
+`bmzLocalBattle`の指定がない従来のPlayスキンでは、左右の鍵盤列のうち部品の中心に近い側を使います。
+LR2の`#DST_JUDGELINE`はプレイヤー番号、判定文字は判定領域の番号を優先します。
+`#SRC_HIDDEN`がないLR2スキンでは、HIDDEN+の範囲でノーツを隠し、判定ラインや背景を残します。
+自前で左右の参照を指定するスキンでは`"bmzLocalBattle": {}`で位置による判別を止められます。
+
+Selectの2P設定表示とResultの比較表示は`"bmzLocalBattle": { "builtin": false }`で消せます。
+標準Resultのように比較表示を全面に出すには`"bmzLocalBattle": { "fullResult": true }`を指定します。
+全面表示中は元のスキンのボタンやスライダーは反応しません。未指定のResultは下部に簡易表示を追加します。
+
+LOCAL BATTLEのResultでは、通常のリザルト部品を左右に配置して、2P側のdestinationに
+`"bmzBattleSide": 2`を指定できます。EX SCORE、判定数、FAST/SLOW、BP・CB、ランク、
+クリアランプ、ゲージとその履歴、タイミング統計、配置を2Pの確定結果から描画します。
+画面全体の勝敗やプレイヤー名は指定のないdestinationで参照します。
+MY BESTとTARGETも指定した側から見た値です。IR、リプレイ保存欄は対戦用の値に切り替わりません。
+自己ベストのクリアタイプは画像ref `371`、DJ LEVELはop `320..327`、最少MISS COUNTと今回との差は数値ref `176` / `178`です。
+クリアのみの記録ではクリアタイプだけを表示し、数値記録がない側のDJ LEVELとMISS COUNTは非表示です。
+
 ### BMZ Attempt Session Mode Ref
 
 beatoraja互換のassist `ref` / `event_index` `73`はbeatorajaと同じ2値を返します。
-`NORMAL` / `PRACTICE` / `G-BATTLE`は`0`、`AUTOPLAY` / `AUTOPLAY BATTLE`は`1`とし、
+`NORMAL` / `PRACTICE` / `G-BATTLE` / `LOCAL BATTLE`は`0`、`AUTOPLAY` / `AUTOPLAY BATTLE`は`1`とし、
 既存skinの2行option panelを崩しません。
 
 BMZ対応skinで5種類を区別する場合は、BMZ拡張ref `1970`を使います。
 `number(1970)` / `event_index(1970)` / `image.ref=1970` / `imageset.ref=1970`は
-次の同じインデックスを返します。BMZデフォルトスキンのplay mode panelもこのrefを使用します。
+次の同じインデックスを返します。LOCAL BATTLE中は互換性のため`0`です。6種類の表示には[20702](#local-battle)を使います。
 選曲画面では、選択中のSESSION MODE設定を返します。G-BATTLEの相手一覧を開いても1970の値は変わりません。
 相手一覧の表示状態はoption `20200`を使います（BATTLE OFF行でもtrue）。
 決定画面 / プレイ画面 / リザルト画面では試行開始時に固定したモードを返します。
@@ -3263,7 +3400,9 @@ BMZが横取りすることはありません。Luaカスタムイベントとfu
 | -10003 | 公開 | 対応する選曲 / リザルトスキンのIR scopeをRANKINGへ変更 |
 | -10004 | 公開 | 同IR scopeをRIVALへ変更 |
 | -10005 | 公開 | 同IR scopeを切り替え |
-| -10006 | 公開 | 選曲画面のSESSION MODEを引数の符号で前後へ切り替え |
+| -10006 | 公開 | 従来の5種類のSESSION MODEを切り替え |
+| -10020 / -10021 / -10022 / -10023 | 公開 | 6種類のSESSION MODE / 2P設定を開く / 2P配置 / LOCAL BATTLEの切り替え |
+| -10030..-10046 | 公開 | [LOCAL BATTLEの2P設定](#local-battle)を変更 |
 | -10100 | 公開 | 表示上の日次集計をリセット（score historyは削除しない） |
 | -10001 / -10002 / -10007 | Result | RANKING選択 / GRAPH選択 / パネル反転。既存のLuaパネル互換処理も選択イベントを使用 |
 | -20000から減少 | 内部専用 | Lua変換時に生成するruntime flag操作 |
@@ -3731,8 +3870,8 @@ beatoraja互換の選曲イベントを次のように扱います。
 | 351 | MINEモディファイアを5状態で巡回 |
 | 352 | SCROLLモディファイアを3状態で巡回 |
 | 353 | LONGNOTEモディファイアを6状態で巡回 |
-| 355 | OFF（0）、7K→9K（1）、DOUBLE MIRROR（2）の順に切替。LOCAL BATTLEは対象外 |
-| 356 | DOUBLE MIRRORの皿を手動（0）とAUTO（1）で切替 |
+| 355 | OFF（0）、7K→9K（1）、DOUBLE MIRROR（2）、LOCAL BATTLE（3）の順に切替 |
+| 356 | DOUBLE MIRRORの皿を手動（0）とAUTO（1）で切替。LOCAL BATTLE中は1Pの状態を返し、操作時は両者を同じ値に変更 |
 | 360 / 361 | 7K→9Kの配置（0で解除、1〜6で有効）とスクラッチの扱いを切替 |
 | 400 | CONSTANTを切替 |
 
@@ -3747,7 +3886,7 @@ image / imageset refから現在値を取得でき、option 400はCONSTANT有効
 `false` でも、`true` を指定した配置では画像の `act` が有効です。
 355（`keymode_convert`）と356（`double_mirror_scratch`）は選曲中に設定値、Decide入場時のLua読込からプレイとリザルトまで実際の配置を返します。
 DOUBLE MIRRORはBMZのDP OPTIONのBATTLE / BATTLE ASに対応します。
-変換を無効にしていても356で次回の皿の扱いを設定できます。通常のAUTO SCRATCHは変更しません。
+LOCAL BATTLE以外では、変換を無効にしていても356で次回の皿の扱いを設定できます。通常のAUTO SCRATCHは変更しません。
 通常のAUTO SCRATCHが有効なときは、356が手動でもDOUBLE MIRRORをBATTLE ASでプレイします。
 このときDecideスキンの読込時から356は1です。リプレイでは記録された配置を使います。
 `number(80)`、`number(82)` など、番号が同じ数値プロパティの意味は維持します。
@@ -4249,6 +4388,8 @@ select snapshotへ予定配置を設定します。
 `timer 19075`（`SKIN_TIMER_BMZ_RESULT_SETTLED`）はPlayの結果が自然確定した時点からの実時間の経過msです。
 全ノーツ処理後、空POOR等のSLOW側受付が終わるまでOFFです。手動退出・FAILEDでの結果確定では起動しません。
 保存の有無とは独立しており、AUTO・リプレイ・動画出力でも使用できます。ゲージによるクリア可否は表示側で判定します。
+LOCAL BATTLE では両者の結果が揃うまで待ちます。片方が途中で FAILED になっても残った側が自然確定すれば起動し、両者の FAILED や自然確定前の手動退出では起動しません。
+`bmzPlayClearCompletion`が有効なら、左右それぞれのフルコンボ演出または通常クリア演出が両方終わるまでフェードアウトを待ちます。
 
 ### BMZ Key Mode Refs
 
@@ -4279,14 +4420,14 @@ LR2の選曲画面の自己ベスト（`70`）には保存済みの判定数と�
 | 元譜面と設定 | `19180` | Selectの`1903` | Decide以降の`1903` / `1904` | 描画する配置 |
 | --- | ---: | ---: | ---: | ---: |
 | 7K 通常 | 7 | 7 | 7 / 8 | 7K |
-| 7K G-BATTLE・AUTO BATTLE | 7 | 7 | 7 / 8 | 14K |
+| 7K G-BATTLE・AUTO BATTLE・LOCAL BATTLE | 7 | 7 | 7 / 8 | 14K |
 | 7K D-BATTLE・BATTLE AS・SP TO DP | 7 | 14 | 14 / 16 | 14K |
 | 元から14K（相手ありを含む） | 14 | 14 | 14 / 16 | 14K |
 | 7K→9K、7K判定 | 7 | 9 | 7 / 8 | 9K |
 | 7K→9K、9K判定 | 7 | 9 | 9 / 9 | 9K |
 
 5Kと24Kでも、対戦相手の表示専用レーンを追加するときは自分のキー数を維持します。
-相手の判定やノーツを右側に表示するのは、表示専用レーンを追加したときだけです。
+LOCAL BATTLEでは両者を5Kまたは7Kで判定し、1Pの10Kまたは14Kの割り当てを使って左右を操作します。
 元からDPの譜面では、自分の右側のレーンと判定表示を維持します。
 選曲時のボタン`355`と`356`は設定値を示すため、選択行で適用できない場合も操作できます。
 

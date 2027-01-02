@@ -251,6 +251,7 @@ fn finish(case: &Case, mut loaded: PreparedPlaySession, edges: &[Edge]) -> Value
         loaded.source_ln_profile,
         applied,
         &[],
+        None,
     );
     // 入力はリプレイの仕組みで与えているが、リプレイ再生ではなく新しいプレイとして扱う。
     snapshot.replay_playback = false;

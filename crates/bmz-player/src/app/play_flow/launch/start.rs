@@ -275,8 +275,14 @@ impl WinitApp {
         // Decide / retry / direct boot のどの経路でも、Play 入場後の常時表示が
         // pending state の破棄に左右されないよう、ここで今回の mode を記録する。
         self.result.last_play_session_mode = options.session_mode;
+        self.play.started_with_local_setting = self.select.session_mode == SessionMode::LocalBattle;
         self.result.last_play_freq_semitones = options.freq_semitones;
         self.play.last_battle_target = options.battle_target.clone();
+        self.play.last_player2_profile = options
+            .local_battle
+            .as_ref()
+            .and_then(|player| player.participant())
+            .map(|(id, created)| (id.to_owned(), created));
         // リザルトの非同期 IR state は今回の試行だけを表す。retry 中にも残すと
         // 同じ chart hash の前回スコアを次の Result で表示し得るため、Play へ
         // 入る時点で直ちに手放す（バックグラウンド送信自体は継続する）。
@@ -323,7 +329,7 @@ impl WinitApp {
         // 初期ゲージや緑数字が空表示にならないようセッション開始時相当の値を埋める。
         let key_modes = prepared_chart
             .as_ref()
-            .map(|prepared| prepared.chart.metadata.key_modes)
+            .map(|prepared| prepared.key_modes())
             .or_else(|| snapshot.skin_attempt.keys.modes())
             .unwrap_or_else(|| self.planned_key_modes_for_chart(chart_id, &options));
         let key_mode = key_modes.input();
@@ -369,6 +375,13 @@ impl WinitApp {
                 &session_options,
             );
         }
+        let local_battle = options.local_battle.is_some();
+        self.play.battle_bests = options
+            .local_battle
+            .as_ref()
+            .zip(score_key)
+            .map(|(player, key)| self.battle_bests(key, player.participant()))
+            .unwrap_or_default();
         let mut pending_play_start = PendingPlayStart::from_snapshot(
             chart_id,
             options,
@@ -377,11 +390,19 @@ impl WinitApp {
             key_modes,
             session_options.gamepad_slots,
         );
+        if local_battle {
+            pending_play_start.initialize_player2(
+                &mut snapshot,
+                &self.boot.profile_config,
+                &session_options,
+            );
+        }
         if let Some(prepared) = &prepared_chart {
             // Decide中に譜面の準備が済んだ場合も、Play入場後に済んだ場合と同じく
             // placeholderの初期HSを実sessionの値へ揃える。
             pending_play_start.rebase_lane_to_prepared_chart(
                 &prepared.chart,
+                prepared.opponent_chart.as_deref(),
                 &mut snapshot,
                 &self.boot.profile_config,
                 &self.play_session_app_config(),
@@ -390,12 +411,10 @@ impl WinitApp {
         } else {
             pending_play_start.lane.apply_to_snapshot(&mut snapshot);
         }
-        self.play.play_option_input = Some(PlayOptionInput::new(
-            key_mode,
-            pending_play_start.visual_input.binding.clone(),
-            &self.boot.profile_config.input,
-            session_options.gamepad_slots,
-        ));
+        self.play.play_option_input = Some(
+            pending_play_start
+                .play_option_input(&self.boot.profile_config.input, session_options.gamepad_slots),
+        );
         self.capture_play_table_text_for_chart(chart_id);
         self.capture_play_difficulty_tables(ChartTableHashes::from_snapshot(&snapshot));
         self.apply_course_skin_context(&mut snapshot);
@@ -428,7 +447,7 @@ impl WinitApp {
             crate::screens::play_session::apply_placeholder_session_visuals(
                 snapshot,
                 profile,
-                prepared.chart.metadata.key_modes,
+                prepared.key_modes(),
                 options,
             );
             // placeholder は譜面未着時に現在 BPM を使う。実譜面では開始時の変速と区別する。
@@ -473,10 +492,10 @@ impl WinitApp {
     /// FAST/SLOW 表示モード (Auto / ThresholdMs) を snapshot へ適用する。
     /// プレイ snapshot を `last_play_snapshot` に入れる全パスで呼ぶこと。
     pub(super) fn apply_profile_fast_slow_filter(&self, snapshot: &mut RenderSnapshot) {
-        apply_fast_slow_display_filter(
+        apply_player_fast_slow_display_filter(
             snapshot,
-            self.boot.profile_config.judge.fast_slow_display_threshold_ms,
-            self.boot.profile_config.judge.fast_slow_display_scope,
+            &self.boot.profile_config,
+            &self.local_battle.player,
         );
     }
 
@@ -560,6 +579,26 @@ impl WinitApp {
                 )
             });
             debug_assert_eq!(lane_target, pending.lane.lane_target);
+            if let Some(second) = pending.local_lane.as_ref() {
+                second.commit_cover_defaults(
+                    &mut self.local_battle.player,
+                    active_play.running.session.chart.metadata.key_modes.input(),
+                );
+                let mut target = PlayLaneTarget::Lift;
+                active_play.running.gameplay.configure_prepared(|session| {
+                    if let Some(player) = &mut session.opponent.local {
+                        player.lane_edited = second.settings_edited();
+                        replay_pending_play_lane_actions(
+                            &mut player.session,
+                            &mut target,
+                            &second.actions,
+                            &second.profile,
+                            false,
+                        );
+                    }
+                });
+                self.play.player2_controls.lane_target = target;
+            }
             // 最終描画後に届いた入力も表示に一度だけ反映し、押下開始時刻を保って引き継ぐ。
             active_play.running.gameplay.configure_prepared(|session| {
                 handoff_pending_play_visual_input(
@@ -571,9 +610,13 @@ impl WinitApp {
             });
         }
         let changing = self.play_lane_value_changing();
+        let second_changing = self.play.player2_controls.changing();
         let missed_note_fall = self.play_skin_has_missed_note_target();
         active_play.running.gameplay.edit(move |session| {
             session.lane_cover_changing = changing;
+            if let Some(other) = session.local_player_mut() {
+                other.lane_cover_changing = second_changing;
+            }
             session.missed_note_fall = missed_note_fall;
         });
         let active_bga_assets = &active_play.running.session.chart.bga_assets;
@@ -654,8 +697,17 @@ impl WinitApp {
             active_play.running.gameplay.prepared_session().expect("installing prepared session"),
             play_elapsed_time,
         );
-        self.play.last_play_snapshot = Some(snapshot);
         self.play.play_lane_target = lane_target;
+        if snapshot.opponent.as_ref().is_some_and(|o| o.local.is_some()) {
+            self.play.battle_bests = self.battle_bests(
+                active_play.running.score_key,
+                self.play
+                    .last_player2_profile
+                    .as_ref()
+                    .map(|(id, created)| (id.as_str(), *created)),
+            );
+        }
+        self.play.last_play_snapshot = Some(snapshot);
         self.play.active_play = Some(active_play);
         if let Some(events) = &mut self.integrations.playback {
             events.cancel();

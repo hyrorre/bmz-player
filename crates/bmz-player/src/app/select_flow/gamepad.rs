@@ -1,6 +1,24 @@
 use super::*;
-use crate::input::gamepad::GamepadAxisTickEvent;
+use crate::input::gamepad::{GamepadAxisTickEvent, GamepadButtonEvent, GamepadPollOutput};
 use bmz_gameplay::input::backend::monotonic_observation;
+
+enum PlayPadEvent<'a> {
+    Button(&'a GamepadButtonEvent),
+    Tick(&'a GamepadAxisTickEvent),
+}
+
+fn play_pad_events(output: &GamepadPollOutput) -> impl Iterator<Item = PlayPadEvent<'_>> {
+    let mut buttons = output.buttons.iter().enumerate().peekable();
+    let mut ticks = output.axis_ticks.iter().peekable();
+    std::iter::from_fn(move || {
+        if let Some((index, _)) = buttons.peek()
+            && ticks.peek().is_none_or(|tick| *index < tick.buttons_before)
+        {
+            return buttons.next().map(|(_, button)| PlayPadEvent::Button(button));
+        }
+        ticks.next().map(PlayPadEvent::Tick)
+    })
+}
 
 fn scratch_tick_at(timestamp: DeviceTimestamp, now: (Instant, u128)) -> Instant {
     let (now, now_ns) = now;
@@ -17,6 +35,25 @@ fn select_scratch_is_idle(last_tick_at: Option<Instant>, tick_at: Instant) -> bo
         tick_at.saturating_duration_since(last)
             > Duration::from_millis(SELECT_ANALOG_SCROLL_TOLERANCE_MS)
     })
+}
+
+// The worker reports lane_cover_changing asynchronously. A scratch tick in
+// the same input batch as E1/E2 must use the current device holds.
+fn analog_option_mode(
+    active: Option<&crate::gameplay_runtime::PlaySessionObservation>,
+    pending: bool,
+    second: bool,
+    e1: bool,
+    e2: bool,
+) -> Option<PlayAnalogOptionMode> {
+    if !active.map_or(pending, |session| !second || session.local_player.is_some()) {
+        return None;
+    }
+    match (e1, e2) {
+        (true, false) => Some(PlayAnalogOptionMode::LaneCover),
+        (false, true) => Some(PlayAnalogOptionMode::GreenNumber),
+        _ => None,
+    }
 }
 
 impl WinitApp {
@@ -83,16 +120,28 @@ impl WinitApp {
                 "GameInput main-thread poll"
             );
         }
-        for event in &output.buttons {
-            self.route_gamepad_button_event(event);
+        let playing = self.play.active_play.is_some() || self.play.pending_play_start.is_some();
+        if playing {
+            for event in play_pad_events(&output) {
+                match event {
+                    PlayPadEvent::Button(button) => self.route_gamepad_button_event(button),
+                    PlayPadEvent::Tick(tick) => self.route_gamepad_axis_tick(tick),
+                }
+            }
+        } else {
+            for event in &output.buttons {
+                self.route_gamepad_button_event(event);
+            }
         }
         if self.ui.focused
             && let Some(pressed_buttons) = output.pressed_buttons.as_deref()
         {
             self.resync_gamepad_pressed_controls(pressed_buttons);
         }
-        for tick in &output.axis_ticks {
-            self.route_gamepad_axis_tick(tick);
+        if !playing {
+            for tick in &output.axis_ticks {
+                self.route_gamepad_axis_tick(tick);
+            }
         }
     }
 
@@ -268,8 +317,9 @@ impl WinitApp {
     }
 
     fn route_gamepad_axis_tick(&mut self, event: &GamepadAxisTickEvent) {
-        let GamepadAxisTickEvent { device_id, name: axis, timestamp, ticks, rotation_counts } =
-            event;
+        let GamepadAxisTickEvent {
+            device_id, name: axis, timestamp, ticks, rotation_counts, ..
+        } = event;
         let (device, ticks) = (*device_id, *ticks);
         if self.select_navigation_blocks_buffered_input(*timestamp) {
             if self.resolve_gamepad_axis_tick(device, axis, ticks).scene_scroll.is_some() {
@@ -304,19 +354,25 @@ impl WinitApp {
         {
             return;
         }
+        let control = PhysicalControl::GamepadButton(control);
         if !practice_config && let Some(play) = &mut self.play.play_option_input {
             accumulate_axis_rotation(
                 play,
                 self.play.play_ending.is_some(),
                 &self.boot.profile_config.input,
                 device,
-                control,
+                &control,
                 *rotation_counts,
             );
         }
         // tick ごとにデバイスと方向を解決してから合算する。
         let tick = self.resolve_gamepad_axis_tick(device, axis, ticks);
-        if self.apply_play_analog_option_ticks(tick.play_scroll) {
+        let second = self
+            .play
+            .play_option_input
+            .as_ref()
+            .is_some_and(|input| input.player2(device, &control));
+        if self.apply_play_analog_option_ticks(tick.play_scroll, second) {
             return;
         }
         if self.accumulate_result_ir_analog_ticks(tick.scene_scroll) {
@@ -381,50 +437,61 @@ impl WinitApp {
     }
 
     /// プレイ中の E1/E2 + アナログSCR。現在のプレイ用 SCR 設定で解決した寄与を受け取る。
-    pub(super) fn apply_play_analog_option_ticks(&mut self, play_scroll: Option<i32>) -> bool {
+    fn apply_play_analog_option_ticks(&mut self, play_scroll: Option<i32>, second: bool) -> bool {
         let Some(delta) = play_scroll else {
             return false;
         };
-        let mode = match (self.play.play_e1_held, self.play.play_e2_held) {
-            (true, false) => PlayAnalogOptionMode::LaneCover,
-            (false, true) => PlayAnalogOptionMode::GreenNumber,
-            _ => {
-                self.reset_play_analog_scroll();
-                return false;
-            }
+        let (e1, e2, buffer, last_tick) = if second {
+            let controls = &mut self.play.player2_controls;
+            (
+                controls.holds.0,
+                controls.holds.1,
+                &mut controls.analog_buffer,
+                &mut controls.analog_at,
+            )
+        } else {
+            (
+                self.play.play_e1_held,
+                self.play.play_e2_held,
+                &mut self.play.play_analog_scroll_buffer,
+                &mut self.play.play_analog_last_tick_at,
+            )
         };
-        let lane_value_changing = self
-            .play
-            .active_play
-            .as_ref()
-            .is_some_and(|active_play| active_play.running.session.lane_cover_changing)
-            || self
+        let active = self.play.active_play.as_ref().map(|play| &play.running.session);
+        let pending = self.play.play_ready_sound_started_at.is_none()
+            && self
                 .play
                 .pending_play_start
                 .as_ref()
-                .is_some_and(|pending| pending.lane.lane_cover_changing);
-        if !lane_value_changing {
-            self.reset_play_analog_scroll();
+                .is_some_and(|play| !second || play.local_lane.is_some());
+        let Some(mode) = analog_option_mode(active, pending, second, e1, e2)
+            .filter(|_| self.play.play_ending.is_none())
+        else {
+            *buffer = 0;
+            *last_tick = None;
             return false;
-        }
-
+        };
         let now = Instant::now();
-        let idle = self.play.play_analog_last_tick_at.is_none_or(|t| {
+        if last_tick.is_none_or(|t| {
             now.duration_since(t) > Duration::from_millis(SELECT_ANALOG_SCROLL_TOLERANCE_MS)
-        });
-        self.play.play_analog_last_tick_at = Some(now);
-        if idle {
-            self.play.play_analog_scroll_buffer = 0;
+        }) {
+            *buffer = 0;
         }
-        self.play.play_analog_scroll_buffer += delta;
-
+        *last_tick = Some(now);
+        *buffer = buffer.saturating_add(delta);
         let ticks_per_scroll = self.boot.profile_config.input.analog_ticks_per_scroll.max(1) as i32;
-        let steps =
-            take_analog_scroll_steps(&mut self.play.play_analog_scroll_buffer, ticks_per_scroll);
+        let steps = take_analog_scroll_steps(buffer, ticks_per_scroll);
+        let mut apply = |action| {
+            if second {
+                self.apply_player2_lane_action(action)
+            } else {
+                self.apply_play_lane_action(action)
+            }
+        };
         if steps == 0 {
             // 回転量が1段階に届かなくても、スクラッチが反応した時点でFloatingを再計算する。
             if mode == PlayAnalogOptionMode::LaneCover {
-                self.apply_play_lane_action(PlayLaneAction::AnalogLaneCoverDelta(0.0));
+                apply(PlayLaneAction::AnalogLaneCoverDelta(0.0));
             }
             return true;
         }
@@ -439,7 +506,7 @@ impl WinitApp {
                     * steps.abs(),
             ),
         };
-        self.apply_play_lane_action(action);
+        apply(action);
         true
     }
 
@@ -641,12 +708,13 @@ impl WinitApp {
             }
             play_e1_control = update.e1;
         }
+        let (e1, e2) = self.modifier_holds(input);
         let play_option_control = pressed
             .then(|| {
                 play_option_control_for_input(
                     input,
-                    self.play.play_e1_held,
-                    self.play.play_e2_held,
+                    e1,
+                    e2,
                     self.play.play_option_input.as_ref(),
                     &self.boot.profile_config.input,
                 )
@@ -658,13 +726,12 @@ impl WinitApp {
             self.update_lane_cover_key_hold(input, false);
         }
         if pressed {
-            let lane_cover_changing =
-                self.play.active_play.is_some() && self.play_lane_value_changing();
+            let lane_cover_changing = self.play.active_play.is_some() && (e1 || e2);
             if lane_cover_changing && play_option_control.is_some() {
                 let Some(action) = play_option_lane_action else {
                     return;
                 };
-                self.apply_play_lane_action(action);
+                self.apply_lane_action_from_input(input, action);
                 // Gamepad play input was already queued in consume_captured_gamepad_events.
             }
         }
@@ -680,7 +747,7 @@ impl WinitApp {
         // プレイ入力自体は push_shared_event で処理済み。
         if self.play.active_play.is_some() {
             if play_e1_control {
-                self.handle_play_start_double_press();
+                self.double_press_from_input(input);
             }
             return;
         }
@@ -698,12 +765,12 @@ impl WinitApp {
         if self.play.pending_play_start.is_some() {
             if play_option_control.is_some() {
                 if let Some(action) = play_option_lane_action {
-                    self.apply_play_lane_action(action);
+                    self.apply_lane_action_from_input(input, action);
                 }
                 return;
             }
             if play_e1_control {
-                self.handle_play_start_double_press();
+                self.double_press_from_input(input);
             }
             return;
         }
@@ -861,14 +928,13 @@ fn accumulate_axis_rotation(
     ending: bool,
     input: &crate::config::profile_config::ProfileInputConfig,
     device: DeviceId,
-    control: String,
+    control: &PhysicalControl,
     rotation_counts: f64,
 ) {
     if ending {
         return;
     }
-    if let Some(binding) =
-        play.binding.resolve_entry(device, &PhysicalControl::GamepadButton(control))
+    if let Some(binding) = play.binding.resolve_entry(device, control)
         && binding.lane.is_scratch()
     {
         let pad = if play.gamepad_slots().player_for_device(device) == Some(2) {
@@ -895,6 +961,71 @@ mod tests {
     use bmz_core::key_mode::InputKeyMode;
 
     #[test]
+    fn play_scratch_between_press_and_release_uses_the_modifier_at_capture_time() {
+        let button = |pressed, time| GamepadButtonEvent {
+            device_id: DeviceId(16),
+            name: "Start".into(),
+            pressed,
+            timestamp: DeviceTimestamp::MonotonicNs(time),
+            synthesized_analog_axis: false,
+        };
+        let mut timeout = button(false, 100);
+        timeout.synthesized_analog_axis = true;
+        let mut output = GamepadPollOutput { buttons: vec![timeout], ..Default::default() };
+        output.append_ui_events(&mut GamepadPollOutput {
+            buttons: vec![button(true, 2), button(false, 4)],
+            axis_ticks: [1, 2, 3, 4, 5]
+                .map(|time| GamepadAxisTickEvent {
+                    buttons_before: usize::from(time >= 2) + usize::from(time >= 4),
+                    device_id: DeviceId(16),
+                    name: "Axis2".into(),
+                    ticks: 1,
+                    rotation_counts: 1.,
+                    timestamp: DeviceTimestamp::MonotonicNs(time),
+                })
+                .into(),
+            ..Default::default()
+        });
+        let mut held = false;
+        let mut adjusted = vec![];
+        for event in play_pad_events(&output) {
+            match event {
+                PlayPadEvent::Button(button) => held = button.pressed,
+                PlayPadEvent::Tick(tick) if held => adjusted.push(tick.timestamp),
+                _ => {}
+            }
+        }
+        assert_eq!(adjusted, [DeviceTimestamp::MonotonicNs(2), DeviceTimestamp::MonotonicNs(3)]);
+    }
+
+    #[test]
+    fn local_battle_scratch_uses_live_holds_before_the_worker_publishes() {
+        use crate::gameplay_runtime::PlaySessionObservation;
+        use crate::screens::play_session::{PlaySessionOptions, build_game_session};
+        use PlayAnalogOptionMode::{GreenNumber, LaneCover};
+        let profile = ProfileConfig::new_default("default", "Default", 1);
+        let session = build_game_session(
+            std::sync::Arc::new(crate::app::tests::app_test_chart()),
+            &profile,
+            PlaySessionOptions::default(),
+        );
+        let mut observation = PlaySessionObservation::from_session(&session);
+        assert!(!observation.lane_cover_changing);
+        assert_eq!(analog_option_mode(Some(&observation), false, true, true, false), None);
+        observation.local_player = Some(Box::new(observation.clone()));
+        for second in [false, true] {
+            let mode = |e1, e2| analog_option_mode(Some(&observation), false, second, e1, e2);
+            assert_eq!(mode(true, false), Some(LaneCover));
+            assert_eq!(mode(false, true), Some(GreenNumber));
+            assert_eq!(mode(true, true), None);
+        }
+        observation.lane_cover_changing = true;
+        assert_eq!(analog_option_mode(Some(&observation), false, false, false, false), None);
+        assert_eq!(analog_option_mode(None, true, true, true, false), Some(LaneCover));
+        assert_eq!(analog_option_mode(None, false, false, true, false), None);
+    }
+
+    #[test]
     fn ending_keeps_previous_axis_travel_but_ignores_new_ticks() {
         use bmz_gameplay::input::binding::{BindingEntry, LaneBinding};
         let binding = LaneBinding {
@@ -912,7 +1043,14 @@ mod tests {
         );
         let input = crate::config::play_input::default_profile_input();
         for ending in [false, true] {
-            accumulate_axis_rotation(&mut play, ending, &input, DeviceId(16), "Axis2+".into(), 36.);
+            accumulate_axis_rotation(
+                &mut play,
+                ending,
+                &input,
+                DeviceId(16),
+                &PhysicalControl::GamepadButton("Axis2+".into()),
+                36.,
+            );
             assert_eq!(play.analog_rotation[0], (90., 90.));
         }
     }
