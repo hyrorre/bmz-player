@@ -80,7 +80,9 @@ fn mrym2014_fixed_branches() {
                 // The input clock reflects in time while the playfield reflects
                 // integrated distance. Check each against its own equation.
                 let late_tick = session.timing_map.time_to_tick_f64(later);
-                let folded_tick = 2.0 * reflection_events[0].tick.0 as f64 - late_tick;
+                let event = reflection_events[0];
+                let anchor_tick = bmz_chart::timing::fractional_tick(event.tick, event.sub_tick);
+                let folded_tick = 2.0 * anchor_tick - late_tick;
                 let earlier = session.timing_map.tick_to_time(ChartTick(folded_tick as u64));
                 let before = build_render_snapshot(&session, earlier, &[], None);
                 assert!(snapshot.visible_notes.iter().map(Vec::len).sum::<usize>() > 0);

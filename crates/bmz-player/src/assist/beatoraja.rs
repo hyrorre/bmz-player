@@ -197,9 +197,10 @@ impl RecordedChartModifiers {
             .peekable();
         chart.scroll_events.clear();
         // A BMSON origin need not be a section line, even with interval 1.
-        if base != 1.0 && changes.peek().is_none_or(|line| line.time != TimeUs(0)) {
+        if base != 1.0 && changes.peek().is_none_or(|line| line.scroll_tick() != 0.0) {
             chart.scroll_events.push(ScrollEvent {
                 tick: ChartTick(0),
+                sub_tick: 0,
                 time: TimeUs(0),
                 factor: base,
             });
@@ -207,7 +208,12 @@ impl RecordedChartModifiers {
         for line in changes {
             let factor =
                 base * (1.0 + rng.next_double() * self.scroll_rate * 2.0 - self.scroll_rate);
-            chart.scroll_events.push(ScrollEvent { tick: line.tick, time: line.time, factor });
+            chart.scroll_events.push(ScrollEvent {
+                tick: line.tick,
+                sub_tick: line.sub_tick,
+                time: line.time,
+                factor,
+            });
         }
     }
 
@@ -467,7 +473,7 @@ fn source_timeline(chart: &PlayableChart) -> Vec<Position> {
         rows.entry(event.time).or_insert((event.tick, event.sub_tick));
     }
     for event in &chart.scroll_events {
-        rows.entry(event.time).or_insert((event.tick, 0));
+        rows.entry(event.time).or_insert((event.tick, event.sub_tick));
     }
     for event in &chart.bga_events {
         // BMS #06 is a single animation on the section's first row.

@@ -281,7 +281,7 @@ pub(crate) fn current_scroll_multiplier(
 
 /// 指定tickで有効なSCROLL倍率。イベント前は1.0。
 pub(crate) fn scroll_factor_at(chart: &PlayableChart, tick: f64) -> f64 {
-    let scroll_index = chart.scroll_events.partition_point(|event| event.tick.0 as f64 <= tick);
+    let scroll_index = chart.scroll_events.partition_point(|event| event.scroll_tick() <= tick);
     scroll_index.checked_sub(1).map_or(1.0, |index| chart.scroll_events[index].factor)
 }
 

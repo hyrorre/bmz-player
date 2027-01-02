@@ -1272,7 +1272,10 @@ pub(crate) fn main_bpm_for_chart(
             return;
         }
         let bpm = timing_map.bpm_at_time(time);
-        let scroll = crate::screens::play_snapshot::scroll_factor_at(chart, tick.0 as f64);
+        let scroll = crate::screens::play_snapshot::scroll_factor_at(
+            chart,
+            bmz_chart::timing::fractional_tick(tick, sub_tick),
+        );
         let speed = crate::screens::play_snapshot::speed_at_note(
             &chart.speed_events,
             time,

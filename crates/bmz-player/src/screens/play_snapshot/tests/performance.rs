@@ -129,6 +129,7 @@ fn profile_positive_scroll_snapshot() -> anyhow::Result<()> {
         let mut chart = large_chart(count);
         chart.scroll_events = vec![bmz_chart::model::ScrollEvent {
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(0),
             factor: 1.0,
         }];

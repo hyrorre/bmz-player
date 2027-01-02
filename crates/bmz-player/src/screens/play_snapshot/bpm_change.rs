@@ -127,9 +127,14 @@ pub(super) fn build_bpm_change_points(chart: &PlayableChart) -> BpmChangePreview
         }
     }
     for event in &chart.scroll_events {
-        // SCROLL switches when the rendering cursor reaches its public tick.
-        // This also handles legacy charts whose event.time was left at zero.
-        events.push((timing_map.tick_to_time(event.tick), PreviewEvent::Scroll(event.factor)));
+        // Use the imported time even when several positions share a tick across a STOP.
+        // Legacy hand-built events may only specify an integer tick.
+        let time = if event.time == TimeUs(0) && event.sub_tick == 0 && event.tick.0 != 0 {
+            timing_map.tick_to_time(event.tick)
+        } else {
+            event.time
+        };
+        events.push((time, PreviewEvent::Scroll(event.factor)));
     }
     events.sort_by_key(|(time, _)| *time);
 

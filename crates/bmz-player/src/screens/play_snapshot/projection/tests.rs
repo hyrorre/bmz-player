@@ -435,6 +435,7 @@ fn reverse_scroll_rebuilds_a_shorter_pair_index_even_at_the_same_revision() {
     let mut chart = mixed_chart();
     chart.scroll_events.push(ScrollEvent {
         tick: ChartTick(3_840),
+        sub_tick: 0,
         time: TimeUs(2_000_000),
         factor: -1.0,
     });
@@ -471,6 +472,7 @@ fn dummy_long_bodies_follow_pair_indices_and_refresh_when_a_branch_changes() {
         if reverse_scroll {
             chart.scroll_events.push(ScrollEvent {
                 tick: ChartTick(3_840),
+                sub_tick: 0,
                 time: TimeUs(2_000_000),
                 factor: -1.0,
             });
@@ -736,6 +738,7 @@ fn projection_matches_existing_playfield_rules_and_published_judgements() {
                 ];
                 chart.scroll_events.push(ScrollEvent {
                     tick: ChartTick(1000),
+                    sub_tick: 0,
                     time: TimeUs(520_833),
                     factor: 0.75,
                 });

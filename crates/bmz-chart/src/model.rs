@@ -488,8 +488,15 @@ pub struct TimingEvent {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrollEvent {
     pub tick: ChartTick,
+    pub sub_tick: u32,
     pub time: TimeUs,
     pub factor: f64,
+}
+
+impl ScrollEvent {
+    pub fn scroll_tick(&self) -> f64 {
+        crate::timing::fractional_tick(self.tick, self.sub_tick)
+    }
 }
 
 /// SPEED チャネルで指定された間隔倍率の変化点。SCROLL とは別系統で、

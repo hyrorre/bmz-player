@@ -153,7 +153,7 @@ fn constant_disables_only_speed_when_scroll_is_also_used() {
     let chart = || {
         speed_chart(
             vec![speed_event(0, 0, 2.0)],
-            vec![ScrollEvent { tick: ChartTick(0), time: TimeUs(0), factor: 0.5 }],
+            vec![ScrollEvent { tick: ChartTick(0), sub_tick: 0, time: TimeUs(0), factor: 0.5 }],
         )
     };
     // SCROLL 0.5 は区間積分で距離を縮め、SPEED は一律に掛かる。
@@ -392,7 +392,12 @@ fn main_bpm_initial_hispeed_applies_scroll_and_effective_speed_once() {
             ] {
                 let chart = speed_chart(
                     vec![speed_event(0, 0, speed)],
-                    vec![ScrollEvent { tick: ChartTick(0), time: TimeUs(0), factor: scroll }],
+                    vec![ScrollEvent {
+                        tick: ChartTick(0),
+                        sub_tick: 0,
+                        time: TimeUs(0),
+                        factor: scroll,
+                    }],
                 );
                 let profile = lane_profile(base, floating, constant);
                 let mut session = crate::screens::play_session::build_game_session(
@@ -435,8 +440,13 @@ fn main_bpm_cover_changes_distinguish_fixed_and_current_scroll() {
         let chart = speed_chart(
             Vec::new(),
             vec![
-                ScrollEvent { tick: ChartTick(0), time: TimeUs(0), factor: 2.0 },
-                ScrollEvent { tick: ChartTick(3840), time: TimeUs(2_000_000), factor: 3.0 },
+                ScrollEvent { tick: ChartTick(0), sub_tick: 0, time: TimeUs(0), factor: 2.0 },
+                ScrollEvent {
+                    tick: ChartTick(3840),
+                    sub_tick: 0,
+                    time: TimeUs(2_000_000),
+                    factor: 3.0,
+                },
             ],
         );
         let mut profile =

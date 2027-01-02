@@ -34,7 +34,7 @@ pub(super) fn compress_import_ticks(draft: &mut PlayableChartDraft) {
         (event.tick, event.sub_tick) = split_import_tick(event.tick);
     }
     for event in &mut draft.scroll_events {
-        event.tick = compress_import_tick(event.tick);
+        (event.tick, event.sub_tick) = split_import_tick(event.tick);
     }
     for event in &mut draft.speed_events {
         (event.tick, event.sub_tick) = split_import_tick(event.tick);
@@ -75,7 +75,7 @@ pub(super) fn finalize_playable_chart(
     draft.bgm_events.sort_by_key(|event| event.time);
     draft.bga_events.sort_by_key(|event| event.time);
     draft.timing_events.sort_by_key(|event| event.time);
-    draft.scroll_events.sort_by_key(|event| event.time);
+    draft.scroll_events.sort_by_key(|event| (event.tick, event.sub_tick));
     draft.speed_events.sort_by_key(|event| event.time);
     draft.judge_rank_events.sort_by_key(|event| event.time);
     draft.bgm_volume_events.sort_by_key(|event| event.time);

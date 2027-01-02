@@ -137,8 +137,8 @@ fn speed_uses_the_unreflected_beat_even_when_scroll_reverses_or_stops() {
             .into();
     chart.speed_events = vec![speed_event(0, 0, 1.0), speed_event(3840, 1_500_000, 3.0)];
     chart.scroll_events = vec![
-        ScrollEvent { tick: ChartTick(1920), time: TimeUs(1_000_000), factor: -0.5 },
-        ScrollEvent { tick: ChartTick(3360), time: TimeUs(1_375_000), factor: 0.0 },
+        ScrollEvent { tick: ChartTick(1920), sub_tick: 0, time: TimeUs(1_000_000), factor: -0.5 },
+        ScrollEvent { tick: ChartTick(3360), sub_tick: 0, time: TimeUs(1_375_000), factor: 0.0 },
     ];
     let timing = TimingMap::from_chart_timing_events(120.0, &chart.timing_events);
     let now = TimeUs(1_250_000);
@@ -274,7 +274,8 @@ fn speed_repeated_fractions_share_main_bpm() {
 fn build_render_snapshot_compresses_distance_with_scroll_factor_half() {
     use bmz_chart::model::ScrollEvent;
     let mut chart = chart();
-    chart.scroll_events = vec![ScrollEvent { tick: ChartTick(0), time: TimeUs(0), factor: 0.5 }];
+    chart.scroll_events =
+        vec![ScrollEvent { tick: ChartTick(0), sub_tick: 0, time: TimeUs(0), factor: 0.5 }];
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
     session.hispeed = 1.0;
@@ -290,7 +291,8 @@ fn build_render_snapshot_hides_note_with_negative_scroll() {
     use bmz_chart::model::ScrollEvent;
     let mut chart = chart();
     // factor < 0 は逆スクロール。delta が負になり描画対象外。
-    chart.scroll_events = vec![ScrollEvent { tick: ChartTick(0), time: TimeUs(0), factor: -1.0 }];
+    chart.scroll_events =
+        vec![ScrollEvent { tick: ChartTick(0), sub_tick: 0, time: TimeUs(0), factor: -1.0 }];
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
     session.hispeed = 1.0;
