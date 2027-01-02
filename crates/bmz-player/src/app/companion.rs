@@ -25,6 +25,7 @@ mod tests;
 
 const MAX_LINE: u64 = 8192;
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
+const FOLDER_EDIT_TIMEOUT: Duration = Duration::from_secs(3);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 const MIN_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -104,11 +105,8 @@ pub(super) fn connect(app: &mut WinitApp) -> Option<JoinHandle<()>> {
     let control = (events.is_some()
         && std::env::var("BMZ_COMPANION_CONTROL").as_deref() == Ok("1"))
     .then(|| proxy.clone());
-    let folders = (std::env::var("BMZ_COMPANION_FOLDERS").as_deref() == Ok("1")).then(|| {
-        let (session, client) = folders::channel();
-        app.integrations.external_folders = Some(session);
-        client
-    });
+    let folders = (std::env::var("BMZ_COMPANION_FOLDERS").as_deref() == Ok("1"))
+        .then(|| app.connect_external_folders());
     Some(tokio::spawn(async move {
         let connect = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
         let Ok(Ok(stream)) = timeout(IO_TIMEOUT, connect).await else {
@@ -296,7 +294,7 @@ async fn next_reply<F: Future<Output = Result<ChartInfo, QueryError>>>(
     pacing: &mut RequestPacing,
     query: &mut impl FnMut(Query) -> F,
     control: Option<&EventLoopProxy<AppUserEvent>>,
-    edits: Option<&mpsc::Sender<folders::Request>>,
+    edits: Option<&folders::Requests>,
 ) -> anyhow::Result<Option<Value>> {
     match reader {
         Input::Direct(reader) => {
@@ -320,14 +318,15 @@ async fn next_reply<F: Future<Output = Result<ChartInfo, QueryError>>>(
             (id, Query::Lookup(hash))
         }
         Some(Command::Register { id, folder, title, items }) => {
-            return edit_folder(edits, id, Edit::Register(Definition { folder, title, items }))
-                .await;
+            let edit = Edit::Register(Definition { folder, title, items });
+            return Ok(edit_folder(edits, id, edit).await);
         }
         Some(Command::Update { id, folder, title, items }) => {
-            return edit_folder(edits, id, Edit::Update(Definition { folder, title, items })).await;
+            let edit = Edit::Update(Definition { folder, title, items });
+            return Ok(edit_folder(edits, id, edit).await);
         }
         Some(Command::Remove { id, folder }) => {
-            return edit_folder(edits, id, Edit::Remove(folder)).await;
+            return Ok(edit_folder(edits, id, Edit::Remove(folder)).await);
         }
         Some(command) if let Some(proxy) = control => {
             let (id, action) = match control_action(command) {
@@ -390,22 +389,17 @@ fn control_reply(id: u64, result: Outcome) -> Value {
     }
 }
 
-async fn edit_folder(
-    edits: Option<&mpsc::Sender<folders::Request>>,
-    id: u64,
-    edit: Edit,
-) -> anyhow::Result<Option<Value>> {
+async fn edit_folder(edits: Option<&folders::Requests>, id: u64, edit: Edit) -> Option<Value> {
     let Some(edits) = edits else {
-        return Ok(Some(json!({"event":"error","id":null,"code":"invalid"})));
+        return Some(json!({"event":"error","id":null,"code":"invalid"}));
     };
     let (event, folder) = match &edit {
         Edit::Register(def) => ("folder.registered", def.folder.clone()),
         Edit::Update(def) => ("folder.updated", def.folder.clone()),
         Edit::Remove(id) => ("folder.removed", id.clone()),
     };
-    let reply = timeout(IO_TIMEOUT, folders::Request::send(edits, edit)).await?;
-    Ok(reply.map(|result| match result {
+    Some(match edits.send(edit, FOLDER_EDIT_TIMEOUT).await? {
         Ok(revision) => json!({"event":event, "id":id, "folder":folder, "revision":revision}),
         Err(code) => json!({"event":"error", "id":id, "code":code}),
-    }))
+    })
 }

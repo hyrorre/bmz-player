@@ -20,7 +20,13 @@ use crate::app::arena_flow::tests::{FakePort, room_snapshot};
 use crate::app::input_runtime::ControlInputEvent;
 
 pub(in crate::app) fn with_select_app(test: impl FnOnce(Box<WinitApp>, i64, &std::path::Path)) {
-    let event_loop =
+    with_select_app_and_loop(|app, chart_id, path, _| test(app, chart_id, path));
+}
+
+pub(in crate::app) fn with_select_app_and_loop(
+    test: impl FnOnce(Box<WinitApp>, i64, &std::path::Path, &mut EventLoop<AppUserEvent>),
+) {
+    let mut event_loop =
         EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
     let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
     let (mut boot, path, _) = super::boot_chart::registered_charts(&data);
@@ -46,7 +52,7 @@ pub(in crate::app) fn with_select_app(test: impl FnOnce(Box<WinitApp>, i64, &std
     app.viewer_mode = false;
     app.viewer_waiting = false;
     app.deferred_boot = None;
-    test(app, chart_id, &path);
+    test(app, chart_id, &path, &mut event_loop);
 }
 
 pub(in crate::app) fn join(app: &mut WinitApp) -> FakePort {

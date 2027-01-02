@@ -13,7 +13,9 @@ use crate::config::app_config::AppConfig;
 use crate::storage::common::hex_to_hash;
 
 mod session;
-pub(super) use session::{Client, Delivery, Request, Session, channel};
+#[cfg(test)]
+pub(super) use session::channel;
+pub(super) use session::{Client, Delivery, Requests, Session};
 
 const ROOT: &str = "bmz-tool:";
 const ITEM: &str = "bmz-tool-item:";

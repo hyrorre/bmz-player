@@ -4,10 +4,16 @@ use futures_util::FutureExt;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 
+fn folder_channel() -> (folders::Session, folders::Client, mpsc::UnboundedReceiver<()>) {
+    let (wake, calls) = mpsc::unbounded_channel();
+    let (session, client) = folders::channel(move || wake.send(()).is_ok());
+    (session, client, calls)
+}
+
 #[tokio::test]
 async fn folders_are_separately_advertised_and_strictly_parsed() {
     let (stream, mut peer) = connection().await;
-    let (mut session, client) = folders::channel();
+    let (mut session, client, mut calls) = folder_channel();
     let worker = tokio::spawn(exchange(
         stream,
         "nonce".into(),
@@ -57,13 +63,8 @@ async fn folders_are_separately_advertised_and_strictly_parsed() {
         }
         register["cmd"] = json!(cmd);
         peer.get_mut().write_all(format!("{register}\n").as_bytes()).await.unwrap();
-        timeout(IO_TIMEOUT, async {
-            while !session.edit() {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .unwrap();
+        timeout(IO_TIMEOUT, calls.recv()).await.unwrap().unwrap();
+        assert!(session.edit());
         assert_eq!(
             read_event(&mut peer).await,
             json!({"event":event,"id":8,"folder":"tool","revision":index})
@@ -76,8 +77,7 @@ async fn folders_are_separately_advertised_and_strictly_parsed() {
 #[tokio::test]
 async fn disconnect_revokes_a_folder_edit_before_the_window_can_apply_it() {
     let (stream, mut peer) = connection().await;
-    let (mut session, client) = folders::channel();
-    let requests = client.requests.clone();
+    let (mut session, client, mut calls) = folder_channel();
     let worker = tokio::spawn(exchange(
         stream,
         "nonce".into(),
@@ -90,17 +90,51 @@ async fn disconnect_revokes_a_folder_edit_before_the_window_can_apply_it() {
     let register = json!({"cmd":"folder.register","folder":"tool","id":1,"title":"Menu",
         "items":[{"type":"action","item":"a","title":"OK"}]});
     peer.get_mut().write_all(format!("{register}\n").as_bytes()).await.unwrap();
-    timeout(IO_TIMEOUT, async {
-        while requests.capacity() > 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    timeout(IO_TIMEOUT, calls.recv()).await.unwrap().unwrap();
     drop(peer);
     timeout(IO_TIMEOUT, worker).await.unwrap().unwrap().unwrap();
     assert!(!session.edit());
-    assert_eq!(requests.capacity(), requests.max_capacity());
+}
+
+#[tokio::test]
+async fn a_stalled_window_rejects_only_the_expired_edit_and_keeps_the_folder() {
+    let (stream, mut peer) = connection().await;
+    let (mut session, client, mut calls) = folder_channel();
+    let worker = tokio::spawn(exchange(
+        stream,
+        "nonce".into(),
+        |_| async { panic!("unexpected chart query") },
+        None,
+        None,
+        Some(client),
+    ));
+    read_event(&mut peer).await;
+    let mut command = json!({"cmd":"folder.register","folder":"tool","id":1,"title":"Menu",
+        "items":[{"type":"action","item":"a","title":"OK"}]});
+    peer.get_mut().write_all(format!("{command}\n").as_bytes()).await.unwrap();
+    timeout(IO_TIMEOUT, calls.recv()).await.unwrap().unwrap();
+    assert!(session.edit());
+    assert_eq!(read_event(&mut peer).await["revision"], 1);
+
+    let remove = json!({"cmd":"folder.remove","folder":"tool","id":2});
+    command["cmd"] = json!("folder.update");
+    command["id"] = json!(3);
+    peer.get_mut().write_all(format!("{remove}\n{command}\n").as_bytes()).await.unwrap();
+    timeout(IO_TIMEOUT, calls.recv()).await.unwrap().unwrap();
+    // Withhold the window until the transport has rejected the removal.
+    assert_eq!(
+        read_event_with_timeout(&mut peer, FOLDER_EDIT_TIMEOUT + IO_TIMEOUT).await,
+        json!({"event":"error","id":2,"code":"busy"})
+    );
+    assert!(!session.edit());
+    timeout(IO_TIMEOUT, calls.recv()).await.unwrap().unwrap();
+    assert!(session.edit());
+    assert_eq!(
+        read_event(&mut peer).await,
+        json!({"event":"folder.updated","folder":"tool","id":3,"revision":2})
+    );
+    drop(peer);
+    timeout(IO_TIMEOUT, worker).await.unwrap().unwrap().unwrap();
 }
 
 #[test]
@@ -116,8 +150,12 @@ fn endpoint_accepts_only_a_nonzero_port_and_a_nonce() {
 }
 
 async fn read_event(peer: &mut BufReader<TcpStream>) -> Value {
+    read_event_with_timeout(peer, IO_TIMEOUT).await
+}
+
+async fn read_event_with_timeout(peer: &mut BufReader<TcpStream>, wait: Duration) -> Value {
     let mut line = String::new();
-    timeout(IO_TIMEOUT, peer.read_line(&mut line)).await.unwrap().unwrap();
+    timeout(wait, peer.read_line(&mut line)).await.unwrap().unwrap();
     serde_json::from_str(&line).unwrap()
 }
 

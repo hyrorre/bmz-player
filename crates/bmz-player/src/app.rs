@@ -459,6 +459,7 @@ type ShellOpenCompletion = Box<dyn FnOnce(&mut WinitApp) + Send>;
 enum AppUserEvent {
     ChartQuery(chart_query::Request),
     PlayControl(start_control::Request),
+    ExternalFolderEdit,
     LatencyProbe(event_loop_probe::Ticket),
     ProfileChangeReady,
     SkinUpload {

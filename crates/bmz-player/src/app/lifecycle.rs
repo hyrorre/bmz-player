@@ -691,6 +691,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
         match event {
             AppUserEvent::ChartQuery(request) => request.capture(self),
             AppUserEvent::PlayControl(request) => request.dispatch(self),
+            AppUserEvent::ExternalFolderEdit => self.poll_external_folders(),
             AppUserEvent::LatencyProbe(ticket) => {
                 self.update_event_loop_probe_context();
                 if let Some(probe) = &mut self.event_loop_probe {

@@ -5,6 +5,13 @@ use serde_json::json;
 mod window;
 
 impl Client {
+    fn send_edit(&self, edit: Edit) -> oneshot::Receiver<Response> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let (request, result) = Request::new(edit, deadline);
+        self.requests.tx.try_send(request).unwrap();
+        result
+    }
+
     fn event(&mut self) -> Event {
         let Delivery::Event(event) = self.outgoing.try_recv().unwrap() else {
             panic!("expected a notification before the edit reply");
@@ -150,13 +157,77 @@ fn limits_do_not_prevent_existing_folder_updates() {
 }
 
 fn opened() -> (Session, Client, Vec<String>, Vec<SelectItem>) {
-    let (mut session, client) = channel();
+    let (mut session, client) = channel(|| true);
     let catalog = Arc::make_mut(&mut session.catalog);
     catalog.apply(Edit::Register(definition())).unwrap();
     let stack = vec![catalog.folders["tool"].path.clone()];
     let items = menu(Some(catalog), &stack, &AppConfig::default()).unwrap();
     session.installed(1, &stack, &mut [None]);
     (session, client, stack, items)
+}
+
+#[test]
+fn the_window_rejects_expired_edits_even_before_the_transport_timer_runs() {
+    let (mut session, mut client, stack, rows) = opened();
+    session.observe(&stack, rows.first(), 0);
+    client.event();
+    client.event();
+    let prior = session.catalog.clone();
+    let remove = Edit::Remove("tool".into());
+    let (request, mut result) = Request::new(remove, tokio::time::Instant::now());
+    client.requests.tx.try_send(request).unwrap();
+    assert!(!session.edit());
+    client.deliver_reply();
+    assert_eq!(result.try_recv(), Ok(Err("busy")));
+    assert!(Arc::ptr_eq(&session.catalog, &prior));
+    assert!(session.observed.is_some());
+    assert!(client.outgoing.is_empty());
+}
+
+#[tokio::test]
+async fn repeated_timeouts_do_not_build_up_edits_while_the_window_is_blocked() {
+    let (mut session, client, _, _) = opened();
+    for _ in 0..2 {
+        let remove = Edit::Remove("tool".into());
+        assert_eq!(
+            client.requests.send(remove, Duration::from_millis(10)).await,
+            Some(Err("busy"))
+        );
+    }
+    assert_eq!(session.requests.len(), 1);
+    assert!(!session.edit());
+    assert_eq!(session.catalog.revision, 1);
+    assert!(client.outgoing.is_empty());
+}
+
+#[tokio::test]
+async fn a_closed_event_loop_revokes_the_queued_edit() {
+    let (mut session, client) = channel(|| false);
+    let edit = Edit::Register(definition());
+    assert_eq!(client.requests.send(edit, Duration::from_secs(3)).await, None);
+    assert!(!session.edit());
+    assert_eq!(session.catalog.revision, 0);
+}
+
+#[tokio::test]
+async fn an_applied_edit_waits_for_earlier_notifications_even_after_its_deadline() {
+    let (mut session, mut client, stack, rows) = opened();
+    session.observe(&stack, rows.get(1), 0);
+    client.event();
+    client.event();
+    session.notify("folder.activated", None, None);
+    let wait = Duration::from_millis(100);
+    let request = client.requests.send(Edit::Update(definition()), wait);
+    tokio::pin!(request);
+    assert!(futures_util::poll!(&mut request).is_pending());
+    assert!(session.edit());
+    tokio::time::sleep(wait).await;
+    assert!(futures_util::poll!(&mut request).is_pending());
+    let Delivery::Event(event) = client.outgoing.try_recv().unwrap() else { panic!() };
+    assert_eq!((event.event, event.focus.revision), ("folder.activated", 1));
+    let Delivery::Reply(tx, result) = client.outgoing.try_recv().unwrap() else { panic!() };
+    tx.send(result).unwrap();
+    assert_eq!(request.await, Some(Ok(2)));
 }
 
 #[test]
@@ -227,8 +298,7 @@ fn a_label_edit_reply_cannot_overtake_a_queued_confirmation() {
 
     let mut update = definition();
     update.items[2].title = Some("Waiting".into());
-    let (reply, mut result) = oneshot::channel();
-    client.requests.try_send(Request { edit: Edit::Update(update), reply }).unwrap();
+    let mut result = client.send_edit(Edit::Update(update));
     session.notify("folder.activated", None, None);
     assert!(session.edit());
     session.installed(2, &stack, &mut [None]);
@@ -326,11 +396,10 @@ fn editing_or_removing_an_open_folder_invalidates_pending_confirmations() {
     let (tx, rx) = oneshot::channel();
     session.pending = Some(Check { rx, started: Instant::now(), generation: 0, browse: None });
     let prior = session.catalog.clone();
-    let (reply, mut result) = oneshot::channel();
     let mut update = definition();
     update.items.swap(0, 1);
     update.title = "new".into();
-    client.requests.try_send(Request { edit: Edit::Update(update), reply }).unwrap();
+    let mut result = client.send_edit(Edit::Update(update));
     assert!(session.edit());
     client.deliver_reply();
     assert_eq!(result.try_recv(), Ok(Ok(2)));
@@ -343,8 +412,7 @@ fn editing_or_removing_an_open_folder_invalidates_pending_confirmations() {
     assert_eq!(titles[0].as_deref(), Some("new"));
     session.observe(&stack, items.get(1), 0);
     assert_eq!(client.event().focus.revision, 2);
-    let (reply, _result) = oneshot::channel();
-    client.requests.try_send(Request { edit: Edit::Remove("tool".into()), reply }).unwrap();
+    let _result = client.send_edit(Edit::Remove("tool".into()));
     assert!(session.edit());
     client.deliver_reply();
     assert_eq!(client.event().event, "folder.closed");

@@ -1,27 +1,59 @@
 //! One Winit event loop per test process. The chart database and profile are temporary.
 use super::*;
-use crate::app::tests::arena::{join, propose_chart, with_select_app};
+use crate::app::tests::arena::{join, propose_chart, with_select_app, with_select_app_and_loop};
 use crate::app::tests::{finish_select_list_load, select_chart_row};
 use crate::app::{ChartJumpTarget, SelectMove, SessionMode, in_settings_stack};
 use bmz_arena_proto::{AttemptId, Phase};
 use bmz_gameplay::input::backend::{DeviceTimestamp, monotonic_timestamp_ns};
 
-fn send_edit(client: &Client, edit: Edit) -> oneshot::Receiver<Response> {
-    let (reply, result) = oneshot::channel();
-    client.requests.try_send(Request { edit, reply }).unwrap();
-    result
+#[tokio::test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+async fn a_folder_edit_reaches_the_window_without_a_redraw() {
+    use futures_util::FutureExt;
+    use winit::application::ApplicationHandler;
+    use winit::event::WindowEvent;
+    use winit::event_loop::ActiveEventLoop;
+    use winit::platform::pump_events::EventLoopExtPumpEvents;
+    use winit::window::WindowId;
+
+    // Forward only the real proxy event. No frame or Select polling can service the edit.
+    struct WakeOnly<'a>(&'a mut WinitApp);
+    impl ApplicationHandler<AppUserEvent> for WakeOnly<'_> {
+        fn resumed(&mut self, _: &ActiveEventLoop) {}
+        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+        fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppUserEvent) {
+            if matches!(event, AppUserEvent::ExternalFolderEdit) {
+                self.0.user_event(event_loop, event);
+            }
+        }
+    }
+
+    with_select_app_and_loop(|mut app, _, _, event_loop| {
+        let mut client = app.connect_external_folders();
+        let wait = Duration::from_secs(3);
+        let request = client.requests.send(Edit::Register(definition()), wait);
+        tokio::pin!(request);
+        assert!(request.as_mut().now_or_never().is_none());
+        let deadline = Instant::now() + wait;
+        while client.outgoing.is_empty() && Instant::now() < deadline {
+            event_loop.pump_app_events(Some(Duration::from_millis(10)), &mut WakeOnly(&mut app));
+        }
+        let Delivery::Reply(tx, result) = client.outgoing.try_recv().unwrap() else { panic!() };
+        tx.send(result).unwrap();
+        assert_eq!(request.now_or_never(), Some(Some(Ok(1))));
+        assert_eq!(app.external_folder_catalog().unwrap().revision, 1);
+    });
 }
 
 fn edit(app: &mut WinitApp, client: &mut Client, edit: Edit) -> u64 {
-    let mut result = send_edit(client, edit);
+    let mut result = client.send_edit(edit);
     app.poll_select_list();
     client.deliver_reply();
     result.try_recv().unwrap().unwrap()
 }
 
 fn start(app: &mut WinitApp) -> Client {
-    let (session, mut client) = channel();
-    app.integrations.external_folders = Some(session);
+    let mut client = app.connect_external_folders();
     assert_eq!(edit(app, &mut client, Edit::Register(definition())), 1);
     finish_select_list_load(app);
     assert_eq!(app.select.select_items[0].display_name(), "練習");
@@ -57,7 +89,7 @@ fn continuous_label_updates_allow_confirmation_before_a_slow_refresh_finishes() 
         for revision in 2..=33 {
             let mut update = definition();
             update.items[2].title = Some(format!("Status {revision}"));
-            let mut result = send_edit(&client, Edit::Update(update));
+            let mut result = client.send_edit(Edit::Update(update));
             app.poll_external_folders();
             client.deliver_reply();
             assert_eq!(result.try_recv(), Ok(Ok(revision)));
@@ -124,7 +156,7 @@ fn a_late_refresh_cannot_move_the_cursor_off_a_new_menu_entry() {
             title: Some("New".into()),
             sha256: None,
         });
-        let mut result = send_edit(&client, Edit::Update(update));
+        let mut result = client.send_edit(Edit::Update(update));
         app.poll_external_folders();
         client.deliver_reply();
         assert_eq!(result.try_recv(), Ok(Ok(2)));
@@ -147,8 +179,7 @@ fn a_late_refresh_cannot_move_the_cursor_off_a_new_menu_entry() {
 #[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
 fn a_failed_root_refresh_retries_a_registration_without_another_edit() {
     with_select_app(|mut app, _, _| {
-        let (session, mut client) = channel();
-        app.integrations.external_folders = Some(session);
+        let mut client = app.connect_external_folders();
         let library = app.boot.app_paths.library_db.clone();
         app.boot.app_paths.library_db = library.with_file_name("missing.db");
         assert_eq!(edit(&mut app, &mut client, Edit::Register(definition())), 1);

@@ -1,7 +1,10 @@
 use super::*;
 use crate::app::chart_query::{ChartInfo, Query, QueryError};
-use crate::app::{SelectListAction, WinitApp, restored_select_index, select_item_key};
+use crate::app::{
+    AppUserEvent, SelectListAction, WinitApp, restored_select_index, select_item_key,
+};
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
@@ -10,21 +13,50 @@ type Response = Result<u64, &'static str>;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::app) struct Request {
+struct Request {
     edit: Edit,
     reply: oneshot::Sender<Response>,
+    deadline: tokio::time::Instant,
+    claimed: Arc<AtomicBool>,
 }
 
 impl Request {
-    pub(in crate::app) async fn send(tx: &mpsc::Sender<Self>, edit: Edit) -> Option<Response> {
+    fn new(edit: Edit, deadline: tokio::time::Instant) -> (Self, oneshot::Receiver<Response>) {
         let (reply, rx) = oneshot::channel();
-        tx.send(Self { edit, reply }).await.ok()?;
-        rx.await.ok()
+        (Self { edit, reply, deadline, claimed: Arc::default() }, rx)
+    }
+}
+
+pub(in crate::app) struct Requests {
+    tx: mpsc::Sender<Request>,
+    wake: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl Requests {
+    pub(in crate::app) async fn send(&self, edit: Edit, wait: Duration) -> Option<Response> {
+        let deadline = tokio::time::Instant::now() + wait;
+        let (request, mut reply) = Request::new(edit, deadline);
+        let claimed = Arc::clone(&request.claimed);
+        let pending = async {
+            // Only the wake-up goes through winit. Keep definitions in the bounded queue.
+            self.tx.send(request).await.ok()?;
+            if !(self.wake)() {
+                return None;
+            }
+            (&mut reply).await.ok()
+        };
+        // Only one side can claim the edit. Once the window owns it, its actual
+        // result must follow any earlier confirmations, even after the deadline.
+        match tokio::time::timeout_at(deadline, pending).await {
+            Ok(result) => result,
+            Err(_) if !claimed.swap(true, Ordering::AcqRel) => Some(Err("busy")),
+            Err(_) => reply.await.ok(),
+        }
     }
 }
 
 pub(in crate::app) struct Client {
-    pub requests: mpsc::Sender<Request>,
+    pub requests: Requests,
     pub outgoing: mpsc::Receiver<Delivery>,
 }
 
@@ -80,7 +112,9 @@ pub(in crate::app) struct Session {
     pending: Option<Check>,
 }
 
-pub(in crate::app) fn channel() -> (Session, Client) {
+pub(in crate::app) fn channel(
+    wake: impl Fn() -> bool + Send + Sync + 'static,
+) -> (Session, Client) {
     let (requests, rx) = mpsc::channel(1);
     let (tx, outgoing) = mpsc::channel(16);
     (
@@ -96,7 +130,7 @@ pub(in crate::app) fn channel() -> (Session, Client) {
             observed: None,
             pending: None,
         },
-        Client { requests, outgoing },
+        Client { requests: Requests { tx: requests, wake: Box::new(wake) }, outgoing },
     )
 }
 
@@ -195,11 +229,18 @@ impl Session {
     }
 
     pub(in crate::app) fn edit(&mut self) -> bool {
-        let Ok(Request { edit, reply }) = self.requests.try_recv() else { return false };
-        if reply.is_closed() {
+        let Ok(Request { edit, reply, deadline, claimed }) = self.requests.try_recv() else {
+            return false;
+        };
+        if reply.is_closed() || claimed.swap(true, Ordering::AcqRel) {
             return false;
         }
-        let result = Arc::make_mut(&mut self.catalog).apply(edit);
+        // The window can resume before the transport's timer gets polled.
+        let result = if tokio::time::Instant::now() >= deadline {
+            Err("busy")
+        } else {
+            Arc::make_mut(&mut self.catalog).apply(edit)
+        };
         self.enqueue(Delivery::Reply(reply, result));
         if result.is_ok()
             && let Some(focus) = &self.observed
@@ -320,6 +361,14 @@ impl Session {
 }
 
 impl WinitApp {
+    pub(in crate::app) fn connect_external_folders(&mut self) -> Client {
+        let proxy = self.event_proxy.clone();
+        let (session, client) =
+            channel(move || proxy.send_event(AppUserEvent::ExternalFolderEdit).is_ok());
+        self.integrations.external_folders = Some(session);
+        client
+    }
+
     fn tool_folders_allowed(&self) -> bool {
         !self.arena_blocks_ordinary_play()
             && self.arena.cursor.is_none()
