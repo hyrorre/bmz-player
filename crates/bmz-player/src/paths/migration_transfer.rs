@@ -1,9 +1,8 @@
-//! 旧AppDataからexe横の`data`へのファイル移動。
+//! 旧AppDataからexe横の`data`へのファイル移行。
 //!
-//! 同じドライブなら`rename`で移し、ドライブが異なるなどで`rename`できないときだけ
-//! コピーしてから元を削除する。移動先は`<install>/.bmz-data-migration/data`で、
-//! 移動元ごとに配置が決まっているため、途中で止まっても移動済みの物は移動先にあり、
-//! 未移動の物は移動元に残る。再開と巻き戻しはこの対応を使う。
+//! 同じドライブでも元のファイルを残し、`<install>/.bmz-data-migration/data`へコピーする。
+//! 再開時はコピー済みのファイルを元と照合する。旧版が移動したファイルを戻せるよう、
+//! 巻き戻しでは作業用ディレクトリから移動元への`rename`も使う。
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
