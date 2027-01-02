@@ -20,7 +20,8 @@ use crate::paths::SQLITE_COMPANION_SUFFIXES;
 pub(super) const STAGING_DIR_NAME: &str = bmz_updater::installer::DATA_MIGRATION_STAGING_DIR;
 const STAGING_DATA_DIR: &str = "data";
 const STATE_FILE: &str = "state.toml";
-const STATE_VERSION: u32 = 1;
+// Version 1 may have moved the only copy of a file into staging.
+const STATE_VERSION: u32 = 2;
 /// コピー途中の一時ファイル名の先頭。後ろに移行IDを付け、この移行が作った物だけを見分ける。
 ///
 /// 一時ファイルはコピー先と同じディレクトリに、元の名前を含まない固定長の名前で作る。元の名前に
@@ -38,7 +39,7 @@ const SQLITE_EXTENSIONS: [&str; 4] = ["db", "sqlite", "sqlite3", "db3"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Phase {
-    /// 移動中。移動済みの物はステージング側、未移動の物は移動元にある。
+    /// コピー中。旧形式では移動済みの物がステージング側だけにある場合がある。
     Moving,
     /// ステージングを`data`へ切り替える途中、または切り替え後の後片付け中。
     Committing,
@@ -61,6 +62,10 @@ pub(super) struct MigrationState {
 }
 
 impl MigrationState {
+    pub(super) fn copy_only(&self) -> bool {
+        self.version == 2
+    }
+
     pub(super) fn partial_name(&self) -> String {
         format!("{PARTIAL_NAME_PREFIX}{}", self.id)
     }
@@ -112,7 +117,7 @@ impl Layout {
         let state: MigrationState = toml::from_str(&text)
             .with_context(|| format!("failed to parse {}", self.state_path.display()))?;
         ensure!(
-            state.version == STATE_VERSION,
+            matches!(state.version, 1 | STATE_VERSION),
             "unsupported data migration state version {} in {}",
             state.version,
             self.state_path.display()
