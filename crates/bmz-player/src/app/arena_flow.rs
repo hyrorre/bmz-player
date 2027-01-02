@@ -172,9 +172,12 @@ impl WinitApp {
         self.arena.session = Some(ArenaRuntime::new(Box::new(handle), generation));
     }
 
-    /// What could still start a play later without any input.
+    /// Drop pending selections and starts before the room takes over.
     pub(super) fn arena_drop_pending_starts(&mut self) {
         self.revoke_pending_selection();
+        if let Some(session) = &mut self.integrations.external_folders {
+            session.cancel_check();
+        }
         self.close_select_ir_battle();
         self.cancel_select_ir_battle_hold();
         if let Some(job) = &mut self.jobs.dropped_replay {

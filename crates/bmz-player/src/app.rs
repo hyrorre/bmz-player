@@ -221,6 +221,7 @@ pub(crate) use difficulty_table_memberships::{
 };
 mod download_flow;
 mod event_loop_probe;
+mod external_folders;
 mod frame_flow;
 mod frame_runtime;
 mod input_resolve;
@@ -458,6 +459,7 @@ type ShellOpenCompletion = Box<dyn FnOnce(&mut WinitApp) + Send>;
 enum AppUserEvent {
     ChartQuery(chart_query::Request),
     PlayControl(start_control::Request),
+    ExternalFolderEdit,
     LatencyProbe(event_loop_probe::Ticket),
     ProfileChangeReady,
     SkinUpload {

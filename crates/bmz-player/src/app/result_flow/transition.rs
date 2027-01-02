@@ -104,6 +104,9 @@ impl WinitApp {
         decide.cancel = cancel;
         decide.exit = exit;
         decide.fadeout_started_at = Some(Instant::now());
+        if cancel {
+            self.forget_controlled_launch(start_control::CancelReason::User);
+        }
     }
 
     pub(super) fn advance_decide_transition(&mut self) {

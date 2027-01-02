@@ -358,6 +358,7 @@ pub(super) struct AppJobs {
 }
 
 pub(super) struct IntegrationRuntimeState {
+    pub(super) external_folders: Option<super::external_folders::Session>,
     pub(super) playback: Option<super::playback::Publisher>,
     pub(super) oraja_helper: super::oraja_helper::HelperClient,
     /// 演奏中に編集されたOBS設定は、録画の保存判定を守るため次回起動へ保留する。

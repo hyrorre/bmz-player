@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::WinitApp;
 use super::chart_query::{Query, QueryError};
+use super::start_control::CancelReason;
 use crate::gameplay_runtime::PlaySessionObservation;
 use crate::screens::play_finish::FinishSessionSnapshot;
 use crate::select_options::SessionMode;
@@ -24,6 +25,7 @@ const INTERVAL: Duration = Duration::from_millis(50);
 const PRIVACY_TIMEOUT: Duration = Duration::from_secs(3);
 const CAPACITY: usize = 16;
 pub(super) type Receiver = mpsc::Receiver<Event>;
+type Permission = Result<(), CancelReason>;
 
 pub(super) fn channel() -> (Publisher, Receiver) {
     let (tx, rx) = mpsc::channel(CAPACITY);
@@ -50,14 +52,14 @@ struct Attempt {
 }
 
 enum Phase {
-    Checking(oneshot::Receiver<()>),
+    Checking(oneshot::Receiver<Permission>),
     Ready,
     Playing {
         next: Instant,
         latest: Arc<Mutex<Option<Tick>>>,
     },
     Finishing {
-        permission: oneshot::Receiver<()>,
+        permission: oneshot::Receiver<Permission>,
         result: PlayResult,
         reason: PlayEndReason,
         rule: RuleMode,
@@ -67,26 +69,30 @@ enum Phase {
 impl WinitApp {
     /// Start the check at READY. Skin loading and held controls can delay it
     /// indefinitely after installation, while folder settings may still change.
-    pub(super) fn prepare_playback_events(&mut self, start: Option<(AttemptId, u64)>) {
-        let Some(events) = &mut self.integrations.playback else { return };
-        let Some(active) = &self.play.active_play else { return };
+    pub(super) fn prepare_playback_events(
+        &mut self,
+        start: Option<(AttemptId, u64)>,
+    ) -> Permission {
+        let events = self.integrations.playback.as_mut().ok_or(CancelReason::Unavailable)?;
+        let active = self.play.active_play.as_ref().ok_or(CancelReason::LoadFailed)?;
         let running = &active.running;
-        let Some(session) = running.gameplay.prepared_session() else { return };
-        if !events.connected()
-            || self.viewer_mode
+        let session = running.gameplay.prepared_session().ok_or(CancelReason::LoadFailed)?;
+        if !events.connected() || running.ir_privacy.disabled {
+            return Err(CancelReason::Unavailable);
+        }
+        // Without the actual source, a different copy could authorize this play.
+        let source = running.ir_privacy.source.as_deref().ok_or(CancelReason::Unavailable)?;
+        if self.viewer_mode
             || self.result.last_play_session_mode != SessionMode::Normal
             || self.play.active_course.is_some()
             || self.play.practice_session.is_some()
             || self.select.autoplay_folder.is_some()
             || running.practice_mode
             || running.score_save_disabled
-            || running.ir_privacy.disabled
         {
-            return;
+            return Err(CancelReason::Settings);
         }
-        // Without the actual source, a different copy could authorize this play.
-        let Some(source) = running.ir_privacy.source.as_deref() else { return };
-        let Some((chart, allow)) = events.begin_check(session, start) else { return };
+        let (chart, allow) = events.begin_check(session, start).ok_or(CancelReason::Settings)?;
         let source = Arc::<std::path::Path>::from(source);
         let proxy = self.event_proxy.clone();
         let deadline = tokio::time::Instant::now() + PRIVACY_TIMEOUT;
@@ -99,6 +105,7 @@ impl WinitApp {
             })
             .await;
         });
+        Ok(())
     }
 
     pub(super) fn publish_playback_events(&mut self) {
@@ -107,6 +114,7 @@ impl WinitApp {
             return;
         };
         let finishing = matches!(attempt.phase, Phase::Finishing { .. });
+        let start = attempt.chart.start;
         // Library settings are editable on the result screen, before a debounced save.
         let policy_changed = finishing && self.ir_folder_policy_changed();
         let Some(events) = &mut self.integrations.playback else { return };
@@ -126,13 +134,17 @@ impl WinitApp {
         }
         let Some(active) = active else { return events.cancel() };
         let game = &active.running.gameplay;
-        events.publish_frame(
+        let rejected = events.publish_frame(
             &game.session,
             self.play.play_ending.is_some(),
             || game.end_request_active(),
             game.published_snapshot(),
             game.result.as_ref().map(|result| &result.snapshot),
         );
+        if let (Some((id, _)), Some(reason)) = (start, rejected) {
+            self.reject_controlled_start(id, reason);
+            return;
+        }
         self.notice_control_ready();
     }
 }
@@ -142,7 +154,7 @@ impl Publisher {
         &mut self,
         session: &GameSession,
         start: Option<(AttemptId, u64)>,
-    ) -> Option<(Chart, oneshot::Sender<()>)> {
+    ) -> Option<(Chart, oneshot::Sender<Permission>)> {
         // Clear-only plays can still save the lamp and play count. Use the same
         // effective assist level as score history before publishing any events.
         if !session.result_assist().score_update_enabled()
@@ -169,54 +181,62 @@ impl Publisher {
         end_request_active: impl FnOnce() -> bool,
         frame: Option<&RenderSnapshot>,
         result: Option<&FinishSessionSnapshot>,
-    ) {
+    ) -> Option<CancelReason> {
         // LR2 CONSTANT and a chosen AUTO SCRATCH branch can change eligibility
         // after READY. Check before consuming permission or sampling this frame.
         if !session.result_assist.score_update_enabled()
             || result.is_some_and(|snapshot| !snapshot.score_update_enabled())
         {
-            return self.cancel();
+            self.cancel();
+            return Some(CancelReason::Settings);
         }
         let state = session.state;
         let terminal = matches!(state, PlayState::Finished | PlayState::Failed);
         if ending && !terminal {
-            return self.cancel();
+            self.cancel();
+            return None;
         }
         if matches!(self.attempt, Some(Attempt { phase: Phase::Checking(_), .. })) {
             // Resolve the end before observe() can publish a score during shutdown.
             if terminal {
-                return self.finish(state, result);
+                self.finish(state, result);
+                return None;
             }
             // The window may still see Playing after Esc. Keep the original check
             // and deadline in case the gameplay thread refuses the request.
             if end_request_active() {
-                return;
+                return None;
             }
         }
-        self.observe(frame.is_some_and(|snapshot| snapshot.time.0 >= 0), Instant::now(), |id| {
-            frame.map(|snapshot| Tick {
-                play_id: id,
-                time_us: snapshot.time.0,
-                ex: snapshot.ex_score,
-                combo: snapshot.combo,
-                max_combo: snapshot.max_combo,
-                past_notes: snapshot.past_notes,
-                gauge: snapshot.gauge,
-                keys: 0,
-                gauge_type: None,
-            })
-        });
+        let rejected = self.observe(
+            frame.is_some_and(|snapshot| snapshot.time.0 >= 0),
+            Instant::now(),
+            |id| {
+                frame.map(|snapshot| Tick {
+                    play_id: id,
+                    time_us: snapshot.time.0,
+                    ex: snapshot.ex_score,
+                    combo: snapshot.combo,
+                    max_combo: snapshot.max_combo,
+                    past_notes: snapshot.past_notes,
+                    gauge: snapshot.gauge,
+                    keys: 0,
+                    gauge_type: None,
+                })
+            },
+        );
         // Scores can settle during the outro, before the play really ends.
         if terminal {
             self.finish(state, result);
         }
+        rejected
     }
 }
 
 // Drop a pending lookup on a retry or a policy change. Retry only contention
 // with other users of the shared worker, never a privacy denial or I/O error.
 async fn check_permission<F: Future<Output = Result<(), QueryError>>>(
-    mut allow: oneshot::Sender<()>,
+    mut allow: oneshot::Sender<Permission>,
     deadline: tokio::time::Instant,
     mut lookup: impl FnMut() -> F,
 ) {
@@ -224,8 +244,8 @@ async fn check_permission<F: Future<Output = Result<(), QueryError>>>(
         let mut delay = INTERVAL;
         loop {
             match lookup().await {
-                Ok(()) => return true,
-                Err(QueryError::Missing) => return false,
+                Ok(()) => return Ok(()),
+                Err(QueryError::Missing) => return Err(CancelReason::Unavailable),
                 Err(QueryError::Busy) => {
                     // Avoid repeatedly waking the window while a drive is stalled.
                     tokio::time::sleep(delay).await;
@@ -238,10 +258,20 @@ async fn check_permission<F: Future<Output = Result<(), QueryError>>>(
         _ = allow.closed() => {}
         checked = tokio::time::timeout_at(deadline, check) => {
             // A delayed task can see both the reply and the timer ready together.
-            if matches!(checked, Ok(true)) && tokio::time::Instant::now() < deadline {
-                let _ = allow.send(());
-            }
+            let result = match checked {
+                Ok(result) if tokio::time::Instant::now() < deadline => result,
+                _ => Err(CancelReason::Timeout),
+            };
+            let _ = allow.send(result);
         }
+    }
+}
+
+fn poll_permission(permission: &mut oneshot::Receiver<Permission>) -> Option<Permission> {
+    match permission.try_recv() {
+        Ok(result) => Some(result),
+        Err(oneshot::error::TryRecvError::Empty) => None,
+        Err(oneshot::error::TryRecvError::Closed) => Some(Err(CancelReason::Unavailable)),
     }
 }
 
@@ -270,9 +300,9 @@ impl Publisher {
         }
     }
 
-    pub(super) fn cancel_start(&mut self, id: AttemptId) {
+    pub(super) fn cancel_start(&mut self, id: AttemptId, reason: CancelReason) {
         self.withdraw_start(id);
-        self.send(Event::Cancelled(id));
+        self.send(Event::Cancelled(id, reason));
     }
 
     fn send(&mut self, event: Event) {
@@ -297,16 +327,12 @@ impl Publisher {
         started: bool,
         now: Instant,
         sample: impl FnOnce(PlayId) -> Option<Tick>,
-    ) {
-        let Some(attempt) = &mut self.attempt else { return };
+    ) -> Option<CancelReason> {
+        let attempt = self.attempt.as_mut()?;
         if let Phase::Checking(permission) = &mut attempt.phase {
-            match permission.try_recv() {
-                Ok(()) => {}
-                Err(oneshot::error::TryRecvError::Empty) => return,
-                Err(oneshot::error::TryRecvError::Closed) => {
-                    self.attempt = None;
-                    return;
-                }
+            if let Err(reason) = poll_permission(permission)? {
+                self.attempt = None;
+                return Some(reason);
             }
             self.last_id.0 += 1;
             attempt.phase = Phase::Ready;
@@ -321,27 +347,28 @@ impl Publisher {
             self.send(Event::Started(self.last_id));
         }
         let Some(Attempt { phase: Phase::Playing { next, latest }, .. }) = &mut self.attempt else {
-            return;
+            return None;
         };
         if now < *next {
-            return;
+            return None;
         }
         *next = now + INTERVAL;
         // One queue entry per outstanding sample. Updating it cannot overtake
         // the terminal event or overwrite a different play's sample.
-        let Ok(mut slot) = latest.try_lock() else { return };
-        let Some(tick) = sample(self.last_id) else { return };
+        let mut slot = latest.try_lock().ok()?;
+        let tick = sample(self.last_id)?;
         if slot.replace(tick).is_some() {
-            return;
+            return None;
         }
         // Reserve without waiting, then release the sample before waking the
         // reader. A full queue must not leave an unqueued sample in the slot.
         let Some(permit) = self.tx.as_ref().and_then(|tx| tx.try_reserve().ok()) else {
             *slot = None;
-            return;
+            return None;
         };
         drop(slot);
         permit.send(Event::Progress(Arc::clone(latest)));
+        None
     }
 
     fn finish(&mut self, state: PlayState, snapshot: Option<&FinishSessionSnapshot>) {
@@ -384,10 +411,10 @@ impl Publisher {
         else {
             return;
         };
-        match permission.try_recv() {
-            Err(oneshot::error::TryRecvError::Empty) => return,
-            Err(oneshot::error::TryRecvError::Closed) => {}
-            Ok(()) => {
+        match poll_permission(permission) {
+            None => return,
+            Some(Err(_)) => {}
+            Some(Ok(())) => {
                 // Reserve the whole sequence before making this short play visible.
                 if let Some(permits) = self.tx.as_ref().and_then(|tx| tx.try_reserve_many(3).ok()) {
                     self.last_id = result.play_id;

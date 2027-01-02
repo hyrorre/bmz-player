@@ -130,6 +130,8 @@ impl WinitApp {
             // beatoraja EventFactory: open key configuration.
             13 => self.open_key_config_from_select(),
             // beatoraja EventFactory: play / autoplay / practice.
+            // Confirming a tool item never starts a play or changes SESSION MODE.
+            15 | 16 | 315 if self.selecting_external_item() => self.enter_or_play_selected(),
             15 => {
                 // In an arena room `enter_or_play_selected` says why nothing starts: the
                 // session mode is left as it is.

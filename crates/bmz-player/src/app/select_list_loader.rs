@@ -3,6 +3,7 @@ use crate::screens::select_model::{SelectCollectionCache, VirtualFolderCatalog};
 use bmz_gameplay::input::backend::monotonic_timestamp_ns;
 
 pub(super) struct SelectListRequest {
+    pub external_folders: Option<Arc<external_folders::Catalog>>,
     pub action: SelectListAction,
     pub app_config: crate::config::app_config::AppConfig,
     pub profile_config: crate::config::profile_config::ProfileConfig,
@@ -19,6 +20,7 @@ pub(super) struct SelectListRequest {
 }
 
 pub(super) struct LoadedSelectList {
+    pub folder_revision: u64,
     pub prepared: Option<PreparedSelectList>,
     pub virtual_folders: Result<VirtualFolderCatalog, String>,
     pub lr2_select_cache: super::select_same_folder::Lr2SelectCache,
@@ -87,7 +89,7 @@ pub(super) struct SelectListLoader {
     active: Option<SelectListWorker>,
     queued: Option<Box<SelectListRequest>>,
     requested_action: Option<SelectListAction>,
-    navigation_ended_at_ns: u128,
+    input_boundary_ns: u128,
     // Refresh the current folder once navigation has installed or been cancelled.
     navigation_refresh: Option<SelectListAction>,
     /// A refresh that arrived or was interrupted outside Select. Every return
@@ -143,16 +145,17 @@ impl SelectListLoader {
         self.requested_action.as_ref().is_some_and(SelectListAction::is_navigation)
     }
 
-    pub(super) fn input_buffered_before_navigation_ended(
-        &self,
-        timestamp: DeviceTimestamp,
-    ) -> bool {
-        matches!(timestamp, DeviceTimestamp::MonotonicNs(ns) if ns < self.navigation_ended_at_ns)
+    pub(super) fn input_predates_current_list(&self, timestamp: DeviceTimestamp) -> bool {
+        matches!(timestamp, DeviceTimestamp::MonotonicNs(ns) if ns < self.input_boundary_ns)
+    }
+
+    pub(super) fn discard_buffered_input(&mut self) {
+        self.input_boundary_ns = monotonic_timestamp_ns();
     }
 
     fn finish_request(&mut self) {
         if self.navigation_pending() {
-            self.navigation_ended_at_ns = monotonic_timestamp_ns();
+            self.discard_buffered_input();
         }
         self.requested_action = None;
     }
@@ -350,6 +353,13 @@ fn load_with_cache(
         request.selected_index,
         request.selected_key.clone(),
         |stack| {
+            if let Some(rows) = external_folders::menu(
+                request.external_folders.as_deref(),
+                stack,
+                &request.app_config,
+            ) {
+                return Ok((rows, mode));
+            }
             // Folder-only rows already have their display order and key/difficulty filters keep them.
             if let Some(path) = stack.last() {
                 if let Some(items) =
@@ -394,7 +404,12 @@ fn load_with_cache(
                 if jump { SelectDifficultyFilter::All } else { request.difficulty },
                 request.sort,
             )
-            .map(|(items, resolved)| {
+            .map(|(mut items, resolved)| {
+                if stack.is_empty()
+                    && let Some(catalog) = &request.external_folders
+                {
+                    catalog.prepend_roots(&mut items);
+                }
                 // A direct chart jump opens a related-song view without
                 // changing the filters saved for the parent list.
                 (items, if jump { mode } else { resolved })
@@ -449,7 +464,13 @@ fn load_with_cache(
             );
         }
     }
-    Ok(LoadedSelectList { prepared, virtual_folders, lr2_select_cache })
+    let folder_revision = prepared
+        .as_ref()
+        .and_then(|list| {
+            external_folders::list_revision(request.external_folders.as_deref(), &list.folder_stack)
+        })
+        .unwrap_or_default();
+    Ok(LoadedSelectList { prepared, virtual_folders, lr2_select_cache, folder_revision })
 }
 
 #[cfg(test)]
@@ -464,6 +485,7 @@ mod tests {
 
     pub(super) fn request(boot: &BootstrappedApp, action: SelectListAction) -> SelectListRequest {
         SelectListRequest {
+            external_folders: None,
             action,
             app_config: boot.app_config.clone(),
             profile_config: boot.profile_config.clone(),
@@ -514,7 +536,7 @@ mod tests {
         assert_eq!(prepared.folder_stack, ["bmz-filter:level"]);
         assert!(!loader.loading());
         assert!(!loader.navigation_pending());
-        assert!(loader.input_buffered_before_navigation_ended(buffered));
+        assert!(loader.input_predates_current_list(buffered));
         assert!(matches!(loader.take_deferred(), Some(SelectListAction::RefreshDownloads)));
     }
 
@@ -546,14 +568,16 @@ mod tests {
         loader.requested_action = Some(action.clone());
         tx.send((action, Err(anyhow::anyhow!("obsolete")))).unwrap();
         let buffered = DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns());
-        assert!(!loader.input_buffered_before_navigation_ended(buffered));
+        assert!(!loader.input_predates_current_list(buffered));
         assert!(loader.cancel_folder_entry());
         assert!(!loader.loading());
         assert!(!loader.navigation_pending());
-        assert!(loader.input_buffered_before_navigation_ended(buffered));
-        assert!(!loader.input_buffered_before_navigation_ended(DeviceTimestamp::MonotonicNs(
-            monotonic_timestamp_ns()
-        )));
+        assert!(loader.input_predates_current_list(buffered));
+        assert!(
+            !loader.input_predates_current_list(DeviceTimestamp::MonotonicNs(
+                monotonic_timestamp_ns()
+            ))
+        );
         assert!(loader.poll().is_none());
         assert!(matches!(loader.active, Some(SelectListWorker::Retire(_))));
     }

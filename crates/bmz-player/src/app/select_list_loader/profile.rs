@@ -59,6 +59,7 @@ fn benchmark_request() -> Result<SelectListRequest> {
     let paths = crate::paths::resolve_app_paths()?;
     let profile = crate::paths::resolve_profile_paths(&paths, "bench")?;
     Ok(SelectListRequest {
+        external_folders: None,
         action: SelectListAction::Refresh,
         app_config: toml::from_str(&std::fs::read_to_string(&paths.config_toml)?)?,
         profile_config: toml::from_str(&std::fs::read_to_string(&profile.profile_toml)?)?,

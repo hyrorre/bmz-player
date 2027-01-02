@@ -28,6 +28,19 @@ pub(super) enum Action {
     Cancel(AttemptId),
 }
 
+/// Public categories only. A failed sharing check must not identify a private copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CancelReason {
+    Requested,
+    User,
+    Settings,
+    Unavailable,
+    LoadFailed,
+    Timeout,
+    Busy,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     Available(bool),
@@ -255,19 +268,34 @@ impl WinitApp {
     fn check_start_owner(&mut self) {
         let Some(gate) = &self.control.gate else { return };
         if gate.generation != self.play.play_preload_generation
-            || self.play.pending_decide.as_ref().is_some_and(|decide| decide.cancel)
-            || self.play.play_ending.is_some()
             || (self.play.pending_decide.is_none() && self.play.pending_play_start.is_none())
         {
             // The player already left this launch. Do not abort a replacement.
-            self.forget_controlled_launch();
-        } else if !self.control_connected()
-            || Instant::now() >= gate.deadline
-            || (gate.phase != Phase::Loading
-                && self.integrations.playback.as_ref().and_then(|p| p.ready_for(gate.id)).is_none())
+            self.forget_controlled_launch(CancelReason::Busy);
+        } else if self.play.pending_decide.as_ref().is_some_and(|decide| decide.cancel)
+            || self.play.play_ending.is_some()
         {
-            self.abort_pending_play_start();
+            self.forget_controlled_launch(CancelReason::User);
+        } else if let Err(reason) = self.controlled_ready(gate, Instant::now()) {
+            self.abort_controlled_launch(reason);
         }
+    }
+
+    fn controlled_ready(&self, gate: &Gate, now: Instant) -> Result<bool, CancelReason> {
+        if now >= gate.deadline {
+            return Err(CancelReason::Timeout);
+        }
+        if !self.control_connected() {
+            return Err(CancelReason::Unavailable);
+        }
+        if gate.phase == Phase::Loading {
+            return Ok(false);
+        }
+        self.integrations
+            .playback
+            .as_ref()
+            .and_then(|events| events.ready_for(gate.id))
+            .ok_or(CancelReason::Unavailable)
     }
 
     pub(super) fn accept_controlled_navigation(&mut self, target: ChartJumpTarget) -> bool {
@@ -341,7 +369,7 @@ impl WinitApp {
         Some(if !self.can_start_registered_chart() {
             Outcome::Busy
         } else if let Stage::Navigating(target) = pending.stage
-            && self.selected_chart_row().is_some_and(|row| target.matches(row))
+            && self.chart_jump_complete(target)
         {
             Outcome::Selected
         } else {
@@ -349,12 +377,23 @@ impl WinitApp {
         })
     }
 
-    pub(super) fn forget_controlled_launch(&mut self) {
+    pub(super) fn forget_controlled_launch(&mut self, reason: CancelReason) {
         if let Some(gate) = self.control.gate.take()
             && let Some(events) = &mut self.integrations.playback
         {
-            events.cancel_start(gate.id);
+            events.cancel_start(gate.id, reason);
         }
+    }
+
+    pub(super) fn reject_controlled_start(&mut self, id: AttemptId, reason: CancelReason) {
+        if self.control.gate.as_ref().is_some_and(|gate| gate.id == id) {
+            self.abort_controlled_launch(reason);
+        }
+    }
+
+    fn abort_controlled_launch(&mut self, reason: CancelReason) {
+        self.forget_controlled_launch(reason);
+        self.abort_pending_play_start();
     }
 
     /// Start the hold timeout in the frame that actually sends `ready`.
@@ -375,46 +414,47 @@ impl WinitApp {
     // must still report cancellation. Once running, the player owns the play.
     pub(super) fn controlled_launch_allowed(&mut self) -> bool {
         let Some(gate) = &self.control.gate else { return true };
-        if !self.control_connected()
-            || Instant::now() >= gate.deadline
-            || !matches!(gate.phase, Phase::Released(_))
-            || self.integrations.playback.as_ref().and_then(|events| events.ready_for(gate.id))
-                != Some(true)
-        {
-            self.abort_pending_play_start();
-            return false;
-        }
-        true
+        let reason = match self.controlled_ready(gate, Instant::now()) {
+            Ok(true) if matches!(gate.phase, Phase::Released(_)) => return true,
+            Ok(_) => CancelReason::Busy,
+            Err(reason) => reason,
+        };
+        self.abort_controlled_launch(reason);
+        false
     }
 
     /// Wait before the skin countdown or audio starts. Reuse the observation
     /// permission check so a private or replaced chart can never be released.
     pub(super) fn permit_ready(&mut self, lead: Duration) -> bool {
-        let Some(gate) = &self.control.gate else { return true };
-        let now = Instant::now();
-        let Some(active) = &self.play.active_play else { return false };
-        if !self.control_connected()
-            || now >= gate.deadline
-            || !active.running.gameplay.prepared_session().is_some_and(|s| {
-                s.chart.identity.file_sha256 == gate.hash && s.opponent.independent.is_none()
-            })
-        {
-            self.abort_pending_play_start();
-            return false;
-        }
-        if gate.phase == Phase::Loading {
-            let id = gate.id;
-            self.prepare_playback_events(Some((id, lead.as_micros().div_ceil(1000) as u64)));
-            self.control.gate.as_mut().unwrap().phase = Phase::Checking;
-        }
-        let gate = self.control.gate.as_ref().unwrap();
-        match self.integrations.playback.as_ref().and_then(|events| events.ready_for(gate.id)) {
-            Some(false) => false,
-            Some(true) => gate.may_enter_ready(now, lead),
-            None => {
-                self.abort_pending_play_start();
+        match self.check_ready_permission(lead) {
+            Ok(ready) => ready,
+            Err(reason) => {
+                self.abort_controlled_launch(reason);
                 false
             }
         }
+    }
+
+    fn check_ready_permission(&mut self, lead: Duration) -> Result<bool, CancelReason> {
+        let Some(gate) = &self.control.gate else { return Ok(true) };
+        let now = Instant::now();
+        let ready = self.controlled_ready(gate, now)?;
+        let Some(active) = &self.play.active_play else { return Ok(false) };
+        let session = active.running.gameplay.prepared_session().ok_or(CancelReason::LoadFailed)?;
+        if session.chart.identity.file_sha256 != gate.hash {
+            return Err(CancelReason::Unavailable);
+        }
+        if session.opponent.independent.is_some() {
+            return Err(CancelReason::Settings);
+        }
+        if gate.phase == Phase::Loading {
+            let start = (gate.id, lead.as_micros().div_ceil(1000) as u64);
+            self.prepare_playback_events(Some(start))?;
+            if let Some(gate) = &mut self.control.gate {
+                gate.phase = Phase::Checking;
+            }
+            return Ok(false);
+        }
+        Ok(ready && gate.may_enter_ready(now, lead))
     }
 }

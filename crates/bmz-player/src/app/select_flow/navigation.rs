@@ -33,6 +33,13 @@ pub(in crate::app) fn select_explorer_file_path(
 }
 
 impl WinitApp {
+    /// A picker is about to close on a room proposal or a remote selection.
+    /// Its current row cannot establish that the ordinary song list is ready.
+    pub(super) fn chart_jump_complete(&self, target: ChartJumpTarget) -> bool {
+        !external_folders::in_tool_folder(&self.select.folder_stack)
+            && self.selected_chart_row().is_some_and(|row| target.matches(row))
+    }
+
     /// The folder comes from the verified library row. A jump is accepted here
     /// but only succeeds once the loader installs a matching row.
     pub(super) fn select_registered_chart(
@@ -43,11 +50,13 @@ impl WinitApp {
         if !self.select_scene_ready() || self.search_text_active() {
             return false;
         }
-        if self.selected_chart_row().is_some_and(|row| target.matches(row)) {
+        if self.chart_jump_complete(target) {
             return true;
         }
         let items = &self.select.select_items;
-        if let Some(index) = target.index(items) {
+        if !external_folders::in_tool_folder(&self.select.folder_stack)
+            && let Some(index) = target.index(items)
+        {
             let rows = select_row_scroll_rows(self.select.selected_index, index, items.len());
             self.move_selection_with_scroll(
                 SelectMove::Next,
@@ -714,8 +723,10 @@ impl WinitApp {
     }
 
     pub(super) fn enter_or_play_selected(&mut self) {
+        if self.arena_select_locked() || self.confirm_external_folder() {
+            return;
+        }
         match self.select.select_items.get(self.select.selected_index).cloned() {
-            _ if self.arena_select_locked() => {}
             Some(SelectItem::Folder { path, .. }) => {
                 self.enter_select_folder(path);
             }

@@ -235,8 +235,7 @@ impl WinitApp {
             }
             Err(error) => {
                 tracing::error!(chart_id, %error, "failed to open preloaded play audio");
-                self.abort_pending_play_start();
-                self.show_play_load_error(&format!("{error:#}"));
+                self.abort_failed_play_start(&format!("{error:#}"));
             }
         }
     }
@@ -427,9 +426,14 @@ impl WinitApp {
         {
             return false;
         }
+        self.abort_failed_play_start(error);
+        true
+    }
+
+    pub(super) fn abort_failed_play_start(&mut self, error: &str) {
+        self.forget_controlled_launch(start_control::CancelReason::LoadFailed);
         self.abort_pending_play_start();
         self.show_play_load_error(error);
-        true
     }
 
     pub(super) fn show_play_load_error(&mut self, error: &str) {
