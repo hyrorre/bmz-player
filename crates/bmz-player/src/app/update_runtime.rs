@@ -13,6 +13,9 @@ pub(super) struct AppUpdateRuntime {
     /// What the last update means for this launch, until the notice is closed. Update checks
     /// and Sparkle replace `prompt`, so the notice is kept apart and shown in front of it.
     pub(super) launch_notice: Option<Box<LaunchNotice>>,
+    /// Taking a package notice deletes it. Wait for a Select frame that can show the dialog.
+    #[cfg(target_os = "linux")]
+    pub(super) linux_notice_pending: bool,
     pub(super) dismissed_session_version: Option<String>,
 }
 

@@ -418,6 +418,13 @@ pub fn apply_reporting(
             "the update failed and the previous version could not be fully restored; \
              start BMZ Player again to retry",
         )?;
+        let recovered = recovered_dir(work);
+        if exists(&recovered) {
+            return Err(error.context(format!(
+                "the previous version was restored; additional files were saved in {}",
+                recovered.display()
+            )));
+        }
         return Err(error.context("the update failed; the previous version was restored"));
     }
     Ok(finalize(root, work, &journal, &mut counted, report))
@@ -689,6 +696,39 @@ fn rename_no_replace(staged: &Path, live: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn recovered_dir(work: &Path) -> PathBuf {
+    work.with_file_name(format!("recovered-{}", work.file_name().unwrap().to_string_lossy()))
+}
+
+// After restoring the old package and the carried entries, the stage contains
+// the discarded new version. Save additions outside the prunable job.
+fn save_additions(stage: &Path, work: &Path, new: &BuildManifest) -> Result<()> {
+    let dirs = new.directories();
+    let mut additions = Vec::new();
+    for entry in fs::read_dir(stage)? {
+        let entry = entry?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("invalid package entry name"))?;
+        if name == MANIFEST || new.files.runtime.contains_key(&name) {
+            continue;
+        }
+        if entry.file_type()?.is_dir() && dirs.contains(name.as_str()) {
+            unknown_entries(stage, &name, new, &dirs, &mut additions)?;
+        } else if !entry.file_type()?.is_dir() || fs::read_dir(entry.path())?.next().is_some() {
+            additions.push(name);
+        }
+    }
+    let recovered = recovered_dir(work);
+    for path in additions {
+        let target = recovered.join(&path);
+        fs::create_dir_all(target.parent().context("missing recovery parent")?)?;
+        restore_user_entry(&stage.join(path), &target)?;
+    }
+    Ok(())
+}
+
 /// Finishes an interrupted update: undoes it, or completes its cleanup if it had been
 /// committed. The caller holds the update and instance locks exclusively.
 pub fn recover(root: &Path) -> Result<Option<Recovered>> {
@@ -704,6 +744,17 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
     }
     let stage = work.join(STAGE).join(&journal.top);
     let backup = work.join(BACKUP);
+    // Rollback restores the old manifest first. Keep the new one available
+    // across interrupted retries, even after the old version is back in place.
+    let new = if exists(&stage.join(MANIFEST)) {
+        BuildManifest::read(&stage)?
+    } else {
+        if !exists(&work.join(MANIFEST)) {
+            preserve(&root.join(MANIFEST), &work.join(MANIFEST))?;
+        }
+        BuildManifest::read(&work)?
+    };
+    ensure!(new.version == journal.to, "unexpected rollback manifest version");
     for swap in journal.swaps.iter().rev() {
         let live = root.join(&swap.name);
         let staged = stage.join(&swap.name);
@@ -741,7 +792,15 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
         restore_user_entry(&staged, &live).with_context(|| {
             format!("cannot restore {} from {}", live.display(), staged.display())
         })?;
+        // Empty parents created for carried files are not user additions.
+        for parent in super::ancestors(path) {
+            if fs::remove_dir(stage.join(parent)).is_err() {
+                break;
+            }
+        }
     }
+    save_additions(&stage, &work, &new)?;
+    let recovered = recovered_dir(&work);
     fs::remove_file(active_path(root))?;
     // Nothing refers to the work directory any more; a later start prunes what remains.
     let _ = fs::remove_dir_all(&work);
@@ -752,7 +811,11 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
             kind: super::NoticeKind::Failed,
             from: journal.from,
             to: journal.to,
-            message: "The update was interrupted and has been undone.".into(),
+            message: if exists(&recovered) {
+                format!("Update undone. Additional files were saved in {}.", recovered.display())
+            } else {
+                "The update was interrupted and has been undone.".into()
+            },
         },
     );
     Ok(Some(Recovered::RolledBack))
